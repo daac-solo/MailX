@@ -18,43 +18,42 @@
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   color-scheme: light;
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.145 0 0);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.145 0 0);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.145 0 0);
-  --primary: oklch(0.205 0 0);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.97 0 0);
-  --secondary-foreground: oklch(0.205 0 0);
-  --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
-  --accent: oklch(0.97 0 0);
-  --accent-foreground: oklch(0.205 0 0);
+  --background: oklch(0.98 0.004 80);
+  --foreground: oklch(0.16 0.01 55);
+  --card: oklch(1 0.002 80);
+  --card-foreground: oklch(0.16 0.01 55);
+  --popover: oklch(1 0.002 80);
+  --popover-foreground: oklch(0.16 0.01 55);
+  --primary: oklch(0.22 0.01 55);
+  --primary-foreground: oklch(0.98 0.004 80);
+  --secondary: oklch(0.965 0.005 80);
+  --secondary-foreground: oklch(0.22 0.01 55);
+  --muted: oklch(0.96 0.005 80);
+  --muted-foreground: oklch(0.52 0.01 55);
+  --accent: oklch(0.96 0.005 80);
+  --accent-foreground: oklch(0.22 0.01 55);
   --mail-selection-accent: var(--color-blue-500);
-  --mail-selection: color-mix(in oklab, var(--mail-selection-accent) 18%, var(--background));
-  --mail-selection-muted-foreground: oklch(0.43 0 0);
-  /* A picked row in the list's selection mode: a faint wash under the accent border. */
-  --mail-pick: color-mix(in oklab, var(--mail-selection-accent) 8%, var(--background));
+  --mail-selection: color-mix(in oklab, var(--mail-selection-accent) 14%, var(--background));
+  --mail-selection-muted-foreground: oklch(0.44 0.01 55);
+  --mail-pick: color-mix(in oklab, var(--mail-selection-accent) 7%, var(--background));
   --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.922 0 0);
-  --input: oklch(0.922 0 0);
-  --ring: oklch(0.708 0 0);
+  --border: oklch(0.91 0.006 80);
+  --input: oklch(0.91 0.006 80);
+  --ring: oklch(0.7 0.01 55);
   --chart-1: oklch(0.87 0 0);
   --chart-2: oklch(0.556 0 0);
   --chart-3: oklch(0.439 0 0);
   --chart-4: oklch(0.371 0 0);
   --chart-5: oklch(0.269 0 0);
-  --radius: 0.625rem;
-  --sidebar: oklch(0.985 0 0);
-  --sidebar-foreground: oklch(0.145 0 0);
-  --sidebar-primary: oklch(0.205 0 0);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.97 0 0);
-  --sidebar-accent-foreground: oklch(0.205 0 0);
-  --sidebar-border: oklch(0.922 0 0);
-  --sidebar-ring: oklch(0.708 0 0);
+  --radius: 0.75rem;
+  --sidebar: oklch(0.975 0.004 80);
+  --sidebar-foreground: oklch(0.16 0.01 55);
+  --sidebar-primary: oklch(0.22 0.01 55);
+  --sidebar-primary-foreground: oklch(0.98 0.004 80);
+  --sidebar-accent: oklch(0.955 0.005 80);
+  --sidebar-accent-foreground: oklch(0.22 0.01 55);
+  --sidebar-border: oklch(0.91 0.006 80);
+  --sidebar-ring: oklch(0.7 0.01 55);
   /* AI identity (ai-chat-ui.md 4.6): cyan-blue, blue-violet, magenta. Not tied to the accent colour.
      Light is calmer so it does not go grey on white; dark can be brighter. Decoration and icons only, never text. */
   --ai-1: oklch(0.7 0.13 215);
@@ -85,25 +84,24 @@ body { margin: 0; min-width: 320px; }
 
 /* The canvas under the title bar and navigation; islands float above it. */
 .app-canvas {
-  --sidebar: oklch(0.95 0 0);
-  --sidebar-accent: oklch(0.905 0 0);
-  --sidebar-border: oklch(0.88 0 0);
+  --sidebar: oklch(0.955 0.004 75);
+  --sidebar-accent: oklch(0.92 0.005 75);
+  --sidebar-border: oklch(0.89 0.005 75);
 }
 .dark .app-canvas {
-  --sidebar: oklch(0.115 0 0);
-  --sidebar-accent: oklch(0.22 0 0);
-  --sidebar-border: oklch(1 0 0 / 8%);
+  --sidebar: oklch(0.12 0.005 60);
+  --sidebar-accent: oklch(0.2 0.005 60);
+  --sidebar-border: oklch(1 0 0 / 7%);
 }
-/* Settings dialog navigation: match the main canvas sidebar's calm contrast and crisp active tint. */
 .settings-sidebar {
-  --sidebar: oklch(0.955 0 0);
-  --sidebar-accent: oklch(0.905 0 0);
-  --sidebar-border: oklch(0.88 0 0);
+  --sidebar: oklch(0.955 0.004 75);
+  --sidebar-accent: oklch(0.92 0.005 75);
+  --sidebar-border: oklch(0.89 0.005 75);
 }
 .dark .settings-sidebar {
-  --sidebar: oklch(0.165 0 0);
-  --sidebar-accent: oklch(0.25 0 0);
-  --sidebar-border: oklch(1 0 0 / 8%);
+  --sidebar: oklch(0.15 0.005 60);
+  --sidebar-accent: oklch(0.22 0.005 60);
+  --sidebar-border: oklch(1 0 0 / 7%);
 }
 /* With a window material behind the webview the canvas lets it show through; islands stay opaque. */
 html[data-translucent],
@@ -111,14 +109,14 @@ html[data-translucent] body {
   background-color: transparent;
 }
 html[data-translucent] .app-canvas {
-  --sidebar: oklch(0.95 0 0 / 10%);
-  --sidebar-accent: oklch(0 0 0 / 7%);
-  --sidebar-border: oklch(0 0 0 / 10%);
+  --sidebar: oklch(0.955 0.004 75 / 10%);
+  --sidebar-accent: oklch(0 0 0 / 6%);
+  --sidebar-border: oklch(0 0 0 / 8%);
 }
 html[data-translucent].dark .app-canvas {
-  --sidebar: oklch(0.115 0 0 / 10%);
-  --sidebar-accent: oklch(1 0 0 / 10%);
-  --sidebar-border: oklch(1 0 0 / 8%);
+  --sidebar: oklch(0.12 0.005 60 / 10%);
+  --sidebar-accent: oklch(1 0 0 / 8%);
+  --sidebar-border: oklch(1 0 0 / 7%);
 }
 
 @theme inline {
@@ -167,24 +165,24 @@ html[data-translucent].dark .app-canvas {
 
 .dark {
   color-scheme: dark;
-  --background: oklch(0.145 0 0);
-  --foreground: oklch(0.985 0 0);
-  --card: oklch(0.205 0 0);
-  --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.205 0 0);
-  --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.922 0 0);
-  --primary-foreground: oklch(0.205 0 0);
-  --secondary: oklch(0.269 0 0);
-  --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.269 0 0);
-  --muted-foreground: oklch(0.708 0 0);
-  --accent: oklch(0.269 0 0);
-  --accent-foreground: oklch(0.985 0 0);
+  --background: oklch(0.14 0.005 60);
+  --foreground: oklch(0.95 0.005 70);
+  --card: oklch(0.19 0.005 60);
+  --card-foreground: oklch(0.95 0.005 70);
+  --popover: oklch(0.19 0.005 60);
+  --popover-foreground: oklch(0.95 0.005 70);
+  --primary: oklch(0.92 0.005 70);
+  --primary-foreground: oklch(0.19 0.005 60);
+  --secondary: oklch(0.24 0.005 60);
+  --secondary-foreground: oklch(0.95 0.005 70);
+  --muted: oklch(0.24 0.005 60);
+  --muted-foreground: oklch(0.65 0.008 60);
+  --accent: oklch(0.24 0.005 60);
+  --accent-foreground: oklch(0.95 0.005 70);
   --mail-selection-accent: var(--color-blue-300);
-  --mail-selection: color-mix(in oklab, var(--mail-selection-accent) 22%, var(--background));
-  --mail-selection-muted-foreground: oklch(0.708 0 0);
-  --mail-pick: color-mix(in oklab, var(--mail-selection-accent) 10%, var(--background));
+  --mail-selection: color-mix(in oklab, var(--mail-selection-accent) 18%, var(--background));
+  --mail-selection-muted-foreground: oklch(0.68 0.008 60);
+  --mail-pick: color-mix(in oklab, var(--mail-selection-accent) 8%, var(--background));
   --ai-1: oklch(0.8 0.13 210);
   --ai-2: oklch(0.7 0.18 275);
   --ai-3: oklch(0.74 0.2 340);
@@ -195,22 +193,22 @@ html[data-translucent].dark .app-canvas {
   --now-icon-evening: oklch(0.78 0.1 25);
   --now-icon-night: oklch(0.78 0.09 275);
   --destructive: oklch(0.704 0.191 22.216);
-  --border: oklch(1 0 0 / 10%);
-  --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.556 0 0);
+  --border: oklch(1 0 0 / 8%);
+  --input: oklch(1 0 0 / 12%);
+  --ring: oklch(0.5 0.008 60);
   --chart-1: oklch(0.87 0 0);
   --chart-2: oklch(0.556 0 0);
   --chart-3: oklch(0.439 0 0);
   --chart-4: oklch(0.371 0 0);
   --chart-5: oklch(0.269 0 0);
-  --sidebar: oklch(0.205 0 0);
-  --sidebar-foreground: oklch(0.985 0 0);
-  --sidebar-primary: oklch(0.922 0 0);
-  --sidebar-primary-foreground: oklch(0.205 0 0);
-  --sidebar-accent: oklch(0.269 0 0);
-  --sidebar-accent-foreground: oklch(0.985 0 0);
-  --sidebar-border: oklch(1 0 0 / 10%);
-  --sidebar-ring: oklch(0.556 0 0);
+  --sidebar: oklch(0.19 0.005 60);
+  --sidebar-foreground: oklch(0.95 0.005 70);
+  --sidebar-primary: oklch(0.92 0.005 70);
+  --sidebar-primary-foreground: oklch(0.19 0.005 60);
+  --sidebar-accent: oklch(0.24 0.005 60);
+  --sidebar-accent-foreground: oklch(0.95 0.005 70);
+  --sidebar-border: oklch(1 0 0 / 8%);
+  --sidebar-ring: oklch(0.5 0.008 60);
 }
 
 /* The opened row stays distinct from hover, including while focus is in the
@@ -233,7 +231,7 @@ html[data-translucent].dark .app-canvas {
 .mail-row:hover,
 .mail-row:focus-within,
 .mail-row[data-menu-open] {
-  --row-wash: color-mix(in oklab, var(--foreground) 5%, transparent);
+  --row-wash: color-mix(in oklab, var(--foreground) 3.5%, transparent);
 }
 .mail-row.mail-selected {
   --row-base: var(--mail-selection);
@@ -318,7 +316,8 @@ html[data-translucent].dark .app-canvas {
   body {
     @apply bg-background text-foreground;}
   html {
-    @apply font-sans;}
+    @apply font-sans;
+    letter-spacing: 0.01em;}
   /* The app lays out its own scroll areas inside a fixed-height shell, so the
      document itself never scrolls. Without this, the WebView rubber-bands the
      whole window on trackpad overscroll, including when an inner list reaches

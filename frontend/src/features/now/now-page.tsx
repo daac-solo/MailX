@@ -322,13 +322,13 @@ export function NowPage({ client, accounts, folders, syncStates, draftCount, out
       <div className="relative h-full overflow-y-auto">
         {/* The column sits between two spacers that share the free height 2:3, so a
             short page rests a little above the middle and a long one scrolls. */}
-        <div className="flex min-h-full flex-col px-5 sm:px-10">
-          <div aria-hidden className="min-h-10 flex-[2] sm:min-h-14" />
+        <div className="flex min-h-full flex-col px-6 sm:px-12">
+          <div aria-hidden className="min-h-12 flex-[2] sm:min-h-16" />
           {shown && (
-            <div data-slot="now-content" className="mx-auto grid w-full max-w-210 shrink-0 grid-cols-1 gap-x-6 gap-y-8 lg:grid-cols-2">
+            <div data-slot="now-content" className="mx-auto grid w-full max-w-210 shrink-0 grid-cols-1 gap-x-6 gap-y-10 lg:grid-cols-2">
               <header {...motionProps(mode, 0, 'px-3 lg:col-span-2')}>
-                <p className="text-sm text-muted-foreground">{date}</p>
-                <h1 className="mt-1 text-3xl font-semibold tracking-tight text-balance"><GreetingIcon segment={segment} mode={mode} />{greeting}</h1>
+                <p className="text-sm text-muted-foreground/80">{date}</p>
+                <h1 className="mt-2 text-4xl font-semibold tracking-tight text-balance"><GreetingIcon segment={segment} mode={mode} />{greeting}</h1>
                 <SummaryLine client={client} preset={data ? summaryLine(now, context) : null} summary={summary} mode={mode} />
                 {nothingPending && (
                   <div data-slot="now-quiet-badge" className="mt-4 inline-flex items-center gap-2 rounded-full bg-muted/55 px-3.5 py-1.5 text-sm text-muted-foreground">
