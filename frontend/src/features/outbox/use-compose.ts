@@ -7,7 +7,7 @@ import { toast } from '@/components/ui/toast'
 import { clientFailureCode, type MailxClient } from '@/lib/mailx-client'
 import { composeKeys } from '@/lib/query-client'
 import { reasonText, visibleOutbox } from './outbox-text'
-import { triggerSendAnimation } from './send-animation'
+import { triggerSendAnimation, triggerSendPhase } from './send-animation'
 import type { InlineComposer } from './use-inline-composer'
 
 export function useDrafts(client: MailxClient) {
@@ -162,26 +162,27 @@ export function useComposeEvents(
       void queryClient.invalidateQueries({ queryKey: composeKeys.drafts() })
       changed.current?.(change)
       if (change.state === 'queued' && change.attempts === 0) {
-        // Just queued: say when it goes out, with a way back.
+        // Just queued: show the top-center pill with undo, like Fog Mail.
         void client.getOutbox(change.outboxId).then((item) => {
           if (!alive || item.state !== 'queued') return
-          // No undo window (the default) means nothing to announce beyond "正在发送".
-          if (new Date(item.notBefore).getTime() - new Date(item.firstQueuedAt).getTime() < 1000) return
+          if (new Date(item.notBefore).getTime() - new Date(item.firstQueuedAt).getTime() < 1000) {
+            triggerSendPhase('queued', { seconds: 0, onUndo: () => void undo(item.id, item.draftId) })
+            return
+          }
           const seconds = Math.ceil((new Date(item.notBefore).getTime() - Date.now()) / 1000)
           if (seconds <= 0) return
-          undoToasts.current.set(item.id, toast.info(t('composer:toast.sendAfter', { count: seconds }), {
-            timeout: seconds * 1000,
-            action: { label: t('composer:action.undo'), onClick: () => void undo(item.id, item.draftId) },
-          }))
+          triggerSendPhase('queued', { seconds, onUndo: () => void undo(item.id, item.draftId) })
         }, () => undefined)
         return
       }
       forget(change.outboxId)
-      if (change.state === 'sending') toast.info(t('composer:send.sending'), { timeout: 2000 })
-      else if (change.state === 'accepted') { triggerSendAnimation(); toast.success(t('composer:toast.sent')) }
+      if (change.state === 'sending') triggerSendPhase('sending')
+      else if (change.state === 'accepted') { triggerSendAnimation() }
       else if (change.state === 'failed') {
+        triggerSendPhase(null)
         toast.error(t('composer:toast.sendFailed', { reason: reasonText(change.errorReason) }), { action: { label: t('composer:action.view'), onClick: () => open.current(change.outboxId) } })
       } else if (change.state === 'unknown') {
+        triggerSendPhase(null)
         toast.error(t('composer:toast.unknown'), { action: { label: t('composer:action.view'), onClick: () => open.current(change.outboxId) } })
       }
     })

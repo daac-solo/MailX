@@ -11,7 +11,7 @@ import {
   LeftToRightListBulletIcon, LeftToRightListNumberIcon, Link01Icon, MoreHorizontalIcon,
   QuoteDownIcon, RedoIcon, TextBoldIcon, TextClearIcon, TextItalicIcon,
   TextStrikethroughIcon, TextUnderlineIcon, UndoIcon, ArrowDown01Icon,
-  Image01Icon, TextAlignLeftIcon, TextAlignCenterIcon, TextAlignRightIcon, TextColorIcon, PaintBoardIcon, Tick02Icon,
+  Image01Icon, TextAlignLeftIcon, TextAlignCenterIcon, TextAlignRightIcon, TextColorIcon, PaintBoardIcon, Tick02Icon, TextFontIcon,
 } from '@hugeicons/core-free-icons'
 import { IconButton } from '@/components/icon-button'
 import { MOD_KEY } from '@/features/mail/shortcuts'
@@ -104,6 +104,7 @@ export default function MailBodyEditor({ value, onChange, readOnly = false, edit
   const [linkPopup, setLinkPopup] = useState<LinkPopup | null>(null)
   const [linkError, setLinkError] = useState(false)
   const [moreOpen, setMoreOpen] = useState(false)
+  const [showToolbar, setShowToolbar] = useState(false)
   const [formatPopup, setFormatPopup] = useState<FormatPopup | null>(null)
   const [aiSlot, setAiSlot] = useState<HTMLDivElement | null>(null)
   const root = useRef<HTMLDivElement>(null)
@@ -433,6 +434,14 @@ export default function MailBodyEditor({ value, onChange, readOnly = false, edit
       <div role="toolbar" aria-label={t('composer:toolbar.format')} className="mail-format-toolbar">
         {ai && <div ref={setAiSlot} className="mail-format-group mail-ai-slot" />}
         <div className="mail-format-group">
+          <IconButton label={t('composer:toolbar.format')} size="icon-sm" aria-pressed={showToolbar}
+            className="mail-format-button" onMouseDown={(event) => event.preventDefault()}
+            onClick={() => setShowToolbar(!showToolbar)}>
+            <HugeiconsIcon icon={TextFontIcon} strokeWidth={1.8} aria-hidden="true" />
+          </IconButton>
+        </div>
+        {showToolbar && <>
+        <div className="mail-format-group">
           <IconButton label={t('composer:toolbar.paragraphCurrent', { style: state?.heading ? t('composer:toolbar.heading', { level: state.heading }) : t('composer:field.body') })} tip={t('composer:toolbar.paragraphShortcut', { mod: MOD_KEY })} size="icon-sm"
             disabled={readOnly || !editor} aria-haspopup="menu" aria-expanded={formatPopup?.kind === 'paragraph'} className="mail-paragraph-trigger"
             onMouseDown={(event) => event.preventDefault()} onClick={() => openFormat('paragraph')}>
@@ -458,6 +467,7 @@ export default function MailBodyEditor({ value, onChange, readOnly = false, edit
         <div className="mail-format-group mail-format-secondary">{actionButton(blockActions[2])}</div>
         <div className="mail-format-group mail-format-tertiary">{actionButton(blockActions[3])}</div>
         <div className="mail-format-group mail-format-secondary">{historyButtons()}</div>
+        </>}
         <div className="mail-format-more">
           <IconButton ref={moreButton} label={t('composer:toolbar.more')} size="icon-sm" disabled={readOnly || !editor} aria-haspopup="menu" aria-expanded={moreOpen}
             onMouseDown={(event) => event.preventDefault()} onClick={() => { setLinkPopup(null); setFormatPopup(null); setMoreOpen(!moreOpen) }}>

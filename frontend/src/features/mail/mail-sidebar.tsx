@@ -298,9 +298,8 @@ function TopRow({ icon, label, badge, active, onSelect, accounts, open: wanted, 
           <SidebarMenuSub>
             {accounts.map((child) => (
               <SidebarMenuItem key={child.account.id}>
-                <SidebarMenuButton isActive={child.active} title={child.account.emailAddress} onClick={() => onSelectChild(child.mailbox)} className={cn(child.badge != null && 'pr-8')}>
+                <SidebarMenuButton isActive={child.active} title={`${child.account.displayName}\n${child.account.emailAddress}`} onClick={() => onSelectChild(child.mailbox)} className={cn(child.badge != null && 'pr-8')}>
                   <AccountAvatar displayName={child.account.displayName} color={child.account.color} providerId={child.account.providerId} useProviderIcon={child.account.useProviderIcon} className="size-4 text-[9px]" />
-                  <span>{child.account.displayName}</span>
                 </SidebarMenuButton>
                 {child.badge != null && <SidebarMenuBadge>{child.badge}</SidebarMenuBadge>}
               </SidebarMenuItem>
@@ -335,6 +334,20 @@ function AccountSwitcher({ accounts, inboxes, syncStates, mailbox, onSelect, onO
   const activeIndex = accounts.findIndex((a) => mailbox.kind === 'folder' && mailbox.folder.accountId === a.id)
   const shownIndex = activeIndex < 0 ? 0 : activeIndex
   const dirRef = useRef(1)
+  const prevIndexRef = useRef(shownIndex)
+  const [flashName, setFlashName] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (shownIndex !== prevIndexRef.current) {
+      prevIndexRef.current = shownIndex
+      const name = accounts[shownIndex]?.displayName
+      if (name) {
+        setFlashName(name)
+        const timer = setTimeout(() => setFlashName(null), 1200)
+        return () => clearTimeout(timer)
+      }
+    }
+  }, [shownIndex, accounts])
 
   const goTo = useCallback((index: number) => {
     const account = accounts[index]
@@ -375,30 +388,29 @@ function AccountSwitcher({ accounts, inboxes, syncStates, mailbox, onSelect, onO
   const failure = visibleSyncFailure(syncStates[account.id])
 
   return (
-    <div ref={barRef} className="flex items-center gap-1.5 px-2.5 py-2">
+    <div ref={barRef} className="relative flex items-center gap-1.5 px-2.5 py-2">
       <button
         type="button"
         aria-label={account.displayName}
+        title={`${account.displayName}\n${account.emailAddress}`}
         onClick={() => goTo(shownIndex)}
-        className="flex min-w-0 flex-1 items-center gap-2 rounded-md py-0.5 text-[11px] outline-hidden focus-visible:ring-2 focus-visible:ring-sidebar-ring"
+        className="relative shrink-0 rounded-full outline-hidden focus-visible:ring-2 focus-visible:ring-sidebar-ring"
       >
-        <span className="relative shrink-0">
-          <AccountAvatar
-            displayName={account.displayName} color={account.color}
-            providerId={account.providerId} useProviderIcon={account.useProviderIcon}
-            className="size-6 text-[10px]"
-          />
-          {failure && <span className="absolute -top-0.5 -right-0.5 size-1.5 rounded-full bg-destructive" />}
-        </span>
-        <span
-          key={account.id}
-          style={{ '--dir': dirRef.current } as React.CSSProperties}
-          className="flex min-w-0 flex-col leading-tight animate-[account-slide-in_200ms_cubic-bezier(.2,0,0,1)]"
-        >
-          <span className="truncate font-medium text-sidebar-foreground">{account.displayName}</span>
-          <span className="truncate text-[10px] text-sidebar-foreground/45">{account.emailAddress}</span>
-        </span>
+        <AccountAvatar
+          displayName={account.displayName} color={account.color}
+          providerId={account.providerId} useProviderIcon={account.useProviderIcon}
+          className="size-6 text-[10px]"
+        />
+        {failure && <span className="absolute -top-0.5 -right-0.5 size-1.5 rounded-full bg-destructive" />}
       </button>
+      {flashName && (
+        <span
+          key={flashName + shownIndex}
+          className="pointer-events-none absolute left-9 top-1/2 -translate-y-1/2 truncate rounded-md bg-popover/90 px-2 py-0.5 text-[11px] font-medium text-popover-foreground shadow-sm backdrop-blur-sm animate-[flash-fade_1.2s_cubic-bezier(.2,0,0,1)_forwards]"
+        >
+          {flashName}
+        </span>
+      )}
       {accounts.length > 1 && (
         <div className="flex shrink-0 items-center gap-0.5">
           {accounts.map((a, i) => (

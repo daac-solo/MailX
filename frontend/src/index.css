@@ -318,9 +318,25 @@ html[data-translucent].dark .app-canvas {
   60% { opacity: 0.9; transform: translate(min(40vw, 280px), -min(30vh, 200px)) rotate(-20deg) scale(0.6); }
   100% { opacity: 0; transform: translate(min(50vw, 360px), -min(40vh, 260px)) rotate(-25deg) scale(0.3); }
 }
+@keyframes flash-fade {
+  0% { opacity: 1; }
+  60% { opacity: 1; }
+  100% { opacity: 0; }
+}
+@keyframes pill-enter {
+  from { opacity: 0; transform: translateX(-50%) translateY(-12px); }
+  to { opacity: 1; transform: translateX(-50%) translateY(0); }
+}
+@keyframes plane-bob {
+  0%, 100% { transform: translateY(0) rotate(-5deg); }
+  50% { transform: translateY(-2px) rotate(5deg); }
+}
 @media (prefers-reduced-motion: reduce) {
   @keyframes account-slide-in { from { opacity: 1; transform: none; } }
   @keyframes paper-fly { from, to { opacity: 0; transform: none; } }
+  @keyframes flash-fade { from, to { opacity: 0; } }
+  @keyframes pill-enter { from, to { opacity: 1; transform: translateX(-50%); } }
+  @keyframes plane-bob { from, to { transform: none; } }
 }
 
 @layer base {

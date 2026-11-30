@@ -93,26 +93,28 @@ export function SendButton({ subjectEmpty, disabled, onPrepare, onConfirm, reset
   const press = useCallback(async (prepare = onPrepare) => {
     const current = stageRef.current
     if (disabled || current === 'checking' || current === 'sending') return
-    if (current === 'idle') {
-      move('checking')
-      const saved = await prepare().catch(() => null)
-      if (!alive.current) return
-      if (saved === null) {
-        move('idle')
-        return
-      }
-      revision.current = saved
-      guardUntil.current = Date.now() + CONFIRM_GUARD_MS
-      move('confirm')
+    if (current === 'confirm') {
+      if (Date.now() < guardUntil.current) return
       clearTimeout(timer.current)
-      timer.current = setTimeout(revert, CONFIRM_TIMEOUT_MS)
+      move('sending')
+      try {
+        await onConfirm(revision.current)
+      } finally {
+        if (alive.current) move('idle')
+      }
       return
     }
-    if (Date.now() < guardUntil.current) return
-    clearTimeout(timer.current)
+    move('checking')
+    const saved = await prepare().catch(() => null)
+    if (!alive.current) return
+    if (saved === null) {
+      move('idle')
+      return
+    }
+    revision.current = saved
     move('sending')
     try {
-      await onConfirm(revision.current)
+      await onConfirm(saved)
     } finally {
       if (alive.current) move('idle')
     }
@@ -140,7 +142,7 @@ export function SendButton({ subjectEmpty, disabled, onPrepare, onConfirm, reset
   }, [])
 
   const confirming = stage === 'confirm' || stage === 'sending'
-  const label = stage === 'sending' ? t('composer:send.sending') : confirming ? (subjectEmpty ? t('composer:send.confirmEmptySubject') : t('composer:send.confirm')) : t('composer:send.send')
+  const label = stage === 'sending' || stage === 'checking' ? t('composer:send.sending') : confirming ? (subjectEmpty ? t('composer:send.confirmEmptySubject') : t('composer:send.confirm')) : t('composer:send.send')
   useAppMenuCommands({
     send: {
       run: () => {

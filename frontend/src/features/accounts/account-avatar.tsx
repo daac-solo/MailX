@@ -25,7 +25,7 @@ export function AccountAvatar({ displayName, color, className }: {
         className,
       )}
     >
-      <span className="flex size-[70%] items-center justify-center">{cuteFace(displayName, textColor ?? 'currentColor')}</span>
+      <span className="flex size-[85%] items-center justify-center [&>svg]:size-full [&>svg]:shrink-0">{cuteFace(displayName, textColor ?? 'currentColor')}</span>
     </span>
   )
 }
