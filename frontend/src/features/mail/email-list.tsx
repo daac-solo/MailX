@@ -303,7 +303,7 @@ function EmailRows({ moving, contact, initialScrollTop, onScrollOffset, onViewCo
 const PREVIEW_ROWS: Record<PreviewLines, number> = { none: 0, one: 1, two: 2, three: 3 }
 const DATE_HEADING_REM = 1.25 // h-5
 const ROW_GAP = 8
-const LIST_PADDING = 12
+const LIST_PADDING = 16
 const OVERSCAN = 8
 /** Ask for the next page once the last visible row is this close to the end. */
 const LOAD_MORE_THRESHOLD = 10

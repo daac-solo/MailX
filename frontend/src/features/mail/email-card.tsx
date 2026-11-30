@@ -236,7 +236,7 @@ export function EmailCard({ email, sentView, account, selected: opened, previewL
       data-menu-open={menuOpen ? '' : undefined}
       data-sender-group={group ? '' : undefined}
       className={cn(
-        'mail-row group/row absolute inset-x-3 flex cursor-pointer items-center gap-1.5 rounded-xl py-2.5 pr-3 pl-1.5 text-left text-sm transition-colors focus-within:bg-foreground/[0.035]',
+        'mail-row group/row absolute inset-x-3 flex cursor-pointer items-center gap-1.5 rounded-lg py-2 pr-3 pl-3 text-left text-sm transition-colors focus-within:bg-foreground/[0.035]',
         selectionMode && !group
           ? 'mail-pick has-focus-visible:outline-2 has-focus-visible:outline-ring has-focus-visible:-outline-offset-1'
           : 'hover:bg-foreground/[0.035]',
@@ -278,7 +278,7 @@ export function EmailCard({ email, sentView, account, selected: opened, previewL
               {/* Sender first; in a view that spans accounts, the owning mailbox follows it,
                   muted, and gives way to the sender before the time ever does. */}
               <span className="flex min-w-0 items-baseline gap-1.5">
-                <span className="truncate font-normal">{sentView ? recipientsLabel(email.to) : displayName(email.from)}</span>
+                <span className="truncate font-semibold">{sentView ? recipientsLabel(email.to) : displayName(email.from)}</span>
                 {group && (
                   <>
                     <span className="shrink-0 text-xs text-muted-foreground">{t('mail:senderGroupCount', { count: group.total })}</span>
@@ -295,7 +295,7 @@ export function EmailCard({ email, sentView, account, selected: opened, previewL
               {email.archived && !group && <span className="ml-auto shrink-0 text-xs text-muted-foreground">{t('mail:archivedMarker')}</span>}
             </div>
             {/* The blue dot is the only visual read-state marker in the row. */}
-            <div className={cn('flex items-center gap-1.5 text-xs text-foreground/55', group && 'pr-5')}>
+            <div className={cn('flex items-center gap-1.5 text-xs text-foreground/65', group && 'pr-5')}>
               {starMarker}
               <span className="truncate">{email.subject || t('mail:noSubject')}</span>
               {email.hasAttachment && (
