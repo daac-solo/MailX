@@ -7,6 +7,7 @@ import { toast } from '@/components/ui/toast'
 import { clientFailureCode, type MailxClient } from '@/lib/mailx-client'
 import { composeKeys } from '@/lib/query-client'
 import { reasonText, visibleOutbox } from './outbox-text'
+import { triggerSendAnimation } from './send-animation'
 import type { InlineComposer } from './use-inline-composer'
 
 export function useDrafts(client: MailxClient) {
@@ -173,7 +174,7 @@ export function useComposeEvents(
       }
       forget(change.outboxId)
       if (change.state === 'sending') toast.info(t('composer:send.sending'), { timeout: 2000 })
-      else if (change.state === 'accepted') toast.success(t('composer:toast.sent'))
+      else if (change.state === 'accepted') { triggerSendAnimation(); toast.success(t('composer:toast.sent')) }
       else if (change.state === 'failed') {
         toast.error(t('composer:toast.sendFailed', { reason: reasonText(change.errorReason) }), { action: { label: t('composer:action.view'), onClick: () => open.current(change.outboxId) } })
       } else if (change.state === 'unknown') {

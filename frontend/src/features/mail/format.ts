@@ -48,6 +48,12 @@ export function avatarHue(address: string) {
   return (hash >>> 0) % 360
 }
 
+/** At 62% saturation / 55% lightness, yellows and greens look too bright for white text. */
+export function avatarTextColor(address: string): 'light' | 'dark' {
+  const hue = avatarHue(address)
+  return hue >= 40 && hue <= 100 ? 'dark' : 'light'
+}
+
 /** Site icons are tiny and often transparent: show them whole on white, not cropped like a photo. */
 export function avatarImageClass(kind: 'photo' | 'icon') {
   return kind === 'icon' ? 'bg-white object-contain p-1.5' : undefined

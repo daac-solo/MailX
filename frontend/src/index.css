@@ -313,8 +313,14 @@ html[data-translucent].dark .app-canvas {
 @keyframes account-slide-in {
   from { opacity: 0; transform: translateX(calc(var(--dir, 1) * 8px)); }
 }
+@keyframes paper-fly {
+  0% { opacity: 1; transform: translate(0, 0) rotate(0deg) scale(1); }
+  60% { opacity: 0.9; transform: translate(min(40vw, 280px), -min(30vh, 200px)) rotate(-20deg) scale(0.6); }
+  100% { opacity: 0; transform: translate(min(50vw, 360px), -min(40vh, 260px)) rotate(-25deg) scale(0.3); }
+}
 @media (prefers-reduced-motion: reduce) {
   @keyframes account-slide-in { from { opacity: 1; transform: none; } }
+  @keyframes paper-fly { from, to { opacity: 0; transform: none; } }
 }
 
 @layer base {

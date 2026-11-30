@@ -72,6 +72,7 @@ import { DraftList, OutboxList } from '@/features/outbox/compose-lists'
 import { DraftDetail, DraftPlaceholder, OutboxDetail } from '@/features/outbox/compose-details'
 import { useComposeActions, useComposeEvents, useDrafts, useOutbox, type OpenIntent } from '@/features/outbox/use-compose'
 import { useInlineComposer } from '@/features/outbox/use-inline-composer'
+import { SendAnimation } from '@/features/outbox/send-animation'
 import { InlineComposerPane } from '@/features/outbox/inline-composer'
 import { clearRemovedAccount } from './account-removal'
 import { useDesktopActions } from '@/features/lifecycle/use-desktop-actions'
@@ -1122,6 +1123,7 @@ export function Workbench({ client }: { client: MailxClient }) {
 
   return (
     <TooltipProvider>
+      <SendAnimation />
       {/* The assistant conversation lives here, above the views, so it survives leaving the Now page. */}
       <AssistantChatProvider client={client}>
       <AvatarSourceProvider client={client} enabled={senderAvatars}>

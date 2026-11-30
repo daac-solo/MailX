@@ -4,7 +4,7 @@ import type { MailAddress } from '@/generated/accounts'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import type { MailxClient } from '@/lib/mailx-client'
 import { cn } from '@/lib/utils'
-import { avatarHue, avatarImageClass, initials } from './format'
+import { avatarHue, avatarTextColor, avatarImageClass, initials } from './format'
 
 type AvatarSource = { client: MailxClient; enabled: boolean }
 
@@ -43,8 +43,8 @@ export function SenderAvatar({ sender, accountId, size = 'default', className }:
     <Avatar size={size} className={className}>
       {avatar && <AvatarImage src={avatar.url} alt="" className={avatarImageClass(avatar.kind)} />}
       <AvatarFallback
-        className={cn('text-white')}
-        style={{ backgroundColor: `hsl(${avatarHue(sender.address)} 45% 42%)` }}
+        className={cn(avatarTextColor(sender.address) === 'dark' ? 'text-stone-900' : 'text-white')}
+        style={{ backgroundColor: `hsl(${avatarHue(sender.address)} 62% 55%)` }}
       >
         {initials(sender)}
       </AvatarFallback>
