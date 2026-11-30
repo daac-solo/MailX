@@ -78,11 +78,13 @@ export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, o
   }
 
   const inboxes = folders.filter((folder) => folder.selectable && folder.role === 'inbox')
-  const unifiedUnread = inboxes.reduce((total, folder) => total + folder.unreadCount, 0)
-  const unifiedCountsKnown = inboxes.every((folder) => folder.countsKnown)
+  const currentAccountId = mailbox.kind === 'folder' ? mailbox.folder.accountId : mailbox.kind === 'archived' ? mailbox.accountId : null
+  const currentInbox = currentAccountId ? inboxes.find((f) => f.accountId === currentAccountId) : null
+  const inboxUnread = currentInbox ? currentInbox.unreadCount : inboxes.reduce((total, folder) => total + folder.unreadCount, 0)
+  const inboxCountsKnown = currentInbox ? currentInbox.countsKnown : inboxes.every((folder) => folder.countsKnown)
   // Locally archived inbox mail (not the server's archive folder), counted apart from the inbox number.
-  const archivedUnread = inboxes.reduce((total, folder) => total + folder.archivedUnreadCount, 0)
-  const junkUnread = folders.some((folder) => folder.selectable && folder.role === 'junk' && folder.countsKnown && folder.unreadCount > 0)
+  const archivedUnread = currentInbox ? currentInbox.archivedUnreadCount : inboxes.reduce((total, folder) => total + folder.archivedUnreadCount, 0)
+  const junkUnread = folders.some((folder) => folder.selectable && folder.role === 'junk' && (!currentAccountId || folder.accountId === currentAccountId) && folder.countsKnown && folder.unreadCount > 0)
   const selectedId = mailbox.kind === 'folder' ? mailbox.folder.id : null
   const hasSyncFailure = accounts.some((account) => visibleSyncFailure(syncStates[account.id]))
 
@@ -161,7 +163,7 @@ export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, o
         <SidebarGroup>
           <SidebarGroupContent>
             <SidebarMenu>
-              {roleRow('inbox', InboxIcon, t('mail:inbox'), unifiedCountsKnown ? countBadge(unifiedUnread, true) : countBadge(0, false))}
+              {roleRow('inbox', InboxIcon, t('mail:inbox'), inboxCountsKnown ? countBadge(inboxUnread, true) : countBadge(0, false))}
               <SidebarMenuItem>
                 <SidebarMenuButton isActive={mailbox.kind === 'starred'} onClick={() => onSelect({ kind: 'starred' })}>
                   <HugeiconsIcon icon={StarIcon} />
@@ -267,7 +269,7 @@ function TopRow({ icon, label, badge, active, onSelect, accounts, open: wanted, 
       {(badge != null || expandable) && (
         <div
           className={cn(
-            'pointer-events-none absolute top-1.5 right-1 flex h-5 items-center text-xs font-medium tabular-nums text-sidebar-foreground select-none group-data-[collapsible=icon]:hidden',
+            'pointer-events-none absolute top-2.5 right-1 flex h-5 items-center text-xs font-medium tabular-nums text-sidebar-foreground select-none group-data-[collapsible=icon]:hidden',
             // A selected row keeps light text when hovered too, like `SidebarMenuBadge`.
             'peer-hover/menu-button:text-sidebar-accent-foreground peer-data-active/menu-button:text-primary-foreground peer-data-active/menu-button:peer-hover/menu-button:text-primary-foreground',
             open ? '[--show:1]' : '[--show:0] peer-hover/menu-button:[--show:1] hover:[--show:1] focus-within:[--show:1]',
@@ -365,15 +367,18 @@ function AccountSwitcher({ accounts, inboxes, syncStates, mailbox, onSelect, onO
     const bar = barRef.current
     if (!bar || accounts.length < 2) return
     let cooldown = 0
+    let accumulated = 0
     const onWheel = (e: WheelEvent) => {
       if (Math.abs(e.deltaX) < Math.abs(e.deltaY)) return
-      if (Math.abs(e.deltaX) < 15) return
       e.preventDefault()
       if (cooldown) return
-      const dir = e.deltaX > 0 ? 1 : -1
+      accumulated += e.deltaX
+      if (Math.abs(accumulated) < 40) return
+      const dir = accumulated > 0 ? 1 : -1
+      accumulated = 0
       const next = Math.max(0, Math.min(accounts.length - 1, shownIndex + dir))
       if (next !== shownIndex) goTo(next)
-      cooldown = window.setTimeout(() => { cooldown = 0 }, 300)
+      cooldown = window.setTimeout(() => { cooldown = 0 }, 600)
     }
     bar.addEventListener('wheel', onWheel, { passive: false })
     return () => {
