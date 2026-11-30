@@ -21,7 +21,6 @@ describe('mail sidebar', () => {
     const nav = await renderSidebar()
     for (const name of ['收件箱', '星标', '草稿', '已发送', '更多']) expect(nav.getByRole('button', { name })).toBeInTheDocument()
     expect(nav.getByRole('button', { name: '工作邮箱' })).toBeInTheDocument()
-    expect(nav.getByRole('button', { name: '个人邮箱' })).toBeInTheDocument()
   })
 
   it('switches to an account inbox via the avatar and back to unified', async () => {

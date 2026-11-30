@@ -310,6 +310,13 @@ html[data-translucent].dark .app-canvas {
   .settings-nav { --settings-nav-scroll-easing: step-end; }
 }
 
+@keyframes account-slide-in {
+  from { opacity: 0; transform: translateX(calc(var(--dir, 1) * 8px)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  @keyframes account-slide-in { from { opacity: 1; transform: none; } }
+}
+
 @layer base {
   * {
     @apply border-border outline-ring/50;}

@@ -331,91 +331,81 @@ function AccountSwitcher({ accounts, inboxes, syncStates, mailbox, onSelect, onO
   onOpenSettings: () => void
 }) {
   useTranslation()
-  const stripRef = useRef<HTMLDivElement>(null)
+  const barRef = useRef<HTMLDivElement>(null)
   const activeIndex = accounts.findIndex((a) => mailbox.kind === 'folder' && mailbox.folder.accountId === a.id)
+  const shownIndex = activeIndex < 0 ? 0 : activeIndex
+  const dirRef = useRef(1)
 
-  const scrollTo = useCallback((index: number) => {
-    const strip = stripRef.current
-    if (!strip) return
-    const child = strip.children[index] as HTMLElement | undefined
-    child?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' })
-  }, [])
-
-  const selectByIndex = useCallback((index: number) => {
+  const goTo = useCallback((index: number) => {
     const account = accounts[index]
     if (!account) return
+    dirRef.current = index > shownIndex ? 1 : -1
     if (index === activeIndex) {
       onSelect({ kind: 'unified', role: 'inbox' })
       return
     }
     const inbox = inboxes.find((f) => f.accountId === account.id)
     if (inbox) onSelect({ kind: 'folder', folder: inbox })
-  }, [accounts, activeIndex, inboxes, onSelect])
+  }, [accounts, activeIndex, shownIndex, inboxes, onSelect])
 
   useEffect(() => {
-    const strip = stripRef.current
-    if (!strip || accounts.length < 2) return
-    let pending = 0
+    const bar = barRef.current
+    if (!bar || accounts.length < 2) return
+    let cooldown = 0
     const onWheel = (e: WheelEvent) => {
       if (Math.abs(e.deltaX) < Math.abs(e.deltaY)) return
       if (Math.abs(e.deltaX) < 15) return
       e.preventDefault()
-      if (pending) return
+      if (cooldown) return
       const dir = e.deltaX > 0 ? 1 : -1
-      const next = Math.max(0, Math.min(accounts.length - 1, (activeIndex < 0 ? 0 : activeIndex) + dir))
-      if (next !== activeIndex) {
-        selectByIndex(next)
-        scrollTo(next)
-      }
-      pending = requestAnimationFrame(() => { pending = 0 })
+      const next = Math.max(0, Math.min(accounts.length - 1, shownIndex + dir))
+      if (next !== shownIndex) goTo(next)
+      cooldown = window.setTimeout(() => { cooldown = 0 }, 300)
     }
-    strip.addEventListener('wheel', onWheel, { passive: false })
+    bar.addEventListener('wheel', onWheel, { passive: false })
     return () => {
-      strip.removeEventListener('wheel', onWheel)
-      if (pending) cancelAnimationFrame(pending)
+      bar.removeEventListener('wheel', onWheel)
+      if (cooldown) clearTimeout(cooldown)
     }
-  }, [accounts.length, activeIndex, selectByIndex, scrollTo])
-
-  useEffect(() => {
-    if (activeIndex >= 0) scrollTo(activeIndex)
-  }, [activeIndex, scrollTo])
+  }, [accounts.length, shownIndex, goTo])
 
   if (accounts.length === 0) return null
 
+  const account = accounts[shownIndex]
+  const failure = visibleSyncFailure(syncStates[account.id])
+
   return (
-    <div className="flex items-center gap-1.5 px-2.5 py-2">
-      <div
-        ref={stripRef}
-        className="flex min-w-0 flex-1 items-center gap-1 overflow-x-hidden"
+    <div ref={barRef} className="flex items-center gap-1.5 px-2.5 py-2">
+      <button
+        type="button"
+        aria-label={account.displayName}
+        onClick={() => goTo(shownIndex)}
+        className="flex min-w-0 flex-1 items-center gap-2 rounded-md py-0.5 text-[11px] outline-hidden focus-visible:ring-2 focus-visible:ring-sidebar-ring"
       >
-        {accounts.map((account, i) => {
-          const isActive = i === activeIndex
-          const failure = visibleSyncFailure(syncStates[account.id])
-          return (
-            <button
-              key={account.id}
-              type="button"
-              aria-label={account.displayName}
-              aria-current={isActive ? 'true' : undefined}
-              onClick={() => { selectByIndex(i); scrollTo(i) }}
-              className={cn(
-                'flex min-w-0 shrink-0 items-center gap-1.5 rounded-md px-1 py-0.5 text-[11px] outline-hidden transition-opacity focus-visible:ring-2 focus-visible:ring-sidebar-ring',
-                isActive ? 'opacity-100' : 'opacity-40 hover:opacity-70',
-              )}
-            >
-              <span className="relative shrink-0">
-                <AccountAvatar
-                  displayName={account.displayName} color={account.color}
-                  providerId={account.providerId} useProviderIcon={account.useProviderIcon}
-                  className="size-5 text-[9px]"
-                />
-                {failure && <span className="absolute -top-0.5 -right-0.5 size-1.5 rounded-full bg-destructive" />}
-              </span>
-              <span className={cn('truncate text-sidebar-foreground', isActive ? '' : 'hidden')}>{account.displayName}</span>
-            </button>
-          )
-        })}
-      </div>
+        <span className="relative shrink-0">
+          <AccountAvatar
+            displayName={account.displayName} color={account.color}
+            providerId={account.providerId} useProviderIcon={account.useProviderIcon}
+            className="size-6 text-[10px]"
+          />
+          {failure && <span className="absolute -top-0.5 -right-0.5 size-1.5 rounded-full bg-destructive" />}
+        </span>
+        <span
+          key={account.id}
+          style={{ '--dir': dirRef.current } as React.CSSProperties}
+          className="flex min-w-0 flex-col leading-tight animate-[account-slide-in_200ms_cubic-bezier(.2,0,0,1)]"
+        >
+          <span className="truncate font-medium text-sidebar-foreground">{account.displayName}</span>
+          <span className="truncate text-[10px] text-sidebar-foreground/45">{account.emailAddress}</span>
+        </span>
+      </button>
+      {accounts.length > 1 && (
+        <div className="flex shrink-0 items-center gap-0.5">
+          {accounts.map((a, i) => (
+            <span key={a.id} className={cn('size-1 rounded-full transition-colors', i === shownIndex ? 'bg-sidebar-foreground/50' : 'bg-sidebar-foreground/15')} />
+          ))}
+        </div>
+      )}
       <div className="flex shrink-0 items-center gap-0.5">
         <button
           type="button"
