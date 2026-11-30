@@ -126,7 +126,7 @@ export function ShellLayout({ navLabel, nav, rail, navWidth, navCollapsed, menuB
   const overlay = asideRoom ? windowWidth < (folded ? NAV_RAIL : width) + asideRoom.content + asideRoom.aside + 24 : false
 
   return (
-    <div data-slot="shell-layout" className="relative flex h-full min-h-0 pr-2 pb-2">
+    <div data-slot="shell-layout" className="relative flex h-full min-h-0 pr-0.5 pb-0.5">
       <TitleBarActions side="leading">
         <NavRailTrigger open={!folded} onToggle={toggleNav} />
         {navActions}

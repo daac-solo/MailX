@@ -1224,7 +1224,7 @@ export function Workbench({ client }: { client: MailxClient }) {
           )}</ReaderAddons>
         ) : !layoutReady ? (
           // The saved list width is only read when the group mounts, so it waits for the settings.
-          <div className="min-h-0 flex-1 bg-muted/30" />
+          <div className="min-h-0 flex-1 bg-transparent" />
         ) : (
         <ResizablePanelGroup
           orientation="horizontal"
@@ -1242,7 +1242,7 @@ export function Workbench({ client }: { client: MailxClient }) {
             panelRef={listPanel}
             defaultSize={listWidth}
             minSize={LIST_MIN}
-            className="bg-muted/30"
+            className="bg-transparent"
             tabIndex={singlePane ? -1 : undefined}
             inert={listHidden || undefined}
             aria-hidden={listHidden || undefined}

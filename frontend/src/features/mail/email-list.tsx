@@ -133,7 +133,7 @@ export function EmailList(props: EmailListProps) {
       onValueChange={(value) => onFilterChange(value as ListFilter)}
       className="flex h-full min-h-0 flex-col gap-0"
     >
-      <div className="flex h-12 shrink-0 items-center gap-2 px-3">
+      <div className="flex h-10 shrink-0 items-center gap-2 px-3">
         {selecting && selection && selectionActions ? (
           <>
             <h1 className="sr-only">{title}</h1>
