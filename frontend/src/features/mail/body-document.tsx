@@ -114,11 +114,14 @@ function Reader({ client, emailId, policy, dark, hasRemoteImages, autoHeight, ba
     {banner && <div className={chromePad}>{banner}</div>}
     {policy === 'ask' && hasRemoteImages && !granted && !dismissed &&
       <div className={chromePad}>
-        <div role="status" aria-label={t('mail:remoteImagesNotice')} className="flex h-9 w-full shrink-0 items-center gap-3 rounded-md bg-muted px-3 text-xs">
-          <span className="min-w-0 flex-1 truncate" title={t('mail:containsRemoteImages')}>{t('mail:containsRemoteImages')}</span>
-          <label className="flex shrink-0 cursor-pointer items-center gap-1.5"><Checkbox checked={remember} onCheckedChange={(value) => setRemember(value === true)} disabled={update.isPending} />{t('mail:doNotAskAgain')}</label>
-          <Button size="sm" variant="outline" className="h-6 shrink-0 text-xs" onClick={load} disabled={update.isPending}>{update.isPending ? t('mail:savingEllipsis') : t('mail:loadImages')}</Button>
-          <Button size="icon-sm" variant="ghost" className="size-6 shrink-0" aria-label={t('mail:closeRemoteImagesNotice')} onClick={() => setDismissed(true)} disabled={update.isPending}>×</Button>
+        <div role="status" aria-label={t('mail:remoteImagesNotice')} className="flex w-full shrink-0 items-center gap-2.5 rounded-lg bg-card/80 px-3 py-2 text-xs shadow-sm ring-1 ring-border/40 backdrop-blur-md">
+          <span className="min-w-0 shrink truncate text-muted-foreground" title={t('mail:containsRemoteImages')}>{t('mail:containsRemoteImages')}</span>
+          <label className="flex shrink-0 cursor-pointer items-center gap-1.5 text-muted-foreground"><Checkbox checked={remember} onCheckedChange={(value) => setRemember(value === true)} disabled={update.isPending} />{t('mail:doNotAskAgain')}</label>
+          <Button size="sm" variant="outline" className="h-6 shrink-0 rounded-md text-xs font-medium" onClick={load} disabled={update.isPending}>{update.isPending ? t('mail:savingEllipsis') : t('mail:loadImages')}</Button>
+          <button type="button" aria-label={t('mail:closeRemoteImagesNotice')} onClick={() => setDismissed(true)} disabled={update.isPending}
+            className="ml-auto flex size-5 shrink-0 items-center justify-center rounded-full bg-muted-foreground/10 text-muted-foreground transition-colors hover:bg-muted-foreground/20 hover:text-foreground disabled:opacity-50">
+            <svg viewBox="0 0 12 12" className="size-3" fill="none"><path d="M3 3l6 6M9 3l-6 6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>
+          </button>
         </div>
       </div>}
     {update.isError && !dismissed && !granted && (
