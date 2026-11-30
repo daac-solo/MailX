@@ -109,7 +109,7 @@ export function NavRail({ folded, label, width, resizing, onResizeStart, onResiz
         onKeyDown={key}
         onKeyUp={keyUp}
       >
-        <div className="mx-auto h-full w-px transition-colors group-hover/handle:bg-foreground/20 group-focus-visible/handle:bg-ring group-active/handle:bg-foreground/30" />
+        <div className="mx-auto h-full w-px transition-colors group-hover/handle:bg-foreground/10 group-focus-visible/handle:bg-ring group-active/handle:bg-foreground/15" />
       </div>
     </nav>
   )

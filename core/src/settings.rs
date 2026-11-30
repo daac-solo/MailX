@@ -72,8 +72,8 @@ pub enum FontSize {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum PreviewLines {
-    None,
     #[default]
+    None,
     One,
     Two,
     Three,

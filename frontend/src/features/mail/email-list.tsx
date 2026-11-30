@@ -143,7 +143,7 @@ export function EmailList(props: EmailListProps) {
           <>
             {contact ? <ContactTitle contact={contact} /> : (
               <div className="flex min-w-0 flex-1 items-baseline gap-2">
-                <h1 className="truncate text-base font-semibold">{title}</h1>
+                <h1 className="truncate text-base font-medium">{title}</h1>
                 {accountName && <span className="max-w-1/2 truncate text-xs font-normal text-muted-foreground">{accountName}</span>}
               </div>
             )}
@@ -296,8 +296,8 @@ function EmailRows({ contact, initialScrollTop, onScrollOffset, onViewContact, o
 
 // Every row has the same height for a given preview setting (sender and subject are
 // single-line, the preview slot is reserved), so the virtualizer can be told exactly.
-// Row: py-3 (1.5rem) + sender line text-sm (1.25rem) + gap-1 (0.25rem) + subject
-// line text-xs (1rem) = 4rem; with a preview, gap-2 (0.5rem) + one 1rem per line.
+// Row: py-2.5 (1.25rem) + sender line text-sm (1.25rem) + gap-1 (0.25rem) + subject
+// line text-xs (1rem) = 3.75rem; with a preview, gap-2 (0.5rem) + one 1rem per line.
 const PREVIEW_ROWS: Record<PreviewLines, number> = { none: 0, one: 1, two: 2, three: 3 }
 const DATE_HEADING_REM = 1.25 // h-5
 const ROW_GAP = 8
@@ -412,7 +412,7 @@ function VirtualRows({ sentView, emails, accounts, stale, selectedId, previewLin
     (range: Range) => [...new Set([...defaultRangeExtractor(range), ...pinned])].sort((a, b) => a - b),
     [pinned],
   )
-  const emailRem = 4 + (previewLines === 'none' ? 0 : 0.5 + PREVIEW_ROWS[previewLines])
+  const emailRem = 3.75 + (previewLines === 'none' ? 0 : 0.5 + PREVIEW_ROWS[previewLines])
   const estimateSize = (index: number) => rootPixels('heading' in rows[index] ? DATE_HEADING_REM : emailRem)
   // The React Compiler cannot memoize the virtualizer, which is fine: nothing here relies on it.
   // eslint-disable-next-line react-hooks/incompatible-library

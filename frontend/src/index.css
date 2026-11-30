@@ -32,10 +32,10 @@
   --muted-foreground: oklch(0.52 0.01 55);
   --accent: oklch(0.96 0.005 80);
   --accent-foreground: oklch(0.22 0.01 55);
-  --mail-selection-accent: var(--color-blue-500);
-  --mail-selection: color-mix(in oklab, var(--mail-selection-accent) 14%, var(--background));
+  --mail-selection-accent: oklch(0.75 0.03 70);
+  --mail-selection: oklch(0.94 0.008 75);
   --mail-selection-muted-foreground: oklch(0.44 0.01 55);
-  --mail-pick: color-mix(in oklab, var(--mail-selection-accent) 7%, var(--background));
+  --mail-pick: oklch(0.96 0.006 75);
   --destructive: oklch(0.577 0.245 27.325);
   --border: oklch(0.91 0.006 80);
   --input: oklch(0.91 0.006 80);
@@ -179,10 +179,10 @@ html[data-translucent].dark .app-canvas {
   --muted-foreground: oklch(0.65 0.008 60);
   --accent: oklch(0.24 0.005 60);
   --accent-foreground: oklch(0.95 0.005 70);
-  --mail-selection-accent: var(--color-blue-300);
-  --mail-selection: color-mix(in oklab, var(--mail-selection-accent) 18%, var(--background));
+  --mail-selection-accent: oklch(0.55 0.02 60);
+  --mail-selection: oklch(0.22 0.008 60);
   --mail-selection-muted-foreground: oklch(0.68 0.008 60);
-  --mail-pick: color-mix(in oklab, var(--mail-selection-accent) 8%, var(--background));
+  --mail-pick: oklch(0.18 0.006 60);
   --ai-1: oklch(0.8 0.13 210);
   --ai-2: oklch(0.7 0.18 275);
   --ai-3: oklch(0.74 0.2 340);

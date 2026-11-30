@@ -236,7 +236,7 @@ export function EmailCard({ email, sentView, account, selected: opened, previewL
       data-menu-open={menuOpen ? '' : undefined}
       data-sender-group={group ? '' : undefined}
       className={cn(
-        'mail-row group/row absolute inset-x-3 flex cursor-pointer items-center gap-1.5 rounded-xl py-3.5 pr-3.5 pl-1.5 text-left text-sm transition-colors focus-within:bg-foreground/[0.035]',
+        'mail-row group/row absolute inset-x-3 flex cursor-pointer items-center gap-1.5 rounded-xl py-2.5 pr-3 pl-1.5 text-left text-sm transition-colors focus-within:bg-foreground/[0.035]',
         selectionMode && !group
           ? 'mail-pick has-focus-visible:outline-2 has-focus-visible:outline-ring has-focus-visible:-outline-offset-1'
           : 'hover:bg-foreground/[0.035]',
@@ -272,8 +272,8 @@ export function EmailCard({ email, sentView, account, selected: opened, previewL
             </span>
           )}
         </span>
-        <div className="flex min-w-0 flex-1 flex-col items-start gap-2.5">
-          <div className="flex w-full flex-col gap-1.5">
+        <div className="flex min-w-0 flex-1 flex-col items-start gap-2">
+          <div className="flex w-full flex-col gap-1">
             <div className="flex items-center gap-2 pr-16">
               {/* Sender first; in a view that spans accounts, the owning mailbox follows it,
                   muted, and gives way to the sender before the time ever does. */}
@@ -288,17 +288,14 @@ export function EmailCard({ email, sentView, account, selected: opened, previewL
                   </>
                 )}
                 {account && !group && !mailboxBadge && (
-                  <>
-                    <span aria-hidden className="shrink-0 text-xs text-muted-foreground">|</span>
-                    <span className="min-w-0 truncate text-xs text-muted-foreground" title={account.emailAddress}>{account.displayName}</span>
-                  </>
+                  <span className="sr-only">{account.displayName}</span>
                 )}
               </span>
               {email.localOnly && !group && <LocalOnlyMarker className="ml-auto" />}
               {email.archived && !group && <span className="ml-auto shrink-0 text-xs text-muted-foreground">{t('mail:archivedMarker')}</span>}
             </div>
             {/* The blue dot is the only visual read-state marker in the row. */}
-            <div className={cn('flex items-center gap-1.5 text-xs text-foreground/65', group && 'pr-5')}>
+            <div className={cn('flex items-center gap-1.5 text-xs text-foreground/55', group && 'pr-5')}>
               {starMarker}
               <span className="truncate">{email.subject || t('mail:noSubject')}</span>
               {email.hasAttachment && (
@@ -308,19 +305,14 @@ export function EmailCard({ email, sentView, account, selected: opened, previewL
           </div>
           {/* The slot is always reserved, even without a preview, so every row has one height. */}
           {previewLines !== 'none' && (
-            <p className={cn(PREVIEW_CLAMP[previewLines], PREVIEW_HEIGHT[previewLines], 'w-full overflow-hidden text-xs text-muted-foreground', group && 'pr-5')}>
+            <p className={cn(PREVIEW_CLAMP[previewLines], PREVIEW_HEIGHT[previewLines], 'w-full overflow-hidden text-xs text-muted-foreground/70', group && 'pr-5')}>
               {email.matchSnippet ? <SnippetText segments={email.matchSnippet} /> : previewText(email)}
             </p>
           )}
         </div>
       </button>
-      {/* A fixed narrow strip, the same on every row so the dots line up. It only
-          shows the unread dot; read rows leave it empty. */}
-      <div data-slot="email-state" className="order-1 flex h-2 w-3 shrink-0 items-center justify-center">
-        {(group ? group.unread > 0 : !email.isRead) && (
-          <span role="img" aria-label={t('mail:unread')} className="pointer-events-none size-2 rounded-full bg-blue-500 dark:bg-blue-400" />
-        )}
-      </div>
+      {/* Unread state is reflected in the sidebar badge, not in every row. */}
+      <div data-slot="email-state" className="order-1 w-1 shrink-0" />
       <div className="order-3 absolute top-2 right-3 flex h-7 items-center justify-end">
         <time
           dateTime={email.receivedAt}

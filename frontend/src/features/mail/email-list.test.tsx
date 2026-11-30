@@ -31,14 +31,12 @@ function renderList(emails: EmailSummary[], accounts: Account[] | null, previewL
 }
 
 describe('which mailbox a message belongs to', () => {
-  it('sits after the sender in a muted, small line, not under the card', () => {
+  it('keeps the mailbox name as screen-reader-only text, not visible in the row', () => {
     const [row] = renderList([email('a')], [work, home])
-    const senderLine = within(row).getByText('GitHub').parentElement!
-    // "GitHub | 工作邮箱" on one line, the mailbox name muted and small.
-    const owner = within(senderLine).getByText('工作邮箱')
-    expect(owner).toHaveClass('text-muted-foreground', 'text-xs')
-    expect(senderLine.textContent).toMatch(/GitHub\s*\|\s*工作邮箱/)
-    // The mailbox is named, not addressed, and no badge sits below the preview any more.
+    // The mailbox name is in the DOM for accessibility but visually hidden.
+    const owner = within(row).getByText('工作邮箱')
+    expect(owner).toHaveClass('sr-only')
+    // No visible separator or badge.
     expect(within(row).queryByText('lin.wei@example.com')).not.toBeInTheDocument()
     expect(row.querySelector('[data-slot="badge"]')).toBeNull()
   })
@@ -79,13 +77,13 @@ describe('which mailbox a message belongs to', () => {
     expect(within(screen.getByRole('listitem')).queryByRole('img', { name: /所属邮箱/ })).not.toBeInTheDocument()
   })
 
-  it('marks an unread message with a dot in a narrow strip and leaves read ones empty', () => {
+  it('reserves a narrow state strip on every row without an unread dot', () => {
     const rows = renderList([email('a', { isRead: false }), email('b')], null)
-    const strip = rows[0].querySelector('[data-slot="email-state"]')!
-    expect(strip).toHaveClass('w-3')
-    expect(within(strip as HTMLElement).getByLabelText('未读')).toBeInTheDocument()
-    expect(within(rows[1]).queryByLabelText('未读')).not.toBeInTheDocument()
-    expect(rows[1].querySelector('[data-slot="email-state"]')).toHaveClass('w-3')
+    const strip0 = rows[0].querySelector('[data-slot="email-state"]')!
+    const strip1 = rows[1].querySelector('[data-slot="email-state"]')!
+    expect(strip0).toHaveClass('w-1')
+    expect(strip1).toHaveClass('w-1')
+    expect(within(rows[0]).queryByLabelText('未读')).not.toBeInTheDocument()
   })
 
   it('is not shown in a single-account view', () => {
@@ -94,13 +92,11 @@ describe('which mailbox a message belongs to', () => {
     expect(row.textContent).not.toContain('|')
   })
 
-  it('keeps the time and truncates the sender and mailbox name instead of pushing it out', () => {
+  it('keeps the time and truncates the sender instead of pushing it out', () => {
     const [row] = renderList([email('a', { from: { name: 'A very long sender name that cannot fit', address: 'x@y.z' } })], [work])
-    // The time is always there and never shrinks; only the names give way.
     const time = within(row).getByText(formatListTime('2026-10-20T00:00:00Z'))
     expect(time).toHaveClass('shrink-0')
     expect(within(row).getByText(/A very long sender/)).toHaveClass('truncate')
-    expect(within(row).getByText('工作邮箱')).toHaveClass('truncate')
   })
 })
 
@@ -183,7 +179,6 @@ describe('row actions', () => {
     )
     const row = screen.getByRole('listitem')
 
-    expect(within(row).getByLabelText('未读')).toBeInTheDocument()
     await userEvent.hover(row)
     await userEvent.click(within(row).getByRole('button', { name: '标为已读' }))
     expect(onFlag).toHaveBeenCalledWith(target, 'read', true)

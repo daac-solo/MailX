@@ -196,7 +196,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   const senderAvatars = settingsQuery.data?.settings.security.senderAvatars ?? false
   const navWidth = settingsQuery.data?.settings.layout.navWidth ?? NAV_DEFAULT
   const navCollapsed = settingsQuery.data?.settings.layout.navCollapsed ?? false
-  const previewLines = settingsQuery.data?.settings.appearance.previewLines ?? 'one'
+  const previewLines = settingsQuery.data?.settings.appearance.previewLines ?? 'none'
   const mailboxLabel = settingsQuery.data?.settings.appearance.mailboxLabel ?? 'name'
   const groupByDate = settingsQuery.data?.settings.appearance.groupByDate ?? true
   const weekStartsOn = settingsQuery.data?.settings.appearance.weekStartsOn ?? 'monday'

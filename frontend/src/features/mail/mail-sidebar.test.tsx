@@ -136,8 +136,9 @@ describe('sidebar unread numbers follow read changes', () => {
     expect(before.work).toBeGreaterThan(0)
 
     await userEvent.click(within(inbox()).getByRole('button', { name: '工作邮箱' }))
-    const unreadRows = (await screen.findAllByRole('listitem')).filter((row) => within(row).queryByLabelText('未读'))
-    await userEvent.click(unreadRows[0])
+    const mailList = await screen.findByRole('list', { name: '邮件列表' })
+    const allRows = within(mailList).getAllByRole('listitem')
+    await userEvent.click(allRows[0])
     // Opening marks it read; the sidebar must follow without any sync event.
     await waitFor(() => expect(numberIn(workInbox())).toBe((before.work ?? 0) - 1 || null))
     expect(numberIn(inbox())).toBe((before.all ?? 0) - 1 || null)

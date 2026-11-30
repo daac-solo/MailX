@@ -159,11 +159,11 @@ describe('settings dialog', () => {
     }))
   })
 
-  it('offers list preview lines, one by default', async () => {
+  it('offers list preview lines, none by default', async () => {
     const client = testClient()
     renderDialog(client, { section: 'appearance' })
     const select = await screen.findByRole('combobox', { name: '邮件预览行数' })
-    expect(select).toHaveTextContent('1 行')
+    expect(select).toHaveTextContent('不显示')
     await userEvent.click(select)
     for (const name of ['不显示', '2 行', '3 行']) expect(await screen.findByRole('option', { name })).toBeInTheDocument()
     await userEvent.click(screen.getByRole('option', { name: '3 行' }))
