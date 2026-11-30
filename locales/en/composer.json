@@ -23,7 +23,11 @@
     "conflictBeforeSend": "This draft changed elsewhere. Review the latest version before sending.",
     "attachmentMentioned": "You mentioned an attachment but haven’t added one",
     "addAttachment": "Add attachment",
-    "sendAnyway": "Send anyway"
+    "sendAnyway": "Send anyway",
+    "foldersSkipped_one": "Folders can't be attached. Skipped {{count}} folder.",
+    "foldersSkipped_other": "Folders can't be attached. Skipped {{count}} folders.",
+    "imagesAttachedInstead_one": "{{count}} image couldn't go in the message, so it was attached instead.",
+    "imagesAttachedInstead_other": "{{count}} images couldn't go in the message, so they were attached instead."
   },
   "draft": {
     "createdViaMcp": "Created via MCP",
@@ -184,6 +188,9 @@
     "notSent": "Message not sent",
     "rejectedRecipients": "Rejected recipients",
     "editRetryDescription": "You can edit and resend the message. The draft is preserved.",
+    "deleteFailedTitle": "Delete this message?",
+    "deleteFailedDescription": "The message and its draft will be deleted from this computer. This cannot be undone.",
+    "deleteFailedNoDraftDescription": "The message will be removed from the outbox. This cannot be undone.",
     "unknownTitle": "The server may have received this message",
     "unknownDescription": "The connection was interrupted before the server’s final reply. MailX cannot tell whether the message was sent and will not resend it automatically.",
     "unknownInstructions": "Check the Sent folder or ask the recipient first. Choose “Mark as sent” if it arrived. Only resend if you are sure it did not arrive. Resending reuses the same Message-ID to help recipients detect duplicates.",
@@ -221,6 +228,7 @@
     "protocol": "The sending server returned an unrecognized reply",
     "server": "The sending server rejected this message",
     "tlsVerification": "The sending server’s certificate could not be verified",
+    "certificate": "The sending server’s certificate can’t be verified. Check the connection in account settings",
     "tlsUnavailable": "The sending server does not support an encrypted connection",
     "authUnavailable": "The sending server does not support a sign-in method available in MailX",
     "authRejected": "The sending server rejected sign-in. Check the password or app password.",
@@ -271,7 +279,9 @@
     "overSize": "Attachments exceed the {{limit}} total limit. Remove some before sending.",
     "overCount_one": "Only {{count}} attachment is allowed. Remove some before sending.",
     "overCount_other": "Up to {{count}} attachments are allowed. Remove some before sending.",
-    "serverHint": "The sending server may reject messages over about {{limit}} MB."
+    "serverHint": "The sending server may reject messages over about {{limit}} MB.",
+    "dropHere": "Drop to attach",
+    "dropInline": "Drop to add to the message"
   },
   "signature": {
     "button": "Signature",

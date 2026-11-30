@@ -164,7 +164,7 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 - **资料**（`profile`：`displayName`、`color`、`senderName`、`useProviderIcon`）只影响显示或发件人署名。`senderName` 是收件人在 `From` 中看到的名字，保存时去首尾空白，空值或 `null` 清除；含控制字符（含 CR / LF，防头部注入）或超过 128 个字符返回 `validation`，`field` 为 `senderName`；省略等同 `null`。`useProviderIcon` 是是否使用可用服务商图标的布尔偏好，默认 `true`。修改资料不推进 `revision`、不修改凭证、不重启同步；以最后一次写入为准，不做乐观锁。`color` 为 `#rrggbb`（规范为小写）或 `null`，空字符串等同 `null`。
 - **连接**（`connection`：`emailAddress`、可空 `providerId`、`imap` / `smtp`、`authentication`、`route`）决定 MailX 如何访问邮箱。修改必须匹配 `expectedRevision`，成功后推进 `revision`，宿主立即重启该账号的同步与正文下载，旧连接不会沿用。修改连接及其 journal 恢复不会改动资料，已关闭的 `useProviderIcon` 也保持关闭。
 
-创建仍是一个请求：`config` 同时包含资料字段（`displayName`、可省略的 `color`、`senderName` 与 `useProviderIcon`）和全部连接字段；省略 `useProviderIcon` 时使用 `true`。连接配置为 `{ host, port, tls, username }`，TLS 为 `implicit` 或 `startTls`。密码认证分 `shared` 和 `separate`；秘密输入必须使用 `keep` / `replace`，完整语义见[账号配置](../architecture/account-configuration.md)。普通创建 / 修改接口中的 OAuth2 输入仍返回 `unsupported`；可信宿主的专用授权会话接口见下文。
+创建仍是一个请求：`config` 同时包含资料字段（`displayName`、可省略的 `color`、`senderName` 与 `useProviderIcon`）和全部连接字段；省略 `useProviderIcon` 时使用 `true`。连接配置为 `{ host, port, tls, username, trustedCertificate? }`，TLS 为 `implicit`、`startTls` 或用户确认后的 `none`；`trustedCertificate` 是用户信任的服务器证书 SHA-256（64 位小写十六进制），`none` 时不得携带，格式不符返回 `validation`（字段 `imap.trustedCertificate` / `smtp.trustedCertificate`）。连接验证结果的 `code` 为 `certificate` 时，`certificate` 字段带回被拒绝证书的摘要；界面确认后把其中的 `sha256` 写入对应端点的 `trustedCertificate` 再保存。密码认证分 `shared` 和 `separate`；秘密输入必须使用 `keep` / `replace`，完整语义见[账号配置](../architecture/account-configuration.md)。普通创建 / 修改接口中的 OAuth2 输入仍返回 `unsupported`；可信宿主的专用授权会话接口见下文。
 
 创建和修改连接中的 `imap.username` / `smtp.username` 仍为字符串字段，各自去掉首尾空白（Unicode `White_Space` 加 `U+FEFF`，前后端一致）后，空字符串使用本次有效 `emailAddress`，非空值保留大小写。核心先完成规范化，再计算创建请求的幂等身份、邮箱来源与凭证信任；读取 DTO 返回实际保存的有效用户名。因此留空和明确填写同一邮箱地址的创建请求等价。保存后用户名不随邮箱地址自动变化；再次留空保存才按新的邮箱地址解析。有效登录身份改变时，现有来源及凭证确认规则继续适用；SMTP 按已保存的显式凭证类型选择密码认证或 XOAUTH2。
 
@@ -223,11 +223,12 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 | `drafts_get`、`drafts_update`、`drafts_delete` | 是 | 仅自己的草稿 | 草稿 id 必须等于窗口标签里的 id，否则拒绝 |
 | `drafts_prepare_body { draftId, expectedRevision }` | 是 | 否 | 为已保存版本创建只读正文令牌；HTML、内嵌图片及链接使用隔离正文协议，见“按需正文与外链” |
 | `attachments_add { request: { draftId, expectedRevision } }`、`attachments_remove { request: { draftId, attachmentId, expectedRevision } }` | 是（主窗口内写信） | 仅自己的草稿 | 见下一行说明 |
-| `attachments_add_dropped { request: { draftId, expectedRevision } }` | 否（`validation`） | 仅自己的草稿 | 请求里没有本地路径：`attachments_add` 由宿主打开系统多选对话框（取消返回 `null`），`attachments_add_dropped` 认领宿主收到的系统文件拖入（`composer://files-dropped` 通知页面，无载荷；没有待认领路径返回 `null`）。均返回最新 `Draft`；已入队的草稿返回 `draftLocked`，revision 不符返回 `conflict`，超限返回 `attachmentTooLarge` / `tooManyAttachments` |
+| `attachments_add_dropped { request: { draftId, expectedRevision, dropId, placement } }` | 是（内嵌写信） | 仅自己的草稿 | 请求里没有本地路径：`attachments_add` 由宿主打开系统多选对话框（取消返回 `null`），`attachments_add_dropped` 认领宿主收到的系统文件拖放（见下方 `composer://files-dropped`）：`dropId` 必须是该窗口最近一次已松手的拖放，否则返回 `null`；`placement` 为 `attachment` 或 `inline`，返回 `{ draft, inserted, attachedInstead }`，`inline` 时正文拒收的图片（`unsupportedImage`）改为附件并计入 `attachedInstead`。`attachments_add` 返回最新 `Draft`；均已入队的草稿返回 `draftLocked`，revision 不符返回 `conflict`，超限返回 `attachmentTooLarge` / `tooManyAttachments` |
 | `attachments_policy { accountId }` | 是 | 是 | 返回 `AttachmentPolicy { maxTotalBytes, maxCount, serverLimitMb }`；`serverLimitMb` 只是提示，核心在添加与入队时仍然裁决 |
 | `drafts_create { request }`、`drafts_create_from { request }`、`drafts_list { accountId? }` | 是 | 否 | 创建在 main 完成；`drafts_create` 由宿主读取 `compose.defaultAccountId` 传给核心；`drafts_create_from` 由宿主读取当前 `effectiveLocale` 生成引用头 |
 | `outbox_queue_send { draftId, expectedRevision, clientMutationId }` | 是（主窗口内写信，任意草稿） | 仅自己的草稿 | 宿主读取 `compose.undoSendSeconds`；主体按窗口为 `MainWindow` 或 `Composer`，核心两者都接受 |
 | `outbox_list { accountId?, includeAll? }`、`outbox_get { id }`、`outbox_cancel { id }`、`outbox_retry_now { id }` | 是 | 否 | |
+| `outbox_delete_failed { id }` → `ApiResult<null>` | 是 | 否 | 只删 `failed` 项，连同草稿及该草稿的其他 `failed` / `canceled` 项；草稿已不存在时只删这一行。不是 `failed` 为 `conflict`，草稿已重新入队为 `draftLocked`，不存在为 `notFound`。只发 `mailx://drafts`（`deleted`），不发 outbox 事件，以免被当成新的失败；主窗口收到草稿删除时同时刷新发件箱 |
 | `outbox_resolve_unknown { id, choice, clientMutationId }` | 是 | 否 | `choice` 为 `markSent` / `resend`；核心接受 `Composer` 与 `MainWindow`，MCP / 模型仍为 `forbidden` |
 | `composer_open { draftId, fresh? }` | 是 | 否 | 草稿必须存在；创建或聚焦 `composer-{draftId}`。`fresh: true`（草稿刚为这个窗口创建）使页面 URL 带 `&fresh=1`，关闭时选择“不保存”会删除草稿；省略即 false |
 | `composer_focus { draftId }` | 是 | 否 | 返回 `bool`：已有 `composer-{draftId}` 窗口时取消最小化并聚焦，返回 `true`；没有则返回 `false`，不创建窗口、不检查草稿是否存在。主窗口内写信打开草稿前用它保证一份草稿只在一处编辑（[发信设计 17.7](../architecture/sending.md#177-写信打开方式)）。非规范 id 为 `validation`（字段 `draftId`） |
@@ -251,11 +252,13 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 - 草稿 `bodyHtml` 白名单放行 `<img src="cid:…" alt width height>`，`src` 只认 `<32 位小写十六进制>@<域名>` 的 Content-ID 格式，其他图片仍被去掉。
 - 应用 CSP 的 `img-src` 增加 `blob:`，供编辑器显示预览。
 
-前端用法（4b）：主窗口创建草稿时，`drafts_create` 的 `accountId` 在浏览单个账号的文件夹时传该账号，在统一收件箱 / 草稿 / 发件箱视图传 `null`（由宿主按 `compose.defaultAccountId` 解析）；`drafts_create_from` 遇 `bodyNotCached` 时先调用 `emails_fetch_body`，成功后用**同一个** `clientMutationId` 重试一次；写信窗口的每次保存都带上次保存的 `expectedRevision`，`conflict` 后重新 `drafts_get`，不静默合并。`mailx://notification-open` 的载荷可带 `outboxId`，主窗口据此选中发件箱项。
+前端用法（4b）：主窗口创建草稿时，`drafts_create` 的 `accountId` 在浏览单个账号的文件夹时传该账号，在统一收件箱等跨账号视图中，未固定默认发件账号且阅读区打开着邮件时传该邮件所属账号，其余情况（含草稿 / 发件箱视图）传 `null`（由宿主按 `compose.defaultAccountId` 解析）；`drafts_create_from` 遇 `bodyNotCached` 时先调用 `emails_fetch_body`，成功后用**同一个** `clientMutationId` 重试一次；写信窗口的每次保存都带上次保存的 `expectedRevision`，`conflict` 后重新 `drafts_get`，不静默合并。`mailx://notification-open` 的载荷可带 `outboxId`，主窗口据此选中发件箱项。
 
 回复 / 转发的语言由宿主读取设置后传给 `create_draft_from_localized`，请求不增加客户端可指定的 locale 字段。引用头标签、句子和图片替代文字的占位标签使用创建时的有效语言，并按现有路径转义；图片 alt 保留原值、不再次解析模板参数，整个占位计入既有 512 KiB 引用上限。原邮件、主题前缀识别、线程字段和日期格式沿用现状。引用内容创建后作为草稿内容固化，语言切换不重写已有草稿，也不改变草稿 revision、dirty 状态或发送确认进度；相同 mutation 重放保留首次创建的语言。
 
 事件：`mailx://outbox`（载荷 `OutboxChanged`）与 `mailx://drafts`（载荷 `DraftChanged`）发给 main，并发给受影响草稿的 `composer-{draftId}`（若该窗口存在）。`mailx://app-closing` 在明确退出应用时发给每个写信窗口；`mailx://composer-close-requested` 在系统要求关闭某写信窗口时发给它，两者载荷均为 `{ generation: number }`。保存或明确放弃后调用 `composer_close({ force: false, generation })`，取消时调用 composer 专属的 `composer_cancel_close({ generation })`。`mailx://app-close-cancelled` 的同形载荷撤销这一轮关闭；迟到确认不能关闭新一轮窗口。普通关闭不强制超时销毁；整应用等待最多 30 秒，未能安全完成时取消退出并显示主窗口，详见[后台运行与退出](../architecture/desktop-lifecycle.md)。
+
+`composer://files-dropped` 在系统文件拖到 main 或写信窗口上时发给该窗口，载荷 `FileDragEvent { dropId, phase, position, files, folders, images }`：`phase` 为 `enter` / `over` / `drop` / `leave`；`position` 是窗口内的 CSS 像素坐标（`leave` 时为 `null`）；`files` 是可添加的普通文件数，`folders` 是被略过的文件夹等条目数，`images` 表示全部文件按扩展名看都是正文可显示的图片。载荷不含路径。同一次拖动从进入到松手沿用一个 `dropId`，新的拖动替换窗口里未认领的上一次。
 
 ### 文件夹与同步状态
 
@@ -302,7 +305,7 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 
 偏好只需要数据目录，由宿主单独打开并复用 `SettingsStore`，不受 Ready 检查影响；核心启动失败时语言、外观仍可读取和修改。打开失败（目录不可用等）不缓存，下次调用重试。`settings_get` 和设置变更事件对本地可信 main 与合法 `composer-<uuid>` 窗口开放，`settings_update` 仍只允许 main；邮件正文 iframe 和其他窗口无权访问。
 
-`AppSettings` 另含 `translation`（见“邮件翻译”）。`AppSettings` 包含 `general`、`mail`、`appearance`、`security`、`layout`、`notifications`（见文末“新邮件通知”）、`badge`（见文末“应用图标未读角标”）、`compose` 与 `now`（见下一段）。`mail.trashVerificationMailAfterCopy` 为布尔值，默认 false，旧文件缺少 `mail` 时补默认值；由“设置 → 邮件 → 增强”修改，开启后仅在专用验证码复制成功时安排可撤销的移到 Trash，不授权永久删除（见“验证码识别与复制”）。`compose.defaultAccountId`（字符串，空表示未设置）是统一收件箱等无账号上下文时新建邮件的默认发件账号，设置存储没有数据库，不校验该账号是否存在，草稿创建时再解析（账号不存在则退回核心原始顺序的第一个账号，即创建时间与 id 顺序；显示排序不参与此选择）；`compose.undoSendSeconds` 只能取 0 / 5 / 10 / 20 / 30（默认 0，立即发送），其他值提交返回 `validation`，`field` 为 `compose.undoSendSeconds`，手工编辑文件中的非法值加载时回到 0，旧文件缺少该节时补默认值。`compose.openMode`（`ComposeOpenMode`）为 `window`（新窗口，默认）或 `inline`（主窗口内写信），设计见[写信与发送 17.7](../architecture/sending.md#177-写信打开方式)；其他值提交返回 `validation`，`field` 为 `compose.openMode`，手工编辑文件中的非法值加载时回到 `window`，旧文件缺少该字段时按 `window` 处理。`compose` 节按整节替换，提交时须带上 `openMode`，省略即回到 `window`。`layout.navWidth` 是左侧导航栏宽度（CSS 像素，默认 256，范围 220–420）；越界提交返回 `validation`，`field` 为 `layout.navWidth`，手工编辑文件中的越界值加载时钳制到范围内，旧文件缺少该节时补默认值。前端在拖动或键盘调整结束后才保存，不随每个像素写盘。`layout.navCollapsed`（默认 false）记录侧栏是否收成图标栏，下次启动恢复；窄窗口自动收成图标栏不修改该值。`layout.listWidth` 是邮件列表（阅读区左侧）的宽度，同样是 CSS 像素，默认 420，范围 300–2000，越界提交返回 `validation`，`field` 为 `layout.listWidth`，手工编辑的越界值加载时钳制，旧文件缺该项时补默认值；它只在启动时作为列表的初始宽度使用，窗口过窄时列表与阅读区按比例缩小。前端的 `layout` 更新只提交变化的字段；`LayoutSettingsPatch` 的每个字段均可选，核心在设置锁内逐字段与当前值合并，因此侧栏宽度、列表宽度与账号显示顺序在不同窗口先后保存也不会相互覆盖。`layout.readerCollapsed`（默认 false）记录阅读区是否折叠，下次启动恢复，旧文件缺该项时按展开处理。宽度与折叠类布局变化由前端抖动写入（停止 500ms 后一次提交），账号顺序在放下时提交一次，核心不需要为此提供额外接口。`security.remoteImages` 为 `ask | automatic | never`，默认 ask；`security.senderAvatars` 默认 false，开启后才允许 `getAvatar` 访问 Gravatar（见文末）；旧文件缺少该节时自动补默认值。`appearance` 包含 `theme`（`system` / `light` / `dark`）、`accentColor`（空字符串或 `#rrggbb`）、`interfaceFont` 与 `mailFont`（均为空字符串或逗号分隔的字体名；后者只用于邮件正文文档的基础字体，由桌面宿主在生成正文文档时读取，邮件自带样式优先）和 `mailTheme`（`follow` / `light`，默认 `follow`：应用为深色时邮件正文反色显示，图片保持原色；`light` 始终白底）和 `fontSize`（`small` / `default` / `large`，同时缩放邮件正文基础字号），以及 `previewLines`（`none` / `one` / `two` / `three`，默认 `one`：邮件列表每行显示的正文预览行数，`none` 不显示预览，其余取值始终按行数预留固定高度（每行 1rem），没有预览的邮件也留出同样的空白，使列表每行等高；旧文件缺少该项时取默认值），以及 `mailboxLabel`（`name` / `icon`，默认 `name`：跨账号视图里邮件行用账号名称还是头像上的小徽标标出所属邮箱；旧文件缺少该项时取默认值）。纯文本正文由核心转义后生成 HTML，识别 http(s) 链接并把 `>` 引用渲染为嵌套引用块，与 HTML 正文走同一净化与隔离路径。空字符串表示内置默认值；字体列表按用户顺序回退，前端末尾补 `sans-serif`。更新在核心锁内合并，`layout` 按提交的字段更新，其他设置节按提交的整节替换；返回完整规范形式：颜色转小写，字体名去首尾空白和成对引号并丢弃空项。非法字体字符、超过 16 个字体或单个超过 64 个字符返回 `validation`，`field` 为 `appearance.accentColor` / `appearance.interfaceFont` / `appearance.mailFont`。
+`AppSettings` 另含 `translation`（见“邮件翻译”）。`AppSettings` 包含 `general`、`mail`、`appearance`、`security`、`layout`、`notifications`（见文末“新邮件通知”）、`badge`（见文末“应用图标未读角标”）、`compose` 与 `now`（见下一段）。`mail.trashVerificationMailAfterCopy` 为布尔值，默认 false，旧文件缺少 `mail` 时补默认值；由“设置 → 邮件 → 增强”修改，开启后仅在专用验证码复制成功时安排可撤销的移到 Trash，不授权永久删除（见“验证码识别与复制”）。`compose.defaultAccountId`（字符串，空表示未设置）是统一收件箱等无账号上下文时新建邮件的默认发件账号，设置存储没有数据库，不校验该账号是否存在，草稿创建时再解析（空值或账号不存在时用上次发信的账号，即 `outbox` 中最新一条非 `canceled` 队列项的账号；从未发信则退回核心原始顺序的第一个账号，即创建时间与 id 顺序；显示排序不参与此选择）；`compose.undoSendSeconds` 只能取 0 / 5 / 10 / 20 / 30（默认 0，立即发送），其他值提交返回 `validation`，`field` 为 `compose.undoSendSeconds`，手工编辑文件中的非法值加载时回到 0，旧文件缺少该节时补默认值。`compose.openMode`（`ComposeOpenMode`）为 `window`（新窗口，默认）或 `inline`（主窗口内写信），设计见[写信与发送 17.7](../architecture/sending.md#177-写信打开方式)；其他值提交返回 `validation`，`field` 为 `compose.openMode`，手工编辑文件中的非法值加载时回到 `window`，旧文件缺少该字段时按 `window` 处理。`compose` 节按整节替换，提交时须带上 `openMode`，省略即回到 `window`。`layout.navWidth` 是左侧导航栏宽度（CSS 像素，默认 256，范围 220–420）；越界提交返回 `validation`，`field` 为 `layout.navWidth`，手工编辑文件中的越界值加载时钳制到范围内，旧文件缺少该节时补默认值。前端在拖动或键盘调整结束后才保存，不随每个像素写盘。`layout.navCollapsed`（默认 false）记录侧栏是否收成图标栏，下次启动恢复；窄窗口自动收成图标栏不修改该值。`layout.listWidth` 是邮件列表（阅读区左侧）的宽度，同样是 CSS 像素，默认 420，范围 300–2000，越界提交返回 `validation`，`field` 为 `layout.listWidth`，手工编辑的越界值加载时钳制，旧文件缺该项时补默认值；它只在启动时作为列表的初始宽度使用，窗口过窄时列表与阅读区按比例缩小。前端的 `layout` 更新只提交变化的字段；`LayoutSettingsPatch` 的每个字段均可选，核心在设置锁内逐字段与当前值合并，因此侧栏宽度、列表宽度与账号显示顺序在不同窗口先后保存也不会相互覆盖。`layout.readerCollapsed`（默认 false）记录阅读区是否折叠，下次启动恢复，旧文件缺该项时按展开处理。宽度与折叠类布局变化由前端抖动写入（停止 500ms 后一次提交），账号顺序在放下时提交一次，核心不需要为此提供额外接口。`security.remoteImages` 为 `ask | automatic | never`，默认 ask；`security.senderAvatars` 默认 false，开启后才允许 `getAvatar` 访问 Gravatar（见文末）；旧文件缺少该节时自动补默认值。`appearance` 包含 `theme`（`system` / `light` / `dark`）、`accentColor`（空字符串或 `#rrggbb`）、`interfaceFont` 与 `mailFont`（均为空字符串或逗号分隔的字体名；后者只用于邮件正文文档的基础字体，由桌面宿主在生成正文文档时读取，邮件自带样式优先）和 `mailTheme`（`follow` / `light`，默认 `follow`：应用为深色时邮件正文反色显示，图片保持原色；`light` 始终白底）和 `fontSize`（`small` / `default` / `large`，同时缩放邮件正文基础字号），以及 `previewLines`（`none` / `one` / `two` / `three`，默认 `one`：邮件列表每行显示的正文预览行数，`none` 不显示预览，其余取值始终按行数预留固定高度（每行 1rem），没有预览的邮件也留出同样的空白，使列表每行等高；旧文件缺少该项时取默认值），以及 `mailboxLabel`（`name` / `icon`，默认 `name`：跨账号视图里邮件行用账号名称还是头像上的小徽标标出所属邮箱；旧文件缺少该项时取默认值）。纯文本正文由核心转义后生成 HTML，识别 http(s) 链接并把 `>` 引用渲染为嵌套引用块，与 HTML 正文走同一净化与隔离路径。空字符串表示内置默认值；字体列表按用户顺序回退，前端末尾补 `sans-serif`。更新在核心锁内合并，`layout` 按提交的字段更新，其他设置节按提交的整节替换；返回完整规范形式：颜色转小写，字体名去首尾空白和成对引号并丢弃空项。非法字体字符、超过 16 个字体或单个超过 64 个字符返回 `validation`，`field` 为 `appearance.accentColor` / `appearance.interfaceFont` / `appearance.mailFont`。
 
 `now`（`NowSettings`，设计见[「此刻」页面 4.3](../architecture/now-page.md#43-模块与排布)）记录「此刻」页的模块偏好：`arrangement`（`auto` 默认 / `fixed`，序列化为 camelCase）、`order`（固定顺序的模块 id 数组，空表示默认顺序）、`hidden`（永久隐藏的模块 id 数组）。模块 id 由界面定义，核心不认识具体模块：保存时丢弃格式不对的项（小写字母开头的 ASCII 字母串，最长 32 字符），去重并保持顺序，每个数组最多 32 项，**不认识但格式正确的 id 保留**，使降级后再升级不丢设置，不返回 `validation`。旧文件缺少该节时补默认值；手工编辑的文件里类型错误的字段单独回到默认值（与 `badge` 相同）。该节随 `settings_update` 的 `now` 整节替换，由“设置 → 外观 → 此刻”修改，页面上的“不再显示”也写入 `hidden`；“今天先不看”只存在本机 `localStorage`（`mailx.now.snoozed`），不进入设置文件。
 
@@ -403,6 +406,7 @@ v9 为旧草稿增加可空 `body_html`；读取旧草稿时由核心把纯文�
 
 - `queue_send(caller, QueueSendRequest { draftId, expectedRevision, clientMutationId }, undo_send_seconds) -> OutboxItem`：`caller` 由宿主提供，`Caller::Composer` / `MainWindow`（主窗口内写信）/ `Mcp` / `Model` 都可入队；工具发送经 `queue_send_scoped` 同时检查首次请求和幂等重放的账号范围；`undo_send_seconds` 只能是 0 / 5 / 10 / 20 / 30（`validation`，字段 `undoSendSeconds`）。版本不符 `conflict`，没有收件人 `validation`（字段 `draft.recipients`），草稿已被队列占用 `draftLocked`。同一 `clientMutationId` 且同草稿同版本返回同一项；其他内容 `idempotencyConflict`。发件人地址与名称取入队时账号的当前值，Message-ID 此时生成。
 - `list_outbox(account_id?, include_all)`：默认只含 `queued` / `sending` / `failed` / 未处理的 `unknown`；`include_all` 加上 `accepted`、`canceled` 与已处理的 `unknown`。新到旧。`outbox_read(id)`。条目 `OutboxItem` 不含 MIME、正文，只有 `senderEmailAddress`（入队时冻结的 SMTP 发件地址，不随账号设置变化）、主题、最多 3 个收件人与总数、状态、时间、尝试次数、`error { reason, smtpCode, text, rejected[] }`、`serverReply`、`serverCopyMessageId`（已对上的服务器副本，按 Message-ID 匹配后写入；尚未对上的 `accepted` 项作为本机副本出现在已发送文件夹列表中，见发信设计第 9 节）、`resolution`、`supersededBy`。
+- `outbox_delete_failed(id)`：见上表；`draft_delete` 与 `accepted` 删除草稿时同样带走该草稿的 `failed` / `canceled` 行。
 - `outbox_cancel(id)`：仅 `queued`；`sending` 返回 `alreadySending`，其他状态 `conflict`。`retry_outbox_now(id)`：仅 `queued`，清除退避等待并唤醒（等待期内的 `notBefore` 不跳过，要提前发请用撤销后重新入队）。`resolve_unknown(caller, { id, resolution: markSent | resend, clientMutationId })`：接受 `Caller::Composer` 与 `Caller::MainWindow`（两者都是交互 UI；`Mcp` / `Model` 为 `forbidden`），只对未处理的 `unknown` 生效，`resend` 返回新项。
 - 新错误码：`draftLocked`、`forbidden`、`alreadySending`（均已生成到 `ErrorCode`）。`unknown` 永不自动重发。
 - `error.reason` 中 `messageTooLarge` 表示服务器明确以 `5.3.4` / `5.2.3` 拒绝（`MAIL FROM` 或正文之后的最终回复）；只有 `552`、没有增强状态码时仍是 `server`（正文前）或 `rejectedAfterData`（正文后）。后两者以及 `messageTooLarge` 都是确定失败（`failed`），不会变成 `unknown`。服务器最近一次在 `EHLO` 声明的 `SIZE` 记在账号上，经附件的 `AttachmentPolicy.serverLimitMb` 提供撰写提示。
@@ -525,11 +529,11 @@ MailxClient 额外表达 `hostUnavailable`（普通浏览器无桌面宿主）�
 
 **本地为准。** 一封邮件的某个标记只要还有未完成的变更（或是仅本机的星标），后台头部同步拿到的服务器值就不会覆盖它，否则刚点完的星标会闪回去；原始 `flags` 列表仍然跟随服务器。`EmailSummary.pendingChanges` 现在是真实值：存在尚未发出的变更时为 true，仅本机的星标不算。每封邮件每个标记只保留最新的一个意愿，连点两次等于最后一次，不会重放。
 
-**写回。** 每个账号有一个独立的写回任务，和头部同步并列，**用自己的连接**：同步连接用只读的 `EXAMINE`，写入需要 `SELECT`，两者不混用，同步的只读保证不变。它与同步走同一条账号路由与凭据信任检查（自定义代理失败不回退直连）。流程：`SELECT` 文件夹，读 `PERMANENTFLAGS`，核对服务器返回的 UIDVALIDITY 与本地一致（不一致说明文件夹被重建，UID 已不是同一封邮件，不写入），再用 `UID STORE` 逐封设置，且只要求服务器回报 flags 才算确认：没有确认、确认的是别的 UID、或回报里没有这个标记，都当作没写成。只会发送 `\Seen` 和 `\Flagged` 两个标记。收到 NO / BAD（连接仍可用）的变更留在队列里，按 5 秒起指数退避重试，上限 10 分钟，单条失败 12 次后不再自动重试；用户新的操作会唤醒任务并重置计数。登录被拒或凭据不可信时停止，避免锁号。
+**写回。** 每个账号有一个独立的写回任务，和头部同步并列，**用自己的连接**：同步连接用只读的 `EXAMINE`，写入需要 `SELECT`，两者不混用，同步的只读保证不变。它与同步走同一条账号路由与凭据信任检查（自定义代理失败不回退直连）。流程：`SELECT` 文件夹，读 `PERMANENTFLAGS`，核对服务器返回的 UIDVALIDITY 与本地一致（不一致说明文件夹被重建，UID 已不是同一封邮件，不写入），再用 `UID STORE` 逐封设置，且要服务器回报 flags 才算确认。RFC 3501 只建议（SHOULD）回报，Outlook 等服务器在标记本来就有（例如已在其他设备上读过）时不回报，所以没收到这封邮件的回报时再发一次 `UID FETCH <uid> (UID FLAGS)` 查服务器现在的标记，结果和想要的一致即算确认；查不到这封邮件、确认的是别的 UID、或标记仍不对，都当作没写成。只会发送 `\Seen` 和 `\Flagged` 两个标记。收到 NO / BAD（连接仍可用）的变更留在队列里，按 5 秒起指数退避重试，上限 10 分钟，单条失败 12 次后不再自动重试；用户新的操作会唤醒任务并重置计数。登录被拒或凭据不可信时停止，避免锁号。
 
 **不支持星标的服务商。** 服务器的 `PERMANENTFLAGS` 不含 `\Flagged`（例如 2925），或从未声明、而 STORE 被拒绝时，该文件夹记为不可存星标：现有和以后的星标都转为“仅本机”，已读仍照常同步。核心通过 `mailx://flags` 事件（`FlagWriteBack { accountId, sent, localOnlyStars }`）告知宿主，前端据此提示用户一次；取消星标不提示。
 
-**文件夹未读数。** 改已读 / 未读时，核心在同一个事务里给邮件所在文件夹的 `unread_count` 加减 1（只对已知的计数；未知计数保持未知，不凭空造数；不会小于 0；邮件值没变则不动；星标不影响它），所以侧栏和列表立刻一致，也没有额外请求。头部同步取得的服务器计数（STATUS 或 EXAMINE + UID SEARCH UNSEEN 兼容路径）在该文件夹还有未发出的“已读”变更时**不覆盖**本地未读数，因为服务器此时数的还是旧状态，否则数字会先降后弹回；总数仍跟随服务器。变更确认后，下一轮同步自然取到服务器的数。
+**文件夹未读数。** 改已读 / 未读时，核心在同一个事务里给邮件所在文件夹的 `unread_count` 加减 1（只对已知的计数；未知计数保持未知，不凭空造数；不会小于 0；邮件值没变则不动；星标不影响它），所以侧栏和列表立刻一致，也没有额外请求。头部同步取得的服务器计数（STATUS 或 EXAMINE + UID SEARCH UNSEEN 兼容路径）在该文件夹还有未发出的“已读”变更时**不覆盖**本地未读数，因为服务器此时数的还是旧状态，否则数字会先降后弹回；总数仍跟随服务器。变更确认后，下一轮同步自然取到服务器的数。不会再发出的变更不算“未发出”：失败满 12 次已停止自动重试的，以及邮件已不在服务器上的，都不再阻止采用服务器计数，否则未读数会永远停在本地值。
 
 **垃圾邮件的显示。** 垃圾邮件文件夹不显示数字，有未读时只显示一个圆点（`aria-label="有未读邮件"`）；它的未读数不计入账号行，也不计入折叠父文件夹的汇总，折叠的父文件夹在其下有未读垃圾邮件时显示圆点以免被折叠藏起来。“全部收件箱”本来只汇总收件箱角色，不受影响。
 
@@ -546,6 +550,17 @@ MailxClient 额外表达 `hostUnavailable`（普通浏览器无桌面宿主）�
 - **结果事件。** 写回任务每轮有删除完成或退回时，主窗口收到 `mailx://deletions`：`MessagesDeleted { accountId, deleted, givenBack }`。前端据此刷新列表；`givenBack > 0` 表示有邮件未能在服务器上删除（服务器缺少 `UIDPLUS` / `MOVE`、UIDVALIDITY 变化、Trash 消失或多次被拒），已恢复显示，需要提示用户。
 - 未读数：隐藏的未读邮件立即从所在文件夹的 `unread_count` 中扣除，撤销或退回时加回；期间头部同步不以服务器计数覆盖。
 - 服务器命令、降级规则与已知限制见[邮件同步](../architecture/mail-sync.md#已实现删除邮件自动测试覆盖经-macos-用户手测)。
+
+### 移动到文件夹
+
+`moveEmails(emailIds, targetFolderId, partial?)` 对应 `emails_move`，`{ emailIds, targetFolderId, partial }`，返回 `EmailMove { batchId, undoUntil, skippedIds }`；`undoMove(batchId)` 对应 `emails_undo_move`，`{ batchId }`。两者只开放给主窗口。
+
+- **先显示、后执行。** 调用成功时邮件已出现在目标文件夹（列表、计数、详情中的 `folderId` 都是目标），`emailId` 不变；服务器移动在 `undoUntil`（调用后 5 秒）之后由写回任务执行。
+- **目标。** 同一账号、同一邮箱来源中可选的文件夹，不能是草稿角色，也不能是邮件当前所在的文件夹；否则 `validation`，目标不存在为 `notFound`，Exchange 账号为 `unsupported`。
+- **输入。** `emailIds` 去重后 1 到 500 个，否则 `validation`；任一邮件不可见、正在删除或移动、来自旧 UID 世代时整批 `notFound`（非 partial）；邮件不属于目标的账号为 `validation`。partial 语义同删除。
+- **撤销。** 执行开始前可整批撤销；开始后返回 `alreadyMoving`；已完成或已退回返回 `notFound`。服务器执行后不能撤销（后续规划）。
+- **结果事件。** `mailx://moves`：`MessagesMoved { accountId, moved, givenBack }`；`givenBack > 0` 表示有邮件没能移动、已回到原文件夹，需要提示用户。
+- 移动中的邮件不能删除、归档或再次移动；已读与星标照常修改，落地后写回到新位置。规则与服务器命令见[移动邮件到文件夹](../architecture/mail-move.md)。
 
 ### 归档（仅本机）
 
@@ -959,7 +974,7 @@ type ConversationsChanged = { conversationId: string | null; change: "saved" | "
 
 **设置也在核心，所有宿主一致。** `notifications` 设置节：`enabled`（默认开）、`showPreview`（默认开）、`whenFocused`（默认关）、`sound`（`system | chime | ding | droplet | bubble | marimba | sparkle | knock | chord | none`，默认 `system`）、`mutedAccounts`（账号 id 列表）。核心的 `NewMail::for_delivery(&settings)` 统一套用前三项中与内容相关的规则：总开关关闭或账号被静音时什么都不发；关闭预览时把 `messages` 清空，发出的内容里就不含发件人和主题，任何宿主（包括以后的 webhook）都不会泄露。桌面以当前 `effectiveLocale` 调用 `NewMail::summary_localized(locale)` 生成标题和正文：一封时保留发件人与主题，多封时生成当前语言的账号摘要；空主题、计数和摘要模板来自共享资源。`summary()` 保留默认中文的兼容入口。`mutedAccounts` 保存时去空白、排序、去重，含空项或控制字符返回 `validation`（`field` 为 `notifications.mutedAccounts`）；手工编辑出的非法列表加载时整体清空。
 
-**桌面宿主。** 使用 `tauri-plugin-notification`。窗口可见、未最小化且处于焦点时，除非开启 `whenFocused`，否则不弹通知（未读数照常更新）。提示音：`system` 由系统通知自带的默认提示音播放；`chime / ding / droplet / bubble / marimba / sparkle / knock / chord` 是 MailX 自带的短音效，在本机合成（几个正弦音加包络，没有音频文件），通知本身静音，由应用经默认输出设备播放，两者不会同时响；`none` 静音。点击通知时窗口被带到前台，并向页面发 `mailx://notification-open`（`{ accountId, emailId | null }`）：只有一封邮件时在阅读区打开它（不改动列表所在的邮箱），多封时切到该账号的收件箱。关闭预览时通知不指向具体邮件。
+**桌面宿主。** Linux 使用 `tauri-plugin-notification`；macOS 与 Windows 上没有按钮的通知（新邮件、发送结果、示例通知，以及验证码相关的提示）走宿主自己的原生路径，因为插件在这两个平台上回报不了点击：macOS 上没有按钮的通知插件不等待点击，Windows 上通知进入操作中心后插件收不到点击。原生路径失败时退回插件。窗口可见、未最小化且处于焦点时，除非开启 `whenFocused`，否则不弹通知（未读数照常更新）。提示音：`system` 由系统通知自带的默认提示音播放；`chime / ding / droplet / bubble / marimba / sparkle / knock / chord` 是 MailX 自带的短音效，在本机合成（几个正弦音加包络，没有音频文件），通知本身静音，由应用经默认输出设备播放，两者不会同时响；`none` 静音。点击通知时窗口被带到前台，并向页面发 `mailx://notification-open`（`{ accountId, emailId | null }`）：只有一封邮件时在阅读区打开它（不改动列表所在的邮箱；当前页面没有阅读区时，例如“此刻”、草稿和发件箱，先切到统一收件箱），多封时切到该账号的收件箱。关闭预览时通知不指向具体邮件。
 
 | MailxClient 方法 | Tauri 命令与参数 | 结果 |
 | --- | --- | --- |
@@ -967,7 +982,7 @@ type ConversationsChanged = { conversationId: string | null; change: "saved" | "
 | `previewSound(sound)` | `notifications_preview_sound`，`{ sound }` | 播放 MailX 自带音效；`system` 与 `none` 不播放 |
 | `onNotificationOpen(listener)` | 事件 `mailx://notification-open` | 通知被点击 |
 
-**普通通知的平台差异（来自插件与系统实现，尚未在 Windows / Linux 实机确认）。** macOS：开发模式（`tauri dev`）下通知以“终端”的名义发出，真实效果以打包版本为准；每条可点击的通知占一个等待线程，直到它被点击、关闭或自动消失（横幅样式会自动消失；用户改成“提醒”样式时会一直等到被处理，数量受按账号合并限制）。Windows：只有通知还在屏幕上时点击才会回报，进入操作中心后点击只会唤起应用；开发构建不设 AppUserModelID。Linux：取决于通知服务器，部分服务器不支持声音提示或点击回报；自带音效走 ALSA。
+**普通通知的平台差异（来自系统实现，尚未在 Windows / Linux 实机确认）。** macOS：直接用 `mac-notification-sys` 发送并等待点击；开发模式（`tauri dev`）下通知以“终端”的名义发出，真实效果以打包版本为准；每条等待点击的通知占一个线程，直到它被点击、清除或离开通知中心；同时等待的超过 32 条时，之后的通知不再回报点击。Windows：与验证码通知共用按用户注册的协议激活，通知的启动参数只带一个本次运行内有效的随机标识（最多记住 256 条），在屏幕上或操作中心里点击都由正在运行的实例打开对应内容；标识已失效时只把窗口带到前台；MailX 没在运行时点击会正常启动它。Linux：取决于通知服务器，部分服务器不支持声音提示或点击回报；自带音效走 ALSA。
 
 ### 应用图标未读角标
 
@@ -996,6 +1011,8 @@ Linux 使用 Tauri / tao 的 Unity LauncherEntry 实现：需要系统能加载 
 复制服务在核心服务锁内验证身份、调用宿主剪贴板回调，再根据实际写入时的 `mail.trashVerificationMailAfterCopy` 安排清理。返回成功只表示剪贴板写入成功，清理单独表达：`disabled` 为未开启，`queued` 携带 `EmailDeletion`，`unavailable` 为无 Trash 或已在 Trash，`failed` 为复制成功但清理未完成。复制失败不进入删除队列；删除排队始终拒绝永久删除。应用内 Toast 与原生通知撤销共用后端 5 秒期限，后台提示和失效行为见[复制后清理](../architecture/verification-codes.md#8-复制后移到已删除与撤销)。
 
 ### 验证码通知（桌面）
+
+`mail.autoCopyVerificationCodes` 为布尔值，默认 false，缺失或磁盘值非法时按 false 处理，IPC 非布尔值拒绝；通过邮件增强设置保存。启用后，可信桌面宿主在真正的 `NewMail` 事件上调用识别服务，再用 `copy_new_verification_code` 在核心服务锁内复核近期、未读 INBOX 和识别凭据后写入系统剪贴板。此路径独立于通知设置，不提供任意文本写剪贴板的 IPC 或 MCP，不触发复制后清理；设置撤销、批次预算、重复抑制与顺序规则见[新邮件自动复制](../architecture/verification-codes.md#9-新邮件自动复制)。
 
 允许通知内容预览时，宿主对真正新到达、主题疑似验证码的近期未读收件箱邮件进行本地识别。`MailxCore::notification_verification_code(email_id)` 是可信宿主使用的内部应用服务，最多 4 秒、2 个并发、完整 MIME 1 MiB；按账号路由只读获取且不改正文缓存或已读状态。下载后核对当前来源、revision、UIDVALIDITY 与邮件可见性。通知专用方法不直接对前端暴露；主窗口使用上面的共享状态与复制命令，没有新增 MCP 工具。
 
@@ -1086,7 +1103,7 @@ type DraftConnectionVerification = {
 
 ### 自建 Exchange（EWS）账号与自动发现
 
-账号的连接字段为互斥分支：旧格式继续使用顶层 `imap` / `smtp`，EWS 使用 `backend: "ews"` 和 `ews: { url, username }`。创建和连接更新沿用同一接口，EWS 只接受 `password/shared` 的 `SecretUpdate`。返回的认证摘要为 `{ kind: "ewsNtlm", credential: AuthenticationSummary }`，没有 IMAP/SMTP 占位端点；已保存账号禁止直接切换协议。旧账号、恢复日志及创建请求 canonical 的兼容边界见[Exchange 接入](../architecture/exchange-ews.md)。
+账号的连接字段为互斥分支：旧格式继续使用顶层 `imap` / `smtp`，EWS 使用 `backend: "ews"` 和 `ews: { url, username, trustedCertificate? }`：`url` 为 `https`，或用户确认后的 `http`；`trustedCertificate` 只能与 `https` 同用，格式与 IMAP / SMTP 相同，否则返回 `validation`（字段 `ews.url` / `ews.trustedCertificate`）。验证结果的 `ews.code` 为 `certificate` 时同样带回证书摘要。创建和连接更新沿用同一接口，EWS 只接受 `password/shared` 的 `SecretUpdate`。返回的认证摘要为 `{ kind: "ewsNtlm", credential: AuthenticationSummary }`，没有 IMAP/SMTP 占位端点；已保存账号禁止直接切换协议。旧账号、恢复日志及创建请求 canonical 的兼容边界见[Exchange 接入](../architecture/exchange-ews.md)。
 
 `accounts_discover_ews_settings` 仅授权受信主窗口，参数为 `{ request: DiscoverEwsSettings }`：
 

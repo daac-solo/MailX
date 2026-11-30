@@ -80,6 +80,7 @@ fn fixture_with(account_config: serde_json::Value, role: FolderRole) -> Fixture 
             CoreEvent::NewMail(mail) => arrived.lock().unwrap().push(mail.clone()),
             CoreEvent::FlagWriteBack(_)
             | CoreEvent::Deletions(_)
+            | CoreEvent::Moves(_)
             | CoreEvent::Outbox(_)
             | CoreEvent::DraftChanged(_)
             | CoreEvent::SentCopies(_)
@@ -261,6 +262,7 @@ async fn run_with(
         credential: crate::imap::ProtocolCredential::Password(SecretValue::new(
             "synthetic-password".into(),
         )),
+        trusted_certificate: None,
     };
     let mut session = imap::test_session(Box::new(client), &login).await.unwrap();
     let targets = fixture
@@ -855,6 +857,7 @@ async fn scripted_session(script: Script) -> (Session, JoinHandle<()>) {
         credential: crate::imap::ProtocolCredential::Password(SecretValue::new(
             "synthetic-password".into(),
         )),
+        trusted_certificate: None,
     };
     let session = imap::test_session(Box::new(client), &login).await.unwrap();
     (session, server)
@@ -2277,6 +2280,7 @@ async fn imap_backfill_fetches_older_messages_marks_history_end_and_preserves_on
         credential: crate::imap::ProtocolCredential::Password(SecretValue::new(
             "synthetic-password".into(),
         )),
+        trusted_certificate: None,
     };
     let mut session = imap::test_session(Box::new(client), &login).await.unwrap();
     if let Ok(mut states) = fixture.shared.states.lock()

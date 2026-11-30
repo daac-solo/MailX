@@ -71,6 +71,9 @@ pub enum SyncFailureCode {
     Network,
     Proxy,
     Tls,
+    /// The system refused the server certificate. Not retried until the
+    /// account changes (for example, the user trusts the certificate).
+    Certificate,
     Timeout,
     /// The server lacks something required, such as STARTTLS.
     Unsupported,
@@ -158,6 +161,19 @@ pub struct MessagesDeleted {
     pub account_id: String,
     #[ts(type = "number")]
     pub deleted: u32,
+    #[ts(type = "number")]
+    pub given_back: u32,
+}
+
+/// Scheduled moves a write-back round carried out or gave back. Lists of the
+/// account refetch; a non-zero `given_back` means messages the user moved show
+/// in their source folder again and the host should say so.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MessagesMoved {
+    pub account_id: String,
+    #[ts(type = "number")]
+    pub moved: u32,
     #[ts(type = "number")]
     pub given_back: u32,
 }
@@ -299,6 +315,13 @@ impl Shared {
                 account_id: token.account_id.clone(),
                 deleted: report.deleted as u32,
                 given_back: report.deletions_given_back as u32,
+            }));
+        }
+        if report.moved > 0 || report.moves_given_back > 0 {
+            self.events.emit(&CoreEvent::Moves(MessagesMoved {
+                account_id: token.account_id.clone(),
+                moved: report.moved as u32,
+                given_back: report.moves_given_back as u32,
             }));
         }
     }
@@ -605,7 +628,7 @@ impl SyncManager {
                         }
                         // The messages land in Trash and folder counts move;
                         // let the header sync pick that up now.
-                        if report.deleted > 0
+                        if (report.deleted > 0 || report.moved > 0)
                             && let Some(sync) = sync_wakers
                                 .lock()
                                 .ok()
@@ -617,6 +640,11 @@ impl SyncManager {
                     match end {
                         writeback::RoundEnd::Done(report) => {
                             failures = 0;
+                            // Read / starred changes made while a message was
+                            // moving wait for it to land; send them now.
+                            if report.moved > 0 {
+                                continue;
+                            }
                             // A deletion still in its undo window wakes the
                             // worker when it falls due.
                             let Some(due) = report.next_deletion_in else {
@@ -1558,6 +1586,9 @@ pub(super) fn classify(error: ImapError) -> Outcome {
         ImapError::Net(NetError::Tls(_)) => {
             Outcome::Transient(failure(SyncFailureCode::Tls, detail, true))
         }
+        ImapError::Net(NetError::Certificate(_)) => {
+            Outcome::Blocked(failure(SyncFailureCode::Certificate, None, false))
+        }
         ImapError::Net(NetError::Connect(_)) => {
             Outcome::Transient(failure(SyncFailureCode::Network, detail, true))
         }
@@ -1589,6 +1620,7 @@ pub(crate) fn failure(
         SyncFailureCode::Network => "无法连接到邮件服务器。",
         SyncFailureCode::Proxy => "无法通过代理连接到邮件服务器。",
         SyncFailureCode::Tls => "无法与邮件服务器建立安全连接。",
+        SyncFailureCode::Certificate => "邮件服务器的证书无法验证，请在账号设置中检查连接。",
         SyncFailureCode::Timeout => "邮件服务器响应超时。",
         SyncFailureCode::Unsupported => "邮件服务器不支持所需的功能。",
         SyncFailureCode::Protocol => "邮件服务器返回了无法识别的响应。",

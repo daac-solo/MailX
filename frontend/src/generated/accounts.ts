@@ -1,6 +1,6 @@
 // Generated from Rust by `cargo run -p mailx-core --example export_types`. Do not edit.
 
-export type ErrorCode = "validation" | "notFound" | "conflict" | "idempotencyConflict" | "draftLocked" | "forbidden" | "alreadySending" | "confirmationRequired" | "alreadyDeleting" | "bodyNotCached" | "attachmentTooLarge" | "tooManyAttachments" | "unsupportedImage" | "unsupported" | "oauthNetwork" | "oauthProxy" | "oauthTls" | "oauthRateLimited" | "oauthServerUnavailable" | "oauthTimeout" | "oauthAuthorizationDenied" | "oauthSessionExpired" | "oauthInvalidResponse" | "oauthReauthorizationRequired" | "oauthMailboxRefused" | "oauthUsePersonalEntry" | "oauthUseOrganizationEntry" | "translationNotConfigured" | "translationConsentRequired" | "translationKeyRejected" | "translationQuotaExceeded" | "translationRateLimited" | "translationNetwork" | "translationProxy" | "translationTimeout" | "translationUnavailable" | "translationInvalidResponse" | "translationLanguageUnsupported" | "translationTooLarge" | "translationCancelled" | "aiNotConfigured" | "aiKeyRejected" | "aiQuotaExceeded" | "aiModelNotFound" | "aiRateLimited" | "aiRequestRejected" | "aiUnavailable" | "aiNetwork" | "aiProxy" | "aiTimeout" | "aiInvalidResponse" | "assistantDisabled" | "assistantBusy" | "assistantContextFull" | "storageUnavailable" | "storageIncompatible" | "alreadyOpen" | "secretStoreLocked" | "secretStoreUnavailable" | "secretMissing" | "coreNotReady" | "internal";
+export type ErrorCode = "validation" | "notFound" | "conflict" | "idempotencyConflict" | "draftLocked" | "forbidden" | "alreadySending" | "confirmationRequired" | "alreadyDeleting" | "alreadyMoving" | "bodyNotCached" | "attachmentTooLarge" | "tooManyAttachments" | "unsupportedImage" | "unsupported" | "oauthNetwork" | "oauthProxy" | "oauthTls" | "oauthRateLimited" | "oauthServerUnavailable" | "oauthTimeout" | "oauthAuthorizationDenied" | "oauthSessionExpired" | "oauthInvalidResponse" | "oauthReauthorizationRequired" | "oauthMailboxRefused" | "oauthUsePersonalEntry" | "oauthUseOrganizationEntry" | "translationNotConfigured" | "translationConsentRequired" | "translationKeyRejected" | "translationQuotaExceeded" | "translationRateLimited" | "translationNetwork" | "translationProxy" | "translationTimeout" | "translationUnavailable" | "translationInvalidResponse" | "translationLanguageUnsupported" | "translationTooLarge" | "translationCancelled" | "aiNotConfigured" | "aiKeyRejected" | "aiQuotaExceeded" | "aiModelNotFound" | "aiRateLimited" | "aiRequestRejected" | "aiUnavailable" | "aiNetwork" | "aiProxy" | "aiTimeout" | "aiInvalidResponse" | "assistantDisabled" | "assistantBusy" | "assistantContextFull" | "storageUnavailable" | "storageIncompatible" | "alreadyOpen" | "secretStoreLocked" | "secretStoreUnavailable" | "secretMissing" | "coreNotReady" | "internal";
 
 export type AppError = { code: ErrorCode, message: string, field: string | null, };
 
@@ -12,11 +12,22 @@ export type ApiFailure = { ok: false, error: AppError, requestId: string, };
 
 export type ApiResult<T> = ApiSuccess<T> | ApiFailure;
 
-export type TlsMode = "implicit" | "startTls";
+export type TlsMode = "implicit" | "startTls" | "none";
 
-export type ConnectionConfig = { host: string, port: number, tls: TlsMode, username: string, };
+export type ConnectionConfig = { host: string, port: number, tls: TlsMode, username: string,
+/**
+ * SHA-256 (64 lower-case hex characters) of a server certificate the
+ * user chose to trust although the system refuses it. Only that exact
+ * certificate is accepted; absent means system verification only.
+ */
+trustedCertificate?: string, };
 
-export type EwsConnectionConfig = { url: string, username: string, };
+export type EwsConnectionConfig = { url: string, username: string,
+/**
+ * SHA-256 (64 lower-case hex characters) of a server certificate the
+ * user chose to trust although the system refuses it. HTTPS only.
+ */
+trustedCertificate?: string, };
 
 export type EwsBackend = "ews";
 
@@ -198,9 +209,30 @@ export type ConnectionVerificationStatus = "verified" | "failed";
 
 export type ConnectionVerificationStage = "configuration" | "connection" | "tls" | "authentication" | "mailbox" | "complete";
 
-export type ConnectionVerificationCode = "credentialUntrusted" | "credentialMissing" | "secretStore" | "network" | "proxy" | "tls" | "timeout" | "authentication" | "providerPolicy" | "authUnavailable" | "protocol" | "cancelled" | "unsupported" | "configuration";
+export type ConnectionVerificationCode = "credentialUntrusted" | "credentialMissing" | "secretStore" | "network" | "proxy" | "tls" | "certificate" | "timeout" | "authentication" | "providerPolicy" | "authUnavailable" | "protocol" | "cancelled" | "unsupported" | "configuration";
 
-export type ProtocolVerification = { status: ConnectionVerificationStatus, stage: ConnectionVerificationStage, code: ConnectionVerificationCode | null, };
+export type CertificateProblem = "nameMismatch" | "expired" | "notYetValid" | "untrustedIssuer" | "revoked" | "badSignature" | "wrongPurpose" | "other";
+
+export type CertificateDetails = { problem: CertificateProblem, subject: string, issuer: string,
+/**
+ * DNS names and IP addresses the certificate is valid for.
+ */
+names: Array<string>,
+/**
+ * RFC 3339; empty when the certificate cannot be parsed.
+ */
+notBefore: string, notAfter: string, selfSigned: boolean,
+/**
+ * Lower-case hexadecimal SHA-256 of the DER certificate.
+ */
+sha256: string, };
+
+export type ProtocolVerification = { status: ConnectionVerificationStatus, stage: ConnectionVerificationStage, code: ConnectionVerificationCode | null,
+/**
+ * The refused server certificate, with code `certificate`. The user may
+ * trust it by saving its `sha256` as the endpoint's `trustedCertificate`.
+ */
+certificate?: CertificateDetails, };
 
 export type AccountConnectionVerification = { accountId: string, revision: number, imap: ProtocolVerification, smtp: ProtocolVerification, ews?: ProtocolVerification, };
 
@@ -584,7 +616,7 @@ export type VerificationCodeCopyOutcome = { emailId: string, accountId: string, 
 
 export type SyncPhase = "syncing" | "idle" | "failed";
 
-export type SyncFailureCode = "authentication" | "signInRequired" | "providerPolicy" | "credentialUntrusted" | "credentialMissing" | "network" | "proxy" | "tls" | "timeout" | "unsupported" | "protocol" | "flagsIncomplete" | "storage";
+export type SyncFailureCode = "authentication" | "signInRequired" | "providerPolicy" | "credentialUntrusted" | "credentialMissing" | "network" | "proxy" | "tls" | "certificate" | "timeout" | "unsupported" | "protocol" | "flagsIncomplete" | "storage";
 
 export type SyncFailure = { code: SyncFailureCode, message: string, 
 /**
@@ -826,6 +858,11 @@ startupView: StartupView, };
 
 export type MailSettings = { 
 /**
+ * Copy newly arrived, unambiguous verification codes to the system clipboard.
+ * Independent of notification delivery; never cleans up the email.
+ */
+autoCopyVerificationCodes: boolean,
+/**
  * After a dedicated verification-code copy succeeds, move that email to
  * the account's Trash. Never authorizes a permanent deletion.
  */
@@ -910,6 +947,19 @@ undoUntil: string,
  * Trash (they were in Trash, or the account has none).
  */
 permanent: boolean, 
+/**
+ * Ids skipped by a `partial` request, in input order; always empty
+ * otherwise.
+ */
+skippedIds: Array<string>, };
+
+export type MessagesMoved = { accountId: string, moved: number, givenBack: number, };
+
+export type EmailMove = { batchId: string,
+/**
+ * RFC 3339, UTC.
+ */
+undoUntil: string,
 /**
  * Ids skipped by a `partial` request, in input order; always empty
  * otherwise.

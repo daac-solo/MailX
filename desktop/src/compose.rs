@@ -563,6 +563,25 @@ pub(crate) async fn outbox_cancel(
     }))
 }
 
+/// Deletes a failed item and its draft. Main window only (the outbox view).
+#[tauri::command]
+pub(crate) async fn outbox_delete_failed(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<()>, ()> {
+    let args =
+        authorize(&window, "outbox_delete_failed").and_then(|_| parse::<IdArgs>(request.body()));
+    Ok(respond(match args {
+        Ok(args) => {
+            state
+                .run(move |core| core.outbox_delete_failed(&args.id))
+                .await
+        }
+        Err(error) => Err(error),
+    }))
+}
+
 #[tauri::command]
 pub(crate) async fn outbox_retry_now(
     window: WebviewWindow,
@@ -926,7 +945,8 @@ pub(crate) fn watch_close(window: &WebviewWindow) {
             api.prevent_close();
             composer_close_requested(&app, &label);
         }
-        (WindowEvent::DragDrop(drop), WindowKind::Composer(_)) => {
+        // The main window's inline composer takes drops as well as composer windows.
+        (WindowEvent::DragDrop(drop), _) => {
             crate::compose_files::on_drag_drop(&app, &label, drop);
         }
         (WindowEvent::Destroyed, WindowKind::Main) => {

@@ -48,6 +48,8 @@ import type {
   VerificationCodeStatus,
   VerificationCodeCopyOutcome,
   MessagesDeleted,
+  EmailMove,
+  MessagesMoved,
   MailStateChanged,
   ArchiveOutcome,
   CreateAccountRequest,
@@ -213,6 +215,14 @@ export interface MailxClient {
   deleteEmails(emailIds: string[], confirmedPermanent: boolean, partial?: boolean): Promise<EmailDeletion>
   /** Takes a deletion back before it reaches the server; `alreadyDeleting` after. */
   undoDelete(batchId: string): Promise<void>
+  /**
+   * Moves emails to another folder of the same account. They show in the
+   * target at once and move on the server once `undoUntil` passes; the email
+   * ids stay the same. With `partial`, ids that cannot be moved are skipped.
+   */
+  moveEmails(emailIds: string[], targetFolderId: string, partial?: boolean): Promise<EmailMove>
+  /** Takes a move back before it reaches the server; `alreadyMoving` after. */
+  undoMove(batchId: string): Promise<void>
   /** Shared local recognition; only explicit bounded candidate reads may fetch. */
   getVerificationCode(emailId: string, allowFetch: boolean): Promise<VerificationCodeStatus>
   copyVerificationCode(emailId: string, recognitionId: string): Promise<VerificationCodeCopyOutcome>
@@ -247,6 +257,8 @@ export interface MailxClient {
   onMailStateChanged(listener: (change: MailStateChanged) => void): () => void
   /** Hears when deletions reached the server or came back (`givenBack`). */
   onDeletions(listener: (deleted: MessagesDeleted) => void): () => void
+  /** Hears when moves reached the server or came back to their source (`givenBack`). */
+  onMoves(listener: (moved: MessagesMoved) => void): () => void
   /** Asks the account's sync worker to run its next round now. */
   refreshSync(accountId: string): Promise<void>
   /** Lists active, paused, or failed historical backfill tasks. */
@@ -394,8 +406,12 @@ export interface MailxClient {
    * those attached, so reload the draft on failure.
    */
   addAttachments(draftId: string, expectedRevision: number): Promise<Draft | null>
-  /** Composer window. Attaches the files the OS dropped on this window since `onFilesDropped` fired; `null` if none. */
-  addDroppedAttachments(draftId: string, expectedRevision: number): Promise<Draft | null>
+  /**
+   * Composer window (own draft) or the main window's inline composer. Adds the files of the drop `dropId` names, as
+   * attachments or as body images; an image the body refuses is attached instead and counted in `attachedInstead`.
+   * `null` when that drop is gone (claimed, or replaced by a newer drag).
+   */
+  addDroppedAttachments(request: AddDroppedRequest): Promise<DroppedFilesAdded | null>
   /**
    * Composer window, own draft only. Opens the host's image picker and adds the chosen images as inline images
    * (each gets a Content-ID the body references as `cid:`). `null` when the picker was cancelled.
@@ -429,14 +445,16 @@ export interface MailxClient {
   removeAttachment(request: RemoveAttachmentRequest): Promise<Draft>
   /** Limits for drafts of this account; `serverLimitMb` is only a hint, the core stays authoritative. */
   attachmentPolicy(accountId: string): Promise<AttachmentPolicy>
-  /** Composer window. Fires when files are dropped on it (the paths stay in the host). */
-  onFilesDropped(listener: () => void): () => void
+  /** Both windows. Reports an OS file drag over the window: where it is and what it holds; the paths stay in the host. */
+  onFilesDropped(listener: (event: FileDragEvent) => void): () => void
   /** A composer window (own draft only) or the main window's inline composer. Queues the draft; the undo window comes from settings. */
   queueSend(request: QueueSendRequest): Promise<OutboxItem>
   listOutbox(options?: { accountId?: string | null; includeAll?: boolean }): Promise<OutboxItem[]>
   getOutbox(id: string): Promise<OutboxItem>
   /** Undo send; only while still `queued` (`alreadySending` otherwise). */
   cancelOutbox(id: string): Promise<OutboxItem>
+  /** Main window. Deletes a `failed` item and its draft (`draftLocked` once the draft is queued again). */
+  deleteFailedOutbox(id: string): Promise<void>
   retryOutboxNow(id: string): Promise<OutboxItem>
   /** Main window. Removes a local-only sent copy (`local-sent:` id) from this device; the server is untouched. */
   removeLocalCopy(emailId: string): Promise<void>
@@ -558,6 +576,21 @@ export interface MailxClient {
   /** Every change of the update state. */
   onUpdateState(listener: (snapshot: UpdateSnapshot) => void): () => void
 }
+
+/** An OS file drag over the window. `position` is in CSS pixels of the window; `null` once it left. */
+export type FileDragEvent = {
+  dropId: string
+  phase: 'enter' | 'over' | 'drop' | 'leave'
+  position: { x: number; y: number } | null
+  /** Regular files that can be attached. */
+  files: number
+  /** Folders and other entries, which are left out. */
+  folders: number
+  /** Every file looks like an image the body can show. */
+  images: boolean
+}
+export type AddDroppedRequest = { draftId: string; expectedRevision: number; dropId: string; placement: 'attachment' | 'inline' }
+export type DroppedFilesAdded = { draft: Draft; inserted: InlineImage[]; attachedInstead: number }
 
 export type NotificationOpen = { accountId: string; emailId: string | null; outboxId?: string | null }
 
@@ -696,6 +729,8 @@ export function createDesktopClient(): MailxClient {
     },
     deleteEmails: (emailIds, confirmedPermanent, partial = false) => call<EmailDeletion>('emails_delete', { emailIds, confirmedPermanent, partial }),
     undoDelete: (batchId) => call<void>('emails_undo_delete', { batchId }),
+    moveEmails: (emailIds, targetFolderId, partial = false) => call<EmailMove>('emails_move', { emailIds, targetFolderId, partial }),
+    undoMove: (batchId) => call<void>('emails_undo_move', { batchId }),
     getVerificationCode: (emailId, allowFetch) => call<VerificationCodeStatus>('emails_verification_code_status', { emailId, allowFetch }),
     copyVerificationCode: (emailId, recognitionId) => call<VerificationCodeCopyOutcome>('emails_copy_verification_code', { emailId, recognitionId }),
     undoVerificationCodeDelete: (batchId) => call<void>('emails_undo_verification_code_delete', { batchId }),
@@ -719,6 +754,7 @@ export function createDesktopClient(): MailxClient {
         .then((stop) => (disposed ? stop() : (unlisten = stop)), () => undefined)
       return () => { disposed = true; unlisten?.() }
     },
+    onMoves: (listener) => subscribe<MessagesMoved>('mailx://moves', listener),
     refreshSync: (accountId) => call<void>('sync_refresh', { accountId }),
     listBackfillTasks: () => call<AccountBackfillTask[]>('sync_backfill_tasks'),
     loadOlderFolder: (folderId) => call<AccountBackfillTask[]>('sync_load_older_folder', { folderId }),
@@ -836,8 +872,7 @@ export function createDesktopClient(): MailxClient {
     updateDraft: (request) => call<Draft>('drafts_update', { request }),
     deleteDraft: (id) => call<void>('drafts_delete', { id }),
     addAttachments: (draftId, expectedRevision) => call<Draft | null>('attachments_add', { request: { draftId, expectedRevision } }),
-    addDroppedAttachments: (draftId, expectedRevision) =>
-      call<Draft | null>('attachments_add_dropped', { request: { draftId, expectedRevision } }),
+    addDroppedAttachments: (request) => call<DroppedFilesAdded | null>('attachments_add_dropped', { request }),
     addInlineImages: (draftId, expectedRevision) =>
       call<{ draft: Draft; inserted: InlineImage[] } | null>('inline_images_add', { request: { draftId, expectedRevision } }),
     async addInlineImageBytes(draftId, expectedRevision, fileName, bytes) {
@@ -900,12 +935,13 @@ export function createDesktopClient(): MailxClient {
     applyDraftSignature: (request) => call<Draft>('drafts_apply_signature', { request }),
     removeAttachment: (request) => call<Draft>('attachments_remove', { request }),
     attachmentPolicy: (accountId) => call<AttachmentPolicy>('attachments_policy', { accountId }),
-    onFilesDropped: (listener) => subscribe<void>(HOST_EVENTS.filesDropped, () => listener()),
+    onFilesDropped: (listener) => subscribe<FileDragEvent>(HOST_EVENTS.filesDropped, listener),
     queueSend: ({ draftId, expectedRevision, clientMutationId }) =>
       call<OutboxItem>('outbox_queue_send', { draftId, expectedRevision, clientMutationId }),
     listOutbox: ({ accountId = null, includeAll = false } = {}) => call<OutboxItem[]>('outbox_list', { accountId, includeAll }),
     getOutbox: (id) => call<OutboxItem>('outbox_get', { id }),
     cancelOutbox: (id) => call<OutboxItem>('outbox_cancel', { id }),
+    deleteFailedOutbox: (id) => call<void>('outbox_delete_failed', { id }),
     retryOutboxNow: (id) => call<OutboxItem>('outbox_retry_now', { id }),
     removeLocalCopy: (emailId) => call<void>('outbox_remove_local_copy', { emailId }),
     resolveUnknown: ({ id, resolution, clientMutationId }) =>

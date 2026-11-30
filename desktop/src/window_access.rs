@@ -155,6 +155,8 @@ const MAIN_ONLY: &[&str] = &[
     "emails_set_flag",
     "emails_delete",
     "emails_undo_delete",
+    "emails_move",
+    "emails_undo_move",
     "emails_archive",
     "emails_unarchive",
     "emails_undo_archive",
@@ -231,6 +233,7 @@ const MAIN_ONLY: &[&str] = &[
     "outbox_list",
     "outbox_get",
     "outbox_cancel",
+    "outbox_delete_failed",
     "outbox_retry_now",
     "outbox_resolve_unknown",
     "outbox_remove_local_copy",
@@ -287,14 +290,12 @@ const BOTH: &[&str] = &[
     "compose_assist_snapshot",
     // App-supplied web links (AI replies in either window, help, about).
     "links_open_external",
+    // Files dropped on the window: a composer's own draft, or main's inline one.
+    "attachments_add_dropped",
 ];
 
 /// Commands only a composer window may call.
-const COMPOSER_ONLY: &[&str] = &[
-    "composer_close",
-    "attachments_add_dropped",
-    "composer_cancel_close",
-];
+const COMPOSER_ONLY: &[&str] = &["composer_close", "composer_cancel_close"];
 
 /// Commands that name a draft; a composer may only name its own.
 const DRAFT_SCOPED: &[&str] = &[
@@ -652,6 +653,8 @@ mod tests {
             ("emails_copy_verification_code", true, false),
             ("emails_undo_verification_code_delete", true, false),
             ("emails_undo_delete", true, false),
+            ("emails_move", true, false),
+            ("emails_undo_move", true, false),
             ("emails_archive", true, false),
             ("emails_unarchive", true, false),
             ("emails_undo_archive", true, false),
@@ -691,7 +694,7 @@ mod tests {
             ("drafts_update", true, true),
             ("drafts_delete", true, true),
             ("attachments_add", true, true),
-            ("attachments_add_dropped", false, true),
+            ("attachments_add_dropped", true, true),
             ("attachments_remove", true, true),
             ("attachments_policy", true, true),
             ("inline_images_add", true, true),
@@ -715,6 +718,7 @@ mod tests {
             ("outbox_list", true, false),
             ("outbox_get", true, false),
             ("outbox_cancel", true, false),
+            ("outbox_delete_failed", true, false),
             ("outbox_retry_now", true, false),
             ("outbox_resolve_unknown", true, false),
             ("outbox_remove_local_copy", true, false),
@@ -792,6 +796,7 @@ mod tests {
         for command in [
             "outbox_queue_send",
             "attachments_add",
+            "attachments_add_dropped",
             "attachments_remove",
             "inline_images_add",
             "inline_images_add_bytes",
@@ -803,8 +808,6 @@ mod tests {
                 "{command}"
             );
         }
-        // Dropped files only reach composer windows.
-        assert!(check("main", &app, "attachments_add_dropped", Some(&draft)).is_err());
         assert_eq!(
             check("main", &app, "outbox_resolve_unknown", None),
             Ok(WindowKind::Main)

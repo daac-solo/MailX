@@ -12,8 +12,32 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 
 ## [Unreleased]
 
+### 🚀 Feature
+
+- Self-hosted Exchange can trust a server certificate the system refuses, and can use an http:// address after confirming. / 自建 Exchange 可以信任系统无法验证的服务器证书，也可以在确认后使用 http:// 地址。 ([#244](https://github.com/GuqierMcl/MailX/pull/244))
+- When the system can't verify a mail server's certificate, you can view it and trust it for that account only; you'll be asked again if it changes. / 邮件服务器的证书无法验证时，可以查看证书并只为这个账号信任它；证书变化后会再次询问。 ([#242](https://github.com/GuqierMcl/MailX/pull/242))
+- Incoming and outgoing servers can be set to no encryption after confirming, for servers that don't support it. / 收发服务器可以在确认后设为不加密，用于不支持加密的服务器。 ([#242](https://github.com/GuqierMcl/MailX/pull/242))
+
+## [0.5.5] - 2026-12-01
+
+### 🚀 Feature
+
+- Move messages to any folder of the same account from the right-click menu, the reading pane or with `V`, with undo; mail in Trash can be moved back to the inbox. / 支持把邮件移到同一账号的任意文件夹（右键菜单、阅读区或按 `V`），可撤销；“已删除”中的邮件可移回收件箱。 ([#234](https://github.com/GuqierMcl/MailX/pull/234))
+- Drag files onto a message to attach them, in its own window or in the main window; pictures dropped on the text go where you let go. / 写信时可以把文件拖进来添加为附件，独立窗口和主窗口内写信都支持；图片拖到正文里会插在松手的位置。 ([#232](https://github.com/GuqierMcl/MailX/pull/232))
+- Optionally copy incoming verification codes to your system clipboard automatically, including while MailX runs in the background. / 支持开启收到验证码后自动复制到系统剪贴板，MailX 后台运行时也可使用。 ([#228](https://github.com/GuqierMcl/MailX/pull/228))
+
+### ✨ Optimization
+
+- The default sender option "Follow current mailbox" is now "Automatic": in All inboxes and similar views, new mail is sent from the account of the message you're reading, or the account you last sent from. / 默认发件账号的“跟随当前邮箱”改为“自动”：在“全部收件箱”等地方写新邮件时，用正在看的邮件所属的账号，没打开邮件时用上次发信的账号。 ([#233](https://github.com/GuqierMcl/MailX/pull/233))
+
 ### 🩹 Fixed
 
+- Fix MailX not reopening on Windows when launched again from the desktop shortcut after its window was closed to the background with "Release UI memory in background" on; the window stayed hidden and the app stopped responding. / 修复 Windows 上开启“后台运行时释放界面内存”并关闭窗口后，再从桌面快捷方式打开 MailX 时窗口不出现、程序无响应。 ([#241](https://github.com/GuqierMcl/MailX/pull/241))
+- Fix the unread count staying above zero after marking as read a message you had already read on another device, mostly with Outlook. / 修复把已在其他设备上读过的邮件标为已读后，未读数一直不归零的问题，多见于 Outlook。 ([#240](https://github.com/GuqierMcl/MailX/pull/240))
+- Fix messages that failed to send staying in the Outbox with no way to remove them: they can now be deleted together with their draft, and they no longer come back after the message is sent again. / 修复发送失败的邮件一直留在发件箱里、无法删除：现在可以删除（会连同草稿一起删掉），重新发送成功后也不会再出现。 ([#236](https://github.com/GuqierMcl/MailX/pull/236))
+- Fix pictures added to a signature showing "Image missing" and not being saved with it. / 修复在签名中插入的图片显示“图片已丢失”，且保存后签名里没有这张图片。 ([#235](https://github.com/GuqierMcl/MailX/pull/235))
+- Fix the AI button in the corner covering the attachments of a message written in the main window; it now hides there, and the AI button in the message toolbar or Cmd/Ctrl+J still opens AI. / 修复主窗口内写信时右下角的 AI 入口挡住附件，写信时它不再显示，可以用写信工具栏的 AI 按钮或 Cmd/Ctrl+J 打开 AI。 ([#232](https://github.com/GuqierMcl/MailX/pull/232))
+- Fix clicking a system notification not opening MailX on macOS and Windows, and the message not showing when MailX was on the Now page, Drafts or Outbox. / 修复 macOS 和 Windows 上点击系统通知后没有打开 MailX，以及停在“此刻”、草稿或发件箱时点击通知看不到对应邮件。 ([#230](https://github.com/GuqierMcl/MailX/pull/230))
 - Fix links in AI replies and summaries doing nothing when they start with http:// or www., and links in the separate compose window's writing help not opening. / 修复 AI 回复和摘要里以 http:// 或 www. 开头的链接点击没有反应，以及独立写信窗口里写作助手回复中的链接无法打开。 ([#227](https://github.com/GuqierMcl/MailX/pull/227))
 
 ## [0.5.4] - 2026-11-29
@@ -357,7 +381,8 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 - 0.1.0-alpha.1 and 0.1.0-alpha.2 have no in-app updater, so you need to download and install a build with the updater once; in-app updates work from 0.1.0-alpha.3 onwards. / 0.1.0-alpha.1、0.1.0-alpha.2 不含应用内更新，需要手动下载安装带更新器的版本一次；自 0.1.0-alpha.3 起支持应用内更新。
 - From 0.1.0-alpha.2 the app identifier is `com.mailxapp.desktop`, the user data directory is `MailX` (macOS: `~/Library/Application Support/MailX`, Windows: `%APPDATA%\MailX`, Linux: `~/.local/share/MailX`) and the system credential entry uses the service name `MailX`. Upgrading from alpha.1 does not move the old directory or credentials automatically; move the data and enter each account password or authorization code again. Anyone on alpha.2 or later does not need to migrate again. / 自 0.1.0-alpha.2 起，应用标识为 `com.mailxapp.desktop`，用户数据目录为 `MailX`（macOS：`~/Library/Application Support/MailX`，Windows：`%APPDATA%\MailX`，Linux：`~/.local/share/MailX`），系统凭据条目使用服务名 `MailX`。从 alpha.1 升级时，旧目录中的数据和旧凭据不会自动迁移，需要迁移数据并重新输入各账号的密码或授权码；已使用 alpha.2 或更新版本的用户无需重复迁移。
 
-[Unreleased]: https://github.com/GuqierMcl/MailX/compare/v0.5.4...HEAD
+[Unreleased]: https://github.com/GuqierMcl/MailX/compare/v0.5.5...HEAD
+[0.5.5]: https://github.com/GuqierMcl/MailX/compare/v0.5.4...v0.5.5
 [0.5.4]: https://github.com/GuqierMcl/MailX/compare/v0.5.3...v0.5.4
 [0.5.3]: https://github.com/GuqierMcl/MailX/compare/v0.5.2...v0.5.3
 [0.5.2]: https://github.com/GuqierMcl/MailX/compare/v0.5.1...v0.5.2

@@ -34,7 +34,7 @@ export function exampleSyncState(overrides: Partial<AccountSyncState> = {}): Acc
 }
 
 export function testClient(rows: Account[] = [], startup: StartupStatus = { state: 'ready', revision: 1 }) {
-  let preferences: import('@/generated/accounts').AppSettings = { general: { language: 'zh-CN', autoUpdate: true, closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox' }, mail: { trashVerificationMailAfterCopy: false, syncWindow: 'days30', detectActionItems: true }, appearance: DEFAULT_APPEARANCE, security: { remoteImages: 'ask', senderAvatars: false }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window' }, mcp: { enabled: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: null, microsoftRegion: '', route: { kind: 'direct' }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, consentedProvider: null, consentedAi: null } }
+  let preferences: import('@/generated/accounts').AppSettings = { general: { language: 'zh-CN', autoUpdate: true, closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox' }, mail: { autoCopyVerificationCodes: false, trashVerificationMailAfterCopy: false, syncWindow: 'days30', detectActionItems: true }, appearance: DEFAULT_APPEARANCE, security: { remoteImages: 'ask', senderAvatars: false }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window' }, mcp: { enabled: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: null, microsoftRegion: '', route: { kind: 'direct' }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, consentedProvider: null, consentedAi: null } }
   let settingsRevision = 0
   let autostart = { enabled: false, available: true }
   const settingsSnapshot = () => ({ settings: preferences, effectiveLocale: preferences.general.language === 'en' ? 'en' as const : 'zh-CN' as const, revision: settingsRevision, stored: true, recovered: false })
@@ -77,6 +77,8 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     onFlagWriteBack: vi.fn<MailxClient['onFlagWriteBack']>().mockReturnValue(() => undefined),
     deleteEmails: vi.fn<MailxClient['deleteEmails']>().mockResolvedValue({ batchId: 'batch-1', undoUntil: '2099-01-01T00:00:00.000Z', permanent: false, skippedIds: [] }),
     undoDelete: vi.fn<MailxClient['undoDelete']>().mockResolvedValue(undefined),
+    moveEmails: vi.fn<MailxClient['moveEmails']>().mockResolvedValue({ batchId: 'move-1', undoUntil: '2099-01-01T00:00:00.000Z', skippedIds: [] }),
+    undoMove: vi.fn<MailxClient['undoMove']>().mockResolvedValue(undefined),
     getVerificationCode: vi.fn<MailxClient['getVerificationCode']>().mockImplementation(async (emailId) => ({ emailId, state: 'notFound', code: null, recognitionId: null })),
     copyVerificationCode: vi.fn<MailxClient['copyVerificationCode']>().mockImplementation(async (emailId) => ({ emailId, accountId: rows[0]?.id ?? 'account', cleanup: 'disabled', deletion: null })),
     undoVerificationCodeDelete: vi.fn<MailxClient['undoVerificationCodeDelete']>().mockResolvedValue(undefined),
@@ -92,6 +94,7 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     undoArchive: vi.fn<MailxClient['undoArchive']>().mockResolvedValue(undefined),
     onMailStateChanged: vi.fn<MailxClient['onMailStateChanged']>().mockReturnValue(() => undefined),
     onDeletions: vi.fn<MailxClient['onDeletions']>().mockReturnValue(() => undefined),
+    onMoves: vi.fn<MailxClient['onMoves']>().mockReturnValue(() => undefined),
     refreshSync: vi.fn<MailxClient['refreshSync']>().mockResolvedValue(undefined),
     listBackfillTasks: vi.fn<MailxClient['listBackfillTasks']>().mockResolvedValue([]),
     loadOlderFolder: vi.fn<MailxClient['loadOlderFolder']>().mockResolvedValue([]),
@@ -187,6 +190,7 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     listOutbox: vi.fn<MailxClient['listOutbox']>().mockResolvedValue([]),
     getOutbox: vi.fn<MailxClient['getOutbox']>().mockRejectedValue(new Error('unused')),
     cancelOutbox: vi.fn<MailxClient['cancelOutbox']>().mockRejectedValue(new Error('unused')),
+    deleteFailedOutbox: vi.fn<MailxClient['deleteFailedOutbox']>().mockRejectedValue(new Error('unused')),
     retryOutboxNow: vi.fn<MailxClient['retryOutboxNow']>().mockRejectedValue(new Error('unused')),
     removeLocalCopy: vi.fn<MailxClient['removeLocalCopy']>().mockRejectedValue(new Error('unused')),
     resolveUnknown: vi.fn<MailxClient['resolveUnknown']>().mockRejectedValue(new Error('unused')),

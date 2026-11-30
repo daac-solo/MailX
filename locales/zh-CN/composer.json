@@ -22,7 +22,9 @@
     "conflictBeforeSend": "草稿已在别处修改，已加载最新版本，请确认后再发送",
     "attachmentMentioned": "正文提到了附件，但还没有添加",
     "addAttachment": "添加附件",
-    "sendAnyway": "仍要发送"
+    "sendAnyway": "仍要发送",
+    "foldersSkipped_other": "文件夹不能作为附件，已跳过 {{count}} 个",
+    "imagesAttachedInstead_other": "{{count}} 张图片无法放进正文，已作为附件添加"
   },
   "draft": {
     "createdViaMcp": "由 MCP 创建",
@@ -183,6 +185,9 @@
     "notSent": "邮件没有发出",
     "rejectedRecipients": "被拒绝的收件人",
     "editRetryDescription": "可以修改后重新发送，草稿保持原样。",
+    "deleteFailedTitle": "删除这封邮件？",
+    "deleteFailedDescription": "邮件和它的草稿都会从这台电脑上删除，无法恢复。",
+    "deleteFailedNoDraftDescription": "这封邮件会从发件箱删除，无法恢复。",
     "unknownTitle": "服务器可能已收到这封邮件",
     "unknownDescription": "发送时连接中断，没有收到服务器的最终回复，MailX 无法确定邮件是否已发出，也不会自动重发。",
     "unknownInstructions": "请先到邮箱的已发送文件夹或收件人那里确认：已发出就选“标记为已发出”；确定没发出再选“重新发送”，重新发送沿用同一个 Message-ID，方便收件方去重。",
@@ -218,6 +223,7 @@
     "protocol": "发信服务器返回了无法识别的回复",
     "server": "发信服务器拒绝了这封邮件",
     "tlsVerification": "发信服务器的证书验证失败",
+    "certificate": "发信服务器的证书无法验证，请在账号设置中检查连接",
     "tlsUnavailable": "发信服务器不支持加密连接",
     "authUnavailable": "发信服务器不支持 MailX 可用的登录方式",
     "authRejected": "发信服务器拒绝了账号登录，请检查密码或授权码",
@@ -265,7 +271,9 @@
     "summary_other": "{{count}} 个附件 · {{size}}",
     "overSize": "附件总大小超过 {{limit}} 的上限，请移除部分附件后再发送。",
     "overCount_other": "最多只能添加 {{count}} 个附件，请移除部分后再发送。",
-    "serverHint": "发信服务器可能拒收超过约 {{limit}} MB 的邮件。"
+    "serverHint": "发信服务器可能拒收超过约 {{limit}} MB 的邮件。",
+    "dropHere": "松开以添加附件",
+    "dropInline": "松开以插入到正文"
   },
   "signature": {
     "button": "签名",

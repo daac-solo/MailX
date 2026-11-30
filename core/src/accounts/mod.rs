@@ -2,12 +2,14 @@ mod action_items;
 mod archives;
 mod assistant_chats;
 mod attachments;
+pub(crate) use attachments::inline_image_supported;
 pub(crate) mod bodies;
 mod contacts;
 mod deletions;
 pub(crate) mod draft_connection;
 mod drafts;
 pub(crate) mod ews;
+mod moves;
 pub(crate) mod oauth;
 pub(crate) mod oauth_sessions;
 pub(crate) mod outbox;
@@ -863,6 +865,14 @@ fn validate_connection(config: &mut ConnectionInput) -> Result<(), AppError> {
             if connection.port == 0 {
                 return Err(AppError::validation(&format!("{name}.port")));
             }
+            // A trusted certificate means nothing without TLS, and only the
+            // stored fingerprint form is accepted.
+            if let Some(fingerprint) = &connection.trusted_certificate
+                && (connection.tls == TlsMode::Plaintext
+                    || crate::net::CertificatePin::parse(fingerprint).is_none())
+            {
+                return Err(AppError::validation(&format!("{name}.trustedCertificate")));
+            }
             // Match the frontend: Unicode White_Space plus the JavaScript BOM whitespace.
             connection.username = connection
                 .username
@@ -875,6 +885,20 @@ fn validate_connection(config: &mut ConnectionInput) -> Result<(), AppError> {
             }
             if !valid_text(&connection.username, 320) {
                 return Err(AppError::validation(&format!("{name}.username")));
+            }
+        }
+    }
+    // Reviewed OAuth providers are always encrypted with publicly trusted
+    // certificates; their bearer never goes in the clear or to a pinned server.
+    if let (AuthenticationInput::OAuth2 { .. }, MailConnection::ImapSmtp { imap, smtp }) =
+        (&config.authentication, &config.connection)
+    {
+        for (name, connection) in [("imap", imap), ("smtp", smtp)] {
+            if connection.tls == TlsMode::Plaintext {
+                return Err(AppError::validation(&format!("{name}.tls")));
+            }
+            if connection.trusted_certificate.is_some() {
+                return Err(AppError::validation(&format!("{name}.trustedCertificate")));
             }
         }
     }
@@ -893,7 +917,8 @@ fn validate_connection(config: &mut ConnectionInput) -> Result<(), AppError> {
             return Err(AppError::validation("ews.url"));
         }
         let url = url::Url::parse(ews.url.trim()).map_err(|_| AppError::validation("ews.url"))?;
-        if url.scheme() != "https"
+        // `http` is the user's explicit choice of no encryption.
+        if !matches!(url.scheme(), "https" | "http")
             || url.host_str().is_none()
             || !url.username().is_empty()
             || url.password().is_some()
@@ -906,6 +931,11 @@ fn validate_connection(config: &mut ConnectionInput) -> Result<(), AppError> {
         }
         let mut host = url.host_str().unwrap_or_default().to_owned();
         validate_host(&mut host, "ews.url")?;
+        if let Some(fingerprint) = &ews.trusted_certificate
+            && (url.scheme() != "https" || crate::net::CertificatePin::parse(fingerprint).is_none())
+        {
+            return Err(AppError::validation("ews.trustedCertificate"));
+        }
         ews.url = url.to_string();
         if !matches!(
             config.authentication,

@@ -89,7 +89,7 @@ SMTP 连接器已支持显式 OAuth 凭证的 XOAUTH2，且不向 PLAIN / LOGIN 
 
 ### 发件账号
 
-默认用触发写信时的上下文账号：回复 / 转发用原邮件所属账号；在某个账号的文件夹里新建时用该账号；在统一收件箱新建时用设置中的默认发件账号（`compose.defaultAccountId`），未设置或该账号已删除时用最早添加的账号（按创建时间、id 排序）。`layout.accountOrder` 只控制界面显示顺序，不参与默认发件账号选择。可以在窗口里改选。
+默认用触发写信时的上下文账号：回复 / 转发用原邮件所属账号；在某个账号的文件夹里新建时用该账号；在统一收件箱等跨账号视图新建时用设置中的默认发件账号（`compose.defaultAccountId`）；未设置（设置界面显示为“自动”）或该账号已删除时，阅读区打开着邮件则由前端传该邮件所属账号，否则由核心选上次发信的账号（`outbox` 中最新一条非 `canceled` 队列项的账号，撤销发送不算），从未发过信时用最早添加的账号（按创建时间、id 排序）。`layout.accountOrder` 只控制界面显示顺序，不参与默认发件账号选择。可以在窗口里改选。
 
 每个账号有自己的**发件人名称**（`senderName`），即收件人看到的名字，如"张三"；它和账号名称（给自己看的标签，如"工作邮箱"）不同，单独保存。发件人名称属于账号资料：在账号管理弹窗的资料里直接编辑并自动保存，添加账号第 3 步（命名）也填写。留空时 `From` 只有地址。改名称不影响已入队的快照。
 
@@ -132,7 +132,7 @@ SMTP 连接器已支持显式 OAuth 凭证的 XOAUTH2，且不向 PLAIN / LOGIN 
 ### 会话步骤
 
 1. 按账号路由 `net::connect`。465 端口立即升级 TLS（默认 rustls；服务器与 rustls 没有共同的协议参数时，整个连接改由系统 TLS 重试一次，见[连接 TLS 实现](provider-compatibility.md#7-连接-tls-实现)）。
-2. 587 端口：读问候语、`EHLO`，服务器必须声明 `STARTTLS`，否则失败（`tlsUnavailable`），绝不明文继续。发 `STARTTLS` 后，从包装器的共享槽里取出底层流，用 `net::upgrade_tls_on` 升级后放回，再发一次 `EHLO`（若服务器与 rustls 没有共同的协议参数，同样经 `net::with_tls_fallback` 从建连和明文阶段改用系统 TLS 重试一次）。这样 IMAP 和 SMTP 只有一套证书验证；换流的实现：会话持有 `BufReader<BoxedStream>`；收到 `220` 后检查读缓冲为空（非空说明有人在明文里抢跑，按 `protocol` 永久失败，不丢弃也不重放），再 `into_inner()` 取出底层流交给 `net::upgrade_tls_on`，用结果建立新的读取器并重新 `EHLO`；握手前学到的能力一律丢弃。测试用 `TlsSource::Test`（仅 `#[cfg(test)]`，对应 `net::upgrade_tls_with`）注入测试 CA；生产只有 `TlsSource::Platform`，没有任何跳过验证的开关。
+2. 587 端口：读问候语、`EHLO`，服务器必须声明 `STARTTLS`，否则失败（`tlsUnavailable`），绝不明文继续。只有用户为该账号显式选择不加密（`none`）时，读问候语、`EHLO` 后直接认证，不发 `STARTTLS`。发 `STARTTLS` 后，从包装器的共享槽里取出底层流，用 `net::upgrade_tls_on` 升级后放回，再发一次 `EHLO`（若服务器与 rustls 没有共同的协议参数，同样经 `net::with_tls_fallback` 从建连和明文阶段改用系统 TLS 重试一次）。这样 IMAP 和 SMTP 只有一套证书验证；换流的实现：会话持有 `BufReader<BoxedStream>`；收到 `220` 后检查读缓冲为空（非空说明有人在明文里抢跑，按 `protocol` 永久失败，不丢弃也不重放），再 `into_inner()` 取出底层流交给 `net::upgrade_tls_on`，用结果建立新的读取器并重新 `EHLO`；握手前学到的能力一律丢弃。测试用 `TlsSource::Test`（仅 `#[cfg(test)]`，对应 `net::upgrade_tls_with`）注入测试 CA；生产只有 `TlsSource::Platform`，没有任何跳过验证的开关。
 3. 认证前核对凭证的受信端点（协议、主机、端口、TLS、用户名）：在建立登录计划时完成（`smtp_plan`，`TrustEndpoint::mail("smtp", ...)`），不符时返回永久失败，**不打开任何连接**。会话按服务器声明选用 `AUTH PLAIN`（优先）或 `LOGIN`；没有声明可用机制为 `authUnavailable`。
 4. 服务器声明了 `SIZE` 且快照超出时，在 `MAIL FROM` 之前失败。
 5. `MAIL FROM`，然后逐个发 `RCPT TO` 并记录每个地址的结果。只要有一个被拒，就 `RSET` 并整体失败，返回全部被拒地址，**不只发给部分收件人**。
@@ -147,7 +147,7 @@ SMTP 连接器已支持显式 OAuth 凭证的 XOAUTH2，且不向 PLAIN / LOGIN 
 | 结果 | 含义 | 第 5 节处理 |
 | --- | --- | --- |
 | `Transient(原因)` | 正文开始前：连接失败、代理失败、超时、网络中断、任意 4xx、握手前的协议错误、`dataMarkFailed`、凭证库暂不可用 | 回到 `queued`，退避重试 |
-| `Permanent(原因)` | 正文开始前：5xx、`authRejected`、`tlsVerification`、`tlsUnavailable`、`authUnavailable`、`messageTooLarge`、`protocol`（含 STARTTLS 后的明文注入）、`credentialUntrusted`、`credentialMissing`、`invalidMessage` | `failed` |
+| `Permanent(原因)` | 正文开始前：5xx、`authRejected`、`tlsVerification`、`certificate`（系统拒绝服务器证书，可在账号设置中查看并信任）、`tlsUnavailable`、`authUnavailable`、`messageTooLarge`、`protocol`（含 STARTTLS 后的明文注入）、`credentialUntrusted`、`credentialMissing`、`invalidMessage` | `failed` |
 | `RecipientsRejected(列表)` | RCPT 有拒绝：已 `RSET`，未进入 DATA，列表含每个被拒地址与回复码 | `failed`，附全部被拒地址 |
 | `Accepted(码, 文本)` | 正文后 2xx | `accepted` |
 | `RejectedAfterData(码, 文本)` | 正文后 4xx / 5xx | `failed`，不自动重试 |
@@ -222,8 +222,8 @@ SMTP 连接器已支持显式 OAuth 凭证的 XOAUTH2，且不向 PLAIN / LOGIN 
   - **会话串联**：`In-Reply-To` 取原 `Message-ID`，`References` 取原 `References` 再接上原 `Message-ID`。头部同步不读 `References`，所以从缓存的原始 MIME 中取；尚未下载时，核心不在创建草稿的调用里下载，而是返回 `bodyNotCached`，由调用方先下载正文再重试（实现与本节原文的差异，原因是创建草稿保持纯本地、无网络）。
 - 空白草稿不出现在草稿列表（`draft_list` 过滤），核心启动时删除没有活动发送项的空白草稿（崩溃遗留）。
 - 核心对每次草稿变更发出 `DraftChanged`：`created`、`updated`、`deleted`，以及队列的 `locked` / `unlocked`；主窗口据此刷新草稿列表，并在所选草稿被删除时清除选择。
-- 已被 `accepted` 的草稿从草稿列表移除；`failed` 后回到可编辑；`unknown` 期间锁定。
-- 导航新增本地"草稿"，以及仅在有未完成队列项（`queued`、`sending`、`failed`、`unknown`）时出现的"发件箱"。草稿在岛内列出，阅读区显示预览和"继续编辑"；发件箱的项目在阅读区显示状态和可用操作。**已实现（4b）**：两个视图的行与阅读区见[界面设计](ui-design.md#主窗口的写信入口草稿与发件箱)；发件箱操作为 `queued` → 撤销（成功后重新打开写信窗口）/ 立即重试（仅在已安排下次重试时）、`failed` → 编辑并重新发送（打开草稿）、`unknown` → 标记为已发出 / 确认未发出，重新发送（确认对话框）；失败项若同一草稿已有更新的非失败项（已重新发送），不再列出。`mailx://outbox` / `mailx://drafts` 事件使对应查询失效；系统通知点击携带的 `outboxId` 会选中发件箱项。
+- 已被 `accepted` 的草稿从草稿列表移除；`failed` 后回到可编辑；`unknown` 期间锁定。草稿被删除（用户删除、发件箱删除失败项、或因 `accepted` 删除）时，同一事务删除它名下的 `failed` / `canceled` 行：草稿不在就无法再编辑重发，留着只会成为删不掉的失败项。
+- 导航新增本地"草稿"，以及仅在有未完成队列项（`queued`、`sending`、`failed`、`unknown`）时出现的"发件箱"。草稿在岛内列出，阅读区显示预览和"继续编辑"；发件箱的项目在阅读区显示状态和可用操作。**已实现（4b）**：两个视图的行与阅读区见[界面设计](ui-design.md#主窗口的写信入口草稿与发件箱)；发件箱操作为 `queued` → 撤销（成功后重新打开写信窗口）/ 立即重试（仅在已安排下次重试时）、`failed` → 编辑并重新发送（打开草稿）/ 删除（确认对话框，连同草稿删除；草稿已不存在的旧失败项只删这一行）、`unknown` → 标记为已发出 / 确认未发出，重新发送（确认对话框）；失败项若同一草稿已有更新的非失败项（已重新发送），不再列出。`mailx://outbox` / `mailx://drafts` 事件使对应查询失效；系统通知点击携带的 `outboxId` 会选中发件箱项。
 - 主窗口的草稿预览按富文本显示已保存内容，保留标题、强调、列表、引用、对齐、文字颜色、高亮和本地内嵌图片；普通附件的名称和大小单独显示。预览跟随正文主题设置，保留“继续编辑 / 删除”，收到草稿保存事件后更新；写信窗口尚未保存的输入不会提前出现在预览中。
 - 草稿预览复用发信端 `email_document` 的受限格式转换与阅读端净化，通过主窗口专用的 `drafts_prepare_body` 创建绑定草稿账号和版本的令牌，再由 `mailx-body` 提供空 sandbox 文档与本地图片。链接沿用阅读端的一次性请求与系统打开流程，不授予写信窗口外链或正文权限；不加载远程图片。草稿版本改变、删除或账号移除会令旧正文和资源绑定失效，读取不修改草稿。接口、错误及生命周期见[应用 API](../contracts/app-api.md#按需正文与外链)；平台验证范围以[验证指引](../development/validation.md)为准。
 
@@ -348,7 +348,7 @@ S0–S4 已实现；S5 的实际执行结果记入[验证指引](../development/
 - `outbox` 为 STRICT 表，带 CHECK：`state` 六种取值、`accepted` 必有 `accepted_at`、`queued` / `canceled` 不能有 `data_started_at`、`resolution` 只能是 `unknown` 行的 `resent` 或 `accepted` 行的 `markedSent`；`(account_id, client_mutation_id)` 唯一。`draft_id` 为 `ON DELETE SET NULL`，账号删除时级联删除。
 - 列在设计表之外另有：`queue_canonical`（入队请求的规范形式，用于 `clientMutationId` 重放与 `idempotencyConflict`）、`recipients_preview`（最多 3 个信封收件人）与 `recipient_count`（列表不解析 MIME）、`resolution` / `resolution_mutation_id` / `superseded_by`（`unknown` 的处理，取代 `resolved` 布尔值）。`envelope` 为 `{ from, recipients }`，`last_error` 为 `{ reason, smtpCode, text, rejected[] }`，`server_reply` 为 `{ code, text }`，均只含脱敏文本。
 - 索引：`outbox_due`（`queued` 项的下一个到期项，部分索引）、`outbox_by_account`（列表）、`outbox_by_draft`、`outbox_by_message_id`、`outbox_sent`（本地已发送副本，按接受时间倒序，部分索引）。
-- 草稿锁：草稿有“存活”项（`queued`、`sending`、未处理的 `unknown`）时，`draft_update` 与 `draft_delete` 返回 `draftLocked`，再次入队同一草稿也返回 `draftLocked`；检查与插入在同一事务中。`accepted` 时同一事务删除草稿；`failed` / `canceled` 时草稿保持原样，即可编辑。
+- 草稿锁：草稿有“存活”项（`queued`、`sending`、未处理的 `unknown`）时，`draft_update` 与 `draft_delete` 返回 `draftLocked`，再次入队同一草稿也返回 `draftLocked`；检查与插入在同一事务中。`accepted` 时同一事务删除草稿及其 `failed` / `canceled` 行；`failed` / `canceled` 时草稿保持原样，即可编辑。
 - `accepted` 行保留 `mime`、`envelope`、`accepted_at`、`server_reply`，即本地已发送副本；`server_copy_message_id` 与 `deleted_locally_at` 已建列，由第 5 步使用，本步不读写。
 
 快照已改为内容寻址的 blob 文件（第 16.6 节，迁移 v14）：`outbox` 行只记 `snapshot_hash`、`snapshot_size` 与释放时间 `snapshot_released_at`，`mime` 列可空、新行不再写入，旧行由启动外迁搬进 blob 后清空。草稿附件在 `draft_attachments`（迁移 v13）。
@@ -629,7 +629,7 @@ S0–S4 已实现；S5 的实际执行结果记入[验证指引](../development/
 - 迁移 v13 `0013_draft_attachments.sql`、v14 `0014_outbox_snapshot_blob.sql`（重建 `outbox`，保留自引用 `superseded_by` 与全部索引）。外迁为 `Storage::migrate_outbox_snapshots`，在 `Storage::open` 里位于迁移之后、启动 GC 与任何 worker 之前；启动 GC 的存活引用现在是 `message_bodies.raw_sha256`、`draft_attachments.blob_hash` 与 `outbox.snapshot_hash` 的并集。
 - 附件核心接口：`MailxCore::add_attachment(request, bytes)`、`remove_attachment(request)`、`attachment_policy(account_id)`；请求类型 `AddAttachmentRequest` / `RemoveAttachmentRequest`，返回完整 `Draft`。文件名的清洗与媒体类型嗅探在 `core/src/drafts/attachments.rs`。
 - 入队分三段：`AccountService::prepare_send`（持锁读取）→ `SendBuild::freeze`（不持锁：读 blob 并校验哈希、构造 MIME、写快照 blob）→ `commit_send`（一个事务内核对 `revision` 与附件 ID 列表、插入队列项并锁定草稿）。核对不符返回 `conflict`，已写的快照无人引用，留给启动 GC；`Core::queue_send` 按这三段调用。
-- 发送从快照文件读取并校验哈希；缺失或损坏时以 `snapshotMissing` 永久失败，正文未开始，不重新生成。`failed` / 已撤销行的快照在该草稿被重新入队时清空并记 `snapshot_released_at`（同一事务）；发件箱中删除行本身的命令尚不存在，届时同样清空。
+- 发送从快照文件读取并校验哈希；缺失或损坏时以 `snapshotMissing` 永久失败，正文未开始，不重新生成。`failed` / 已撤销行的快照在该草稿被重新入队时清空并记 `snapshot_released_at`（同一事务）；草稿删除或发件箱删除失败项时这些行随之删除，快照不再被引用，由下次 GC 回收。
 - 与本节原文的差异：附件 DTO 命名为 `DraftAttachmentSummary`（`mail::AttachmentSummary` 已用于已缓存邮件的附件）；新增错误码 `attachmentTooLarge` 与 `tooManyAttachments`；`AttachmentPolicy` 的强制上限仍是默认值（单封 20 MiB、20 个），按服务商元数据覆盖尚未做；`SIZE` 已在 A4 落地（见第 16.4 节）。
 
 ### 16.7 已发送快照释放
@@ -673,8 +673,9 @@ S0–S4 已实现；S5 的实际执行结果记入[验证指引](../development/
 
 ### 16.9 宿主与权限
 
-- 写信窗口的 capability 增加 `attachments_add`、`attachments_add_dropped`、`attachments_remove`、`attachments_policy` 四条命令（已实现）；前三条只作用于本窗口的草稿，`attachments_policy` 只读返回账号的 `AttachmentPolicy`。主窗口不获得这些命令（`window_access` 的 `COMPOSER_ONLY`，另有测试）。不单设“列出附件”命令：附件列表随 `Draft.attachments` 返回。
-- 拖放保持 Tauri 默认的拖放处理开启（它只截获操作系统层面的文件拖入，不影响编辑器内的文本拖动；代价是 Windows 上网页自己的 HTML5 放置目标失效，所以界面不依赖拖入高亮）。宿主在 `watch_close` 里匹配写信窗口的 `WindowEvent::DragDrop`，把路径存在宿主侧并只通知页面 `composer://files-dropped`（无载荷），页面再用 `attachments_add_dropped { draftId, expectedRevision }` 认领；路径不经过页面。
+- 写信窗口的 capability 增加 `attachments_add`、`attachments_add_dropped`、`attachments_remove`、`attachments_policy` 四条命令（已实现）；前三条只作用于本窗口的草稿，`attachments_policy` 只读返回账号的 `AttachmentPolicy`。主窗口为内嵌写信也获得这四条命令，可指定任意草稿（`window_access` 的 `BOTH`，另有测试）。不单设“列出附件”命令：附件列表随 `Draft.attachments` 返回。
+- 拖放保持 Tauri 默认的拖放处理开启（它只截获操作系统层面的文件拖入，不影响编辑器内的文本拖动；代价是网页自己的 HTML5 放置目标收不到文件，所以高亮由宿主转发的事件驱动）。宿主在 `watch_close` 里匹配 main 与写信窗口的 `WindowEvent::DragDrop`：进入时按窗口记下路径并生成 `dropId`，略过文件夹等非普通文件，按扩展名判断是否全是图片；进入、移动、松手、离开都以 `composer://files-dropped` 通知页面（坐标换算成 CSS 像素，不含路径）。松手时以松手事件给出的路径为准，标记为可认领；新的拖动替换未认领的上一次，窗口销毁时清除。
+- 页面只认写信区域内的拖放：main 里按内嵌写信的区域判断，写信窗口整个窗口都算；不能添加时（草稿只读、正在添加、只有文件夹）不高亮。拖动中区域整体显示“松开以添加附件”；全是图片且落在正文上时改为在落点画插入光标并提示“松开以插入到正文”。松手后用 `attachments_add_dropped { draftId, expectedRevision, dropId, placement }` 认领：宿主先读完全部文件（合计超过上限直接拒绝）。`placement = inline` 时用 `MailxCore::inline_image_supported` 挑出正文能显示的图片，其余文件（含正文拒收的图片）先逐个作为附件加入，图片最后一次批量存为内嵌图片并插在落点（保存期间文档变短时位置截到文档末尾）。图片必须最后加：每次添加都会清掉已保存正文没有引用的内嵌图片，先加的图片还没写进正文。添加中途失败时停在第一个，已加入的保留。失败显示在写信底栏；“已跳过 N 个文件夹”“N 张图片已作为附件添加”这类不影响结果的说明用 Toast。查找落点出错时按附件处理。
 - 文件选择对话框由宿主打开，`attachments_add { draftId, expectedRevision }` 不带路径；宿主在阻塞线程读取所选文件（读之前先按总上限拒绝过大的文件），对每个文件各调用一次 `add_attachment`，`expectedRevision` 依次取上一次返回的 revision，返回最后一个 `Draft`，取消对话框返回 `null`；中途失败时已加入的文件保留，页面重新取草稿。前端只拿到 `DraftAttachmentSummary`（附件 ID、文件名、媒体类型、字节数、来源）。
 - 应用 API 的 `Draft` 增加附件列表、`FailureReason` 的 `messageTooLarge` 补充服务器上限，实现时同步[应用 API](../contracts/app-api.md)。
 
@@ -777,8 +778,8 @@ S0–S4 已实现；S5 的实际执行结果记入[验证指引](../development/
 
 - **转发保留原邮件的内嵌图片**：引用正文时，被原邮件引用的图片留在引用里；创建草稿时把这些段复制为新草稿的内嵌记录（`origin = 'forwarded'`），换用发送域名下的新 Content-ID 并改写引用，计入上限。原邮件里的远程图片地址仍不保留，远程图片照旧按阅读区规则处理，不进草稿。
 - **实现要点**：`mail::render::inline_contents` 一次解析取出全部内嵌段；`drafts::attachments::forwarded_inline_files` 逐个按内嵌图片规则校验（PNG / JPEG / GIF / WebP、尺寸与像素上限），不合格的跳过、由引用的替代文字代替；`drafts::body::quote` 在转发模式下读出缓存正文里的 `data-mailx-cid` 或 `cid:`，按“原 Content-ID → 新 Content-ID”的映射改写成新引用。草稿表里内嵌行由 `insert_draft_with` 写入 `inline = 1` 与 `content_id`。
-- **未做的部分**：回复与回复全部仍不保留图片（引用只留替代文字）；拖到正文区直接内嵌、缩放手柄、按服务商上限的裁剪按原计划另行实施。
-- **拖到正文区的图片直接内嵌**：按 Tauri `DragDrop` 事件给出的落点坐标判断，落在编辑区且全是可接受的图片时内嵌，否则仍作为附件。
+- **未做的部分**：回复与回复全部仍不保留图片（引用只留替代文字）；缩放手柄、按服务商上限的裁剪按原计划另行实施。
+- **拖到正文区的图片直接内嵌（已实现）**：按 Tauri `DragDrop` 事件给出的落点坐标判断，落在编辑区且全是可接受的图片时内嵌，否则仍作为附件，流程见 16.9。
 - **缩放手柄**：只写 `width` / `height`，不重新编码图片。
 - **按服务商上限动态调整**：与普通附件共用 16.4、16.10 的计划。
 

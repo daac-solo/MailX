@@ -25,7 +25,7 @@ use crate::error::{AppError, ErrorCode};
 use crate::events::{CoreEvent, Events};
 use crate::mail::{
     ContactAggregation, ContactSuggestion, ConversationPage, EmailDeletion, EmailDetail,
-    EmailListQuery, EmailPage, EmailSelection, Folder,
+    EmailListQuery, EmailMove, EmailPage, EmailSelection, Folder,
 };
 use crate::secrets::SecretStore;
 use crate::send::types::{
@@ -308,6 +308,11 @@ impl MailxCore {
 
     pub fn get_account(&self, id: &str) -> Result<Account, AppError> {
         self.accounts()?.get(id)
+    }
+
+    /// Accounts the user has sent from (not undone), the most recent first.
+    pub(crate) fn recent_sender_accounts(&self) -> Result<Vec<String>, AppError> {
+        self.accounts()?.recent_sender_accounts()
     }
 
     /// Checks durable account metadata without consulting the host's credentials.
@@ -598,6 +603,41 @@ impl MailxCore {
         })
     }
 
+    /// Moves emails to another folder of the same account. They show in the
+    /// target at once and move on the server once the undo window passes;
+    /// the local email ids stay the same. See `storage::moves` for the rules.
+    pub fn move_emails(
+        &self,
+        email_ids: &[String],
+        target_folder_id: &str,
+        partial: bool,
+    ) -> Result<EmailMove, AppError> {
+        let scheduled = self.accounts()?.schedule_move(
+            email_ids,
+            target_folder_id,
+            partial,
+            chrono::Utc::now(),
+            DELETE_UNDO_WINDOW,
+        )?;
+        self.sync.changes_waiting(&scheduled.account_id);
+        Ok(EmailMove {
+            batch_id: scheduled.batch_id,
+            undo_until: scheduled
+                .due_at
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            skipped_ids: scheduled.skipped_ids,
+        })
+    }
+
+    /// Takes back a move from [`MailxCore::move_emails`]; its emails show in
+    /// their source folder again. Refused with `alreadyMoving` once the server
+    /// work began.
+    pub fn undo_move(&self, batch_id: &str) -> Result<(), AppError> {
+        let account_id = self.accounts()?.cancel_move(batch_id)?;
+        self.sync.changes_waiting(&account_id);
+        Ok(())
+    }
+
     /// Archives inbox emails on this device only; nothing is sent to the
     /// server. Every id must be a visible inbox message, or none is archived
     /// (`notFound`); 1 to 500 distinct ids (`validation`).
@@ -844,6 +884,12 @@ impl MailxCore {
         Ok(draft)
     }
 
+    /// Whether `add_inline_images` would accept these bytes, so a caller can
+    /// attach the ones it refuses instead of failing the whole batch.
+    pub fn inline_image_supported(bytes: &[u8]) -> bool {
+        crate::accounts::inline_image_supported(bytes)
+    }
+
     /// Stores several pictures as inline images of a draft, all or nothing,
     /// in one revision step and with one draft-updated event. The body is not
     /// changed; the host inserts `<img src="cid:{contentId}">` for each
@@ -1015,6 +1061,17 @@ impl MailxCore {
         self.outbox.shared.announce(vec![changed]);
         self.outbox.wake(&item.account_id);
         Ok(item)
+    }
+
+    /// Deletes a `failed` item from the outbox together with its draft (and
+    /// that draft's other failed and canceled items); an item whose draft is
+    /// already gone is removed alone. Announces the draft deletion only: an
+    /// outbox event for the removed row would read as a fresh failure.
+    pub fn outbox_delete_failed(&self, id: &str) -> Result<(), AppError> {
+        if let Some(draft) = self.accounts()?.outbox_delete_failed(id)? {
+            self.events.emit(&CoreEvent::DraftChanged(draft));
+        }
+        Ok(())
     }
 
     /// Deletes a local Sent copy (`local-sent:` id) from this device: the item

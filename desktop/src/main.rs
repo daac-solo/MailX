@@ -4,6 +4,7 @@ mod action_items;
 mod app_menu;
 mod assistant;
 mod attachment_save;
+mod auto_copy;
 mod autostart;
 mod badge;
 mod body_protocol;
@@ -58,6 +59,7 @@ const BACKFILL_EVENT: &str = "mailx://backfill";
 /// telling the user a star stayed on this device.
 const FLAG_EVENT: &str = "mailx://flags";
 const DELETIONS_EVENT: &str = "mailx://deletions";
+const MOVES_EVENT: &str = "mailx://moves";
 const MAIL_STATE_EVENT: &str = "mailx://mail-state-changed";
 
 /// List previews fetched for rows the main window asked about.
@@ -67,10 +69,15 @@ const PREVIEWS_EVENT: &str = "mailx://email-previews";
 const SENT_COPIES_EVENT: &str = "mailx://sent-copies";
 
 fn main() {
+    // A copy or undo action reaching a fresh process has nothing to act on;
+    // an open action starts MailX normally.
     #[cfg(windows)]
-    let notification_launch =
-        notifications::is_action_launch(&std::env::args().collect::<Vec<_>>());
+    let notification_launch = {
+        let args = std::env::args().collect::<Vec<_>>();
+        notifications::is_action_launch(&args) && !notifications::is_open_launch(&args)
+    };
     let builder = tauri::Builder::default()
+        .manage(auto_copy::AutoCopy::default())
         .manage(verification_codes::VerificationCodes::default())
         .manage(compose::InlineComposerDraft::default())
         .manage(signatures::StagedSignaturePreviews::default())
@@ -180,6 +187,14 @@ fn main() {
                             deleted,
                         );
                     }
+                    mailx_core::CoreEvent::Moves(moved) => {
+                        badge::refresh(&handle);
+                        let _ = handle.emit_to(
+                            EventTarget::webview_window(window_chrome::MAIN_WINDOW),
+                            MOVES_EVENT,
+                            moved,
+                        );
+                    }
                     mailx_core::CoreEvent::Previews(previews) => {
                         let _ = handle.emit_to(
                             EventTarget::webview_window(window_chrome::MAIN_WINDOW),
@@ -220,6 +235,7 @@ fn main() {
                         badge::refresh(&handle);
                         notification_accounts.retire(&removed.account_id);
                         notifications::retire_codes(&handle, &removed.account_id);
+                        notifications::retire_open_targets(&handle, &removed.account_id);
                         verification_codes::retire(&handle, &removed.account_id);
                         if let Some(protocol) =
                             handle.try_state::<std::sync::Arc<body_protocol::BodyProtocol>>()
@@ -233,6 +249,7 @@ fn main() {
                     }
                     mailx_core::CoreEvent::NewMail(mail) => {
                         badge::refresh(&handle);
+                        auto_copy::new_mail(&handle, mail);
                         notifications::new_mail(
                             &handle,
                             mail.clone(),
@@ -301,6 +318,7 @@ fn main() {
             // Registered before initialization so the ready hook fires; the
             // single-instance plugin has already let this process live.
             mcp::setup(app.handle(), &state);
+            auto_copy::setup(app.handle(), &state);
             badge::setup(app.handle());
             let tray_app = app.handle().clone();
             state.add_ready_hook(move || tray::refresh(&tray_app));
@@ -377,6 +395,8 @@ fn main() {
             commands::emails_set_flag,
             commands::emails_delete,
             commands::emails_undo_delete,
+            commands::emails_move,
+            commands::emails_undo_move,
             commands::emails_archive,
             commands::emails_unarchive,
             commands::emails_set_flags,
@@ -479,6 +499,7 @@ fn main() {
             compose::outbox_list,
             compose::outbox_get,
             compose::outbox_cancel,
+            compose::outbox_delete_failed,
             compose::outbox_retry_now,
             compose::outbox_resolve_unknown,
             compose::outbox_remove_local_copy,

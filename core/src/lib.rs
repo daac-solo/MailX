@@ -91,6 +91,7 @@ pub use mail::action_items::{
     ActionItemExportInput, ActionItemKind, ActionItemSource, ActionItemStatus, DetectedActionItem,
 };
 pub use mail::*;
+pub use net::certificate::{CertificateDetails, CertificateProblem};
 pub use net::images::ImageFetchError;
 pub use send::types::*;
 pub use settings::{
@@ -107,7 +108,7 @@ pub use startup::StartupStatus;
 pub use sync::backfill::{AccountBackfillTask, BackfillControlAction, BackfillPhase};
 pub use sync::manager::{
     AccountSyncState, FlagWriteBack, FolderSyncPhase, FolderSyncState, MessagesDeleted,
-    SyncFailure, SyncFailureCode, SyncPhase,
+    MessagesMoved, SyncFailure, SyncFailureCode, SyncPhase,
 };
 
 /// The core crate version, available without initializing storage or networking.

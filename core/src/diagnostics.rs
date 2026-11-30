@@ -32,6 +32,8 @@ pub enum ImapSearchKind {
     History,
     Unseen,
     Uids,
+    /// Finding a moved message in its new folder by `Message-ID`.
+    Moved,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -108,6 +110,10 @@ pub enum DiagnosticEvent {
     /// A part of the interface failed to render and was replaced by its fallback.
     UiFailure {
         area: UiArea,
+    },
+    /// An optional automatic clipboard operation failed. No code or mail data.
+    VerificationCodeCopyFailure {
+        code: crate::ErrorCode,
     },
 }
 

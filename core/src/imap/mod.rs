@@ -58,6 +58,8 @@ pub(crate) struct ImapLogin {
     pub tls: TlsMode,
     pub username: String,
     pub credential: ProtocolCredential,
+    /// The one certificate the user trusted for this endpoint, if any.
+    pub trusted_certificate: Option<crate::net::CertificatePin>,
 }
 
 /// A folder as the server lists it.
@@ -201,6 +203,8 @@ pub(crate) struct Session {
     body_guard: Option<body::ReceiveGuard>,
     /// The response code that ended the last checked command.
     completion: Option<ResponseCodeKind>,
+    /// The `COPYUID` code of the last checked command, tagged or untagged.
+    copy_uid: Option<CopyUid>,
     /// Capability atoms the server announced after login, upper-cased.
     capabilities: Vec<String>,
     compatibility: &'static dyn ProviderCompatibility,
@@ -213,6 +217,68 @@ enum ResponseCodeKind {
     ReadWrite,
     UidValidity(u32),
     Other,
+}
+
+/// Where a `UID COPY` or `UID MOVE` put each message (RFC 4315 `COPYUID`):
+/// pairs of (source UID, destination UID) in the destination generation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CopyUid {
+    pub uid_validity: u32,
+    pub pairs: Vec<(u32, u32)>,
+}
+
+/// UID sets in a `COPYUID` are expanded; a larger answer is ignored rather
+/// than allocated.
+const MAX_COPY_UIDS: usize = 10_000;
+
+impl CopyUid {
+    /// `None` when the two sets do not pair up one to one.
+    pub(crate) fn parse(
+        uid_validity: u32,
+        source: &[async_imap::imap_proto::rfc4315::UidSetMember],
+        destination: &[async_imap::imap_proto::rfc4315::UidSetMember],
+    ) -> Option<Self> {
+        let source = expand_uid_set(source)?;
+        let destination = expand_uid_set(destination)?;
+        (source.len() == destination.len()).then(|| Self {
+            uid_validity,
+            pairs: source.into_iter().zip(destination).collect(),
+        })
+    }
+
+    /// The destination UID of `source`, if the server reported one.
+    pub(crate) fn destination(&self, source: u32) -> Option<u32> {
+        self.pairs
+            .iter()
+            .find_map(|(from, to)| (*from == source).then_some(*to))
+    }
+}
+
+/// Lists a UID set in order. RFC 4315 pairs the nth source UID with the nth
+/// destination UID, and a range `a:b` covers the same UIDs whichever end is
+/// written first, so ranges are walked upwards.
+fn expand_uid_set(set: &[async_imap::imap_proto::rfc4315::UidSetMember]) -> Option<Vec<u32>> {
+    let mut uids = Vec::new();
+    for member in set {
+        match member {
+            async_imap::imap_proto::rfc4315::UidSetMember::Uid(uid) => uids.push(*uid),
+            async_imap::imap_proto::rfc4315::UidSetMember::UidRange(range) => {
+                let (low, high) = if range.start() <= range.end() {
+                    (*range.start(), *range.end())
+                } else {
+                    (*range.end(), *range.start())
+                };
+                if (high - low) as usize >= MAX_COPY_UIDS {
+                    return None;
+                }
+                uids.extend(low..=high);
+            }
+        }
+        if uids.len() > MAX_COPY_UIDS {
+            return None;
+        }
+    }
+    (!uids.contains(&0)).then_some(uids)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -344,6 +410,7 @@ pub(crate) async fn prove_mailbox_access(
         tls,
         username: mailbox.to_owned(),
         credential: ProtocolCredential::OAuth2(bearer.clone()),
+        trusted_certificate: None,
     };
     let session = open_session(route, &login).await.map_err(proof_error)?;
     // The login already succeeded; a failed goodbye proves nothing more.
@@ -360,7 +427,7 @@ fn proof_error(error: ImapError) -> crate::auth::OAuthError {
             OAuthError::MailboxRefused
         }
         ImapError::Net(NetError::Proxy(_)) => OAuthError::Proxy,
-        ImapError::Net(NetError::Tls(_)) => OAuthError::Tls,
+        ImapError::Net(NetError::Tls(_) | NetError::Certificate(_)) => OAuthError::Tls,
         ImapError::Net(NetError::Timeout) | ImapError::Timeout => OAuthError::Timeout,
         ImapError::Net(NetError::Connect(_)) => OAuthError::Network,
         _ => OAuthError::ServerUnavailable,
@@ -377,13 +444,21 @@ impl ImapTlsSource {
     async fn upgrade(
         &self,
         stream: BoxedStream,
-        host: &str,
+        login: &ImapLogin,
         stack: net::TlsStack,
     ) -> Result<BoxedStream, NetError> {
         match self {
-            Self::Platform => net::upgrade_tls_on(stream, host, stack).await,
+            Self::Platform => {
+                net::upgrade_tls_on(
+                    stream,
+                    &login.host,
+                    stack,
+                    login.trusted_certificate.clone(),
+                )
+                .await
+            }
             #[cfg(test)]
-            Self::Test(config) => net::upgrade_tls_with(stream, host, config.clone()).await,
+            Self::Test(config) => net::upgrade_tls_with(stream, &login.host, config.clone()).await,
         }
     }
 }
@@ -425,7 +500,7 @@ async fn connect_client_on(
     let stream = net::connect(route, &login.host, login.port).await?;
     match login.tls {
         TlsMode::Implicit => {
-            let stream = tls.upgrade(stream, &login.host, stack).await?;
+            let stream = tls.upgrade(stream, login, stack).await?;
             let (stream, gate) = guard.wrap(stream);
             Ok((greet(stream).await?, gate))
         }
@@ -439,10 +514,15 @@ async fn connect_client_on(
                     _ => ImapError::Unsupported("STARTTLS".into()),
                 })?;
             plaintext.disable();
-            let stream = tls.upgrade(client.into_inner(), &login.host, stack).await?;
+            let stream = tls.upgrade(client.into_inner(), login, stack).await?;
             let (stream, gate) = guard.wrap(stream);
             // STARTTLS continues inside TLS without another greeting.
             Ok((Client::new(stream), gate))
+        }
+        // The user explicitly chose no encryption for this server.
+        TlsMode::Plaintext => {
+            let (stream, gate) = guard.wrap(stream);
+            Ok((greet(stream).await?, gate))
         }
     }
 }
@@ -634,6 +714,7 @@ async fn authenticate(
         inner,
         body_guard: None,
         completion: None,
+        copy_uid: None,
         capabilities: Vec::new(),
         compatibility: crate::providers::for_imap_host(&login.host),
         diagnostics: None,
@@ -692,8 +773,13 @@ impl Session {
     }
 
     /// Moves messages of the selected folder into `target` (RFC 6851). Only
-    /// call this when the server announced `MOVE`.
-    pub(crate) async fn uid_move(&mut self, uids: &[u32], target: &str) -> Result<(), ImapError> {
+    /// call this when the server announced `MOVE`. Returns where the messages
+    /// went when the server says so (`COPYUID`, sent with `UIDPLUS`).
+    pub(crate) async fn uid_move(
+        &mut self,
+        uids: &[u32],
+        target: &str,
+    ) -> Result<Option<CopyUid>, ImapError> {
         let command = format!(
             "UID MOVE {} {}",
             nonempty_uid_set(uids)?,
@@ -701,11 +787,16 @@ impl Session {
         );
         self.checked_command::<()>(&command, |_, _| Ok(None))
             .await?;
-        Ok(())
+        Ok(self.copy_uid.take())
     }
 
-    /// Copies messages of the selected folder into `target`.
-    pub(crate) async fn uid_copy(&mut self, uids: &[u32], target: &str) -> Result<(), ImapError> {
+    /// Copies messages of the selected folder into `target`; like
+    /// [`Session::uid_move`] it returns the server's `COPYUID`, if any.
+    pub(crate) async fn uid_copy(
+        &mut self,
+        uids: &[u32],
+        target: &str,
+    ) -> Result<Option<CopyUid>, ImapError> {
         let command = format!(
             "UID COPY {} {}",
             nonempty_uid_set(uids)?,
@@ -713,7 +804,35 @@ impl Session {
         );
         self.checked_command::<()>(&command, |_, _| Ok(None))
             .await?;
-        Ok(())
+        Ok(self.copy_uid.take())
+    }
+
+    /// UIDs from `from` upwards in the examined folder whose `Message-ID`
+    /// header is `message_id`: finds a moved message again when the server
+    /// gave no `COPYUID`. `None` when the header cannot be sent as an IMAP
+    /// quoted string.
+    pub(crate) async fn search_moved(
+        &mut self,
+        from: u32,
+        message_id: &str,
+        mailbox: MailboxInfo,
+    ) -> Result<Option<Vec<u32>>, ImapError> {
+        if from == 0
+            || message_id.is_empty()
+            || !message_id
+                .bytes()
+                .all(|byte| byte.is_ascii_graphic() || byte == b' ')
+        {
+            return Ok(None);
+        }
+        let quoted = message_id.replace('\\', "\\\\").replace('"', "\\\"");
+        let query = format!("UID SEARCH UID {from}:* HEADER Message-ID \"{quoted}\"");
+        let mut mailbox = mailbox;
+        let uids = self
+            .search(&query, Some(&mut mailbox), None, ImapSearchKind::Moved)
+            .await?;
+        // `n:*` also matches the highest UID when it is below `n`.
+        Ok(Some(uids.into_iter().filter(|uid| *uid >= from).collect()))
     }
 
     /// Marks messages of the selected folder `\Deleted`. They stay until an
@@ -954,13 +1073,26 @@ impl Session {
                 _ => Ok(None),
             })
             .await?;
-        // A server may stay silent when `.SILENT` semantics apply or the message
-        // is gone; without the flags back the write cannot be confirmed.
-        let flags = results
-            .into_iter()
-            .find(|(fetched, _)| *fetched == uid)
-            .map(|(_, flags)| flags)
-            .ok_or_else(|| ImapError::Mailbox("STORE was not confirmed".into()))?;
+        // RFC 3501 only says a server SHOULD send the new flags. Outlook and
+        // others stay silent when nothing changed (the flag was already there,
+        // set by another client). Ask once: what the server holds now is the
+        // answer. No answer at all means the message is gone, so nothing is
+        // confirmed.
+        let flags = match results.into_iter().find(|(fetched, _)| *fetched == uid) {
+            Some((_, flags)) => flags,
+            None => {
+                let query = format!("UID FETCH {uid} (UID FLAGS)");
+                self.checked_command(&query, |response, _| match response {
+                    Response::Fetch(_, attributes) => fetch_identity(attributes, &[uid]),
+                    _ => Ok(None),
+                })
+                .await?
+                .into_iter()
+                .find(|(fetched, _)| *fetched == uid)
+                .map(|(_, flags)| flags)
+                .ok_or_else(|| ImapError::Mailbox("STORE was not confirmed".into()))?
+            }
+        };
         let present = flags.iter().any(|kept| kept.eq_ignore_ascii_case(flag));
         if present != set {
             return Err(ImapError::Mailbox(
@@ -1267,6 +1399,7 @@ impl Session {
         command: &str,
         mut collect: impl FnMut(&Response<'_>, &[u8]) -> Result<Option<T>, ImapError>,
     ) -> Result<Vec<T>, ImapError> {
+        self.copy_uid = None;
         let result = step(async {
             let tag = self.inner.run_command(command).await?;
             let mut results = Vec::new();
@@ -1290,6 +1423,11 @@ impl Session {
                         status,
                         outcome,
                     } if response_tag == &tag => {
+                        if let Some(ResponseCode::CopyUid(validity, source, destination)) =
+                            &outcome.code
+                        {
+                            self.copy_uid = CopyUid::parse(*validity, source, destination);
+                        }
                         self.completion = Some(match outcome.code {
                             Some(ResponseCode::ReadOnly) => ResponseCodeKind::ReadOnly,
                             Some(ResponseCode::ReadWrite) => ResponseCodeKind::ReadWrite,
@@ -1321,6 +1459,16 @@ impl Session {
                         ));
                     }
                     response => {
+                        // RFC 6851 sends a MOVE's COPYUID in an untagged OK.
+                        if let Response::Data {
+                            status: Status::Ok,
+                            outcome,
+                        } = response
+                            && let Some(ResponseCode::CopyUid(validity, source, destination)) =
+                                &outcome.code
+                        {
+                            self.copy_uid = CopyUid::parse(*validity, source, destination);
+                        }
                         // Drain to the tagged completion even if one parsed row is
                         // invalid, so a healthy connection can serve later folders.
                         match collect(response, raw) {
@@ -1700,6 +1848,7 @@ mod tests {
             credential: crate::imap::ProtocolCredential::Password(SecretValue::new(
                 "app \"pass\"".into(),
             )),
+            trusted_certificate: None,
         }
     }
 
@@ -2819,11 +2968,17 @@ mod tests {
                 "UID STORE 1".into(),
                 "{tag} NO [READONLY] cannot write\r\n".into(),
             ),
-            // OK but no FETCH data: the message may be gone, nothing is confirmed.
+            // OK but no FETCH data, and asking shows nothing: the message is gone.
             ("UID STORE 2".into(), "{tag} OK done\r\n".into()),
-            // Confirmed, but for a different UID than the one asked about.
+            ("UID FETCH 2 (UID FLAGS)".into(), "{tag} OK done\r\n".into()),
+            // Confirmed, but for a different UID than the one asked about; asking
+            // again only shows that other UID too.
             (
                 "UID STORE 3".into(),
+                "* 1 FETCH (UID 99 FLAGS (\\Seen))\r\n{tag} OK done\r\n".into(),
+            ),
+            (
+                "UID FETCH 3 (UID FLAGS)".into(),
                 "* 1 FETCH (UID 99 FLAGS (\\Seen))\r\n{tag} OK done\r\n".into(),
             ),
             // Acknowledged yet the flag is not there: the server ignored it.
@@ -2844,6 +2999,51 @@ mod tests {
             );
             assert!(error.session_usable());
         }
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_silent_store_is_confirmed_by_asking_for_the_flags() {
+        let (mut session, server) = writable_session(vec![
+            // Outlook: the flag was already set, so STORE answers OK and nothing else.
+            (
+                "UID STORE 1526 +FLAGS (\\Seen)".into(),
+                "{tag} OK STORE completed.\r\n".into(),
+            ),
+            (
+                "UID FETCH 1526 (UID FLAGS)".into(),
+                "* 3 FETCH (FLAGS (\\Seen) UID 1526)\r\n{tag} OK FETCH completed.\r\n".into(),
+            ),
+            // Silent, and asking shows the flag is still missing: not applied.
+            (
+                "UID STORE 8 +FLAGS (\\Seen)".into(),
+                "{tag} OK done\r\n".into(),
+            ),
+            (
+                "UID FETCH 8 (UID FLAGS)".into(),
+                "* 4 FETCH (UID 8 FLAGS ())\r\n{tag} OK done\r\n".into(),
+            ),
+            // Clearing works the same way.
+            (
+                "UID STORE 9 -FLAGS (\\Flagged)".into(),
+                "{tag} OK done\r\n".into(),
+            ),
+            (
+                "UID FETCH 9 (UID FLAGS)".into(),
+                "* 5 FETCH (UID 9 FLAGS (\\Seen))\r\n{tag} OK done\r\n".into(),
+            ),
+        ])
+        .await;
+        assert_eq!(
+            session.store_flag(1526, "\\Seen", true).await.unwrap(),
+            ["\\Seen"]
+        );
+        let error = session.store_flag(8, "\\Seen", true).await.unwrap_err();
+        assert!(matches!(error, ImapError::Mailbox(_)), "{error:?}");
+        assert_eq!(
+            session.store_flag(9, "\\Flagged", false).await.unwrap(),
+            ["\\Seen"]
+        );
         server.await.unwrap();
     }
 
@@ -2960,6 +3160,7 @@ mod tests {
                 },
                 username: "user@example.test".into(),
                 credential: ProtocolCredential::Password(SecretValue::new("secret".into())),
+                trusted_certificate: None,
             };
             let guard = body::ReceiveGuard::default();
             let result =
@@ -2997,6 +3198,7 @@ mod tests {
             tls: TlsMode::Implicit,
             username: "user@localhost".into(),
             credential: ProtocolCredential::Password(SecretValue::new("secret".into())),
+            trusted_certificate: None,
         };
         let guard = body::ReceiveGuard::default();
         let error = connect_client_with_tls(

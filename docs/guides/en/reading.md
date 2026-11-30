@@ -46,8 +46,9 @@ Hover over a message (or right-click it) for quick actions:
 - **Star / Mark read or unread**: syncs back to your mail server.
 - **Archive**: clears the message from your inbox; find it later under **More → Archive**.
 - **Delete**: gives you a brief chance to undo, then moves the message to Trash on the server. Deleting from Trash asks to confirm and removes it permanently.
+- **Move to a folder**: choose **Move to…** from the right-click menu or the reading pane toolbar, or press `V`, to move messages to any folder of the same account; folders you used recently come first. The message shows in the new folder right away, you can undo for a few seconds, and then it moves on the server. In Trash, **Move to Inbox** brings a deleted message back. Moving between accounts, and moving in Exchange accounts, are not supported yet.
 - **View or group by contact**: right-click a message and choose **Show mail from this contact** to see all mail from them, or **Group mail from this contact** to fold their messages into one row in your inbox (manage grouped contacts under **Settings → Contacts**).
-- **Bulk actions**: click **Select** above the list, or `Cmd/Ctrl`-click / `Shift`-click to pick up to 500 messages at once, then mark read, star, archive or delete them together.
+- **Bulk actions**: click **Select** above the list, or `Cmd/Ctrl`-click / `Shift`-click to pick up to 500 messages at once, then mark read, star, archive, move or delete them together.
 
 :::note
 **Archive** and **Group mail from this contact** apply on this computer only and do not move messages in webmail or other apps.
@@ -60,7 +61,10 @@ When a sign-in or verification code arrives, you don't need to open the email an
 - **In the message list**: a **Copy code** button appears right on the row without marking the email as read.
 - **At the top of the message**: opening the email shows a compact bar with the code and a copy button.
 - **From system notifications**: with notification contents enabled, macOS and Windows let you click **Copy code** right on the notification (while MailX runs in the background).
-- **Auto-clean after copying**: under **Settings → Mail → Enhancements**, turn on **Move email to Trash after copying a code** to tidy up automatically (includes a 5-second undo and never permanently deletes).
+- **Copy on arrival**: under **Settings → Mail → Enhancements**, enable **Automatically copy incoming verification codes** (off by default). While MailX is running, a unique code recognized in a new email replaces your system clipboard, ready for Ctrl+V on Windows. It also works with the window closed if MailX stays running in the background; quitting stops it. Notification and preview settings do not affect it. When the MailX window is in front, a “Code copied” message appears. Initial synchronization, historical mail and ambiguous results do not trigger a copy.
+- **Auto-clean after copying**: under **Settings → Mail → Enhancements**, turn on **Move email to Trash after copying a code** to tidy up after clicking Copy code (includes a 5-second undo and never permanently deletes). Automatic copying on arrival keeps the email and leaves it unread.
+
+Automatic copying replaces your current clipboard; within a batch, the newest successfully recognized code takes priority. If you link your computer and phone through a clipboard tool such as WeChat Input, that tool can relay the text for use through the phone keyboard's suggestions or clipboard. Availability depends on its version, permissions and pairing. MailX cannot guarantee delivery or clear clipboard history or copies on other devices.
 
 ## Search, images and attachments
 

@@ -63,6 +63,9 @@ import { ShortcutHelpDialog } from './shortcut-help'
 import type { SingleKeyShortcutId } from './shortcuts'
 import { useMailShortcuts } from './use-mail-shortcuts'
 import { useDeleteEmail } from './use-delete-email'
+import { canMove, inboxOf, useMoveEmail, type MoveItem } from './use-move-email'
+import { MoveToFolderDialog } from './move-to-folder-dialog'
+import type { MoveMenu } from './email-menu-actions'
 import { useContactAggregation } from './use-contact-aggregation'
 import { useMailStateChanges } from './use-mail-state-changes'
 import { ReaderAddons, ReaderAddonSources } from './reader-addons'
@@ -377,8 +380,6 @@ export function Workbench({ client }: { client: MailxClient }) {
   const folderRole = activeMailbox.kind === 'unified' ? activeMailbox.role : archivedView ? 'inbox' : null
   const selectedAccountId = activeMailbox.kind === 'folder' ? activeMailbox.folder.accountId : activeMailbox.kind === 'archived' ? activeMailbox.accountId : null
   const openMode = settingsQuery.data?.settings.compose.openMode ?? 'window'
-  const compose = useComposeActions(client, accounts, selectedAccountId, { mode: openMode, inline })
-  useEffect(() => { composeActions.current = compose })
   const inlineShown = inline.current !== null && !nowPage
   const sourceIdentity = JSON.stringify(accounts.filter((account) => !selectedAccountId || account.id === selectedAccountId)
     .map((account) => [account.id, account.mailboxSourceId]).sort())
@@ -504,6 +505,13 @@ export function Workbench({ client }: { client: MailxClient }) {
   )
   const closedByLoss = Boolean(activeNotFound && !hasOtherInThread)
   const opened = openedState && !closedByAccount && !closedByLoss ? openedState : null
+  // A view across accounts with no fixed sender: write from the open message's account.
+  // With no message open, `null` lets the core pick the account last sent from.
+  const fixedSender = settingsQuery.data?.settings.compose.defaultAccountId
+  const automaticSender = settingsQuery.isSuccess && !accounts.some((account) => account.id === fixedSender)
+  const composeAccountId = selectedAccountId ?? (automaticSender && mailView ? opened?.accountId ?? null : null)
+  const compose = useComposeActions(client, accounts, composeAccountId, { mode: openMode, inline })
+  useEffect(() => { composeActions.current = compose })
   const listHidden = singlePane && Boolean(opened || inlineShown)
   const readerHidden = singlePane ? !listHidden : readerCollapsed
   const singleMessage = singlePane && opened && !inlineShown ? anchorId ?? opened.id : null
@@ -651,6 +659,24 @@ export function Workbench({ client }: { client: MailxClient }) {
     if (email) removeLocalCopy(email)
   }, [removeLocalChoice, removeLocalCopy, setRemoveLocalChoice])
   const deleteEmail = useDeleteEmail(client, folders, letGo)
+  const moveEmail = useMoveEmail(client, folders, letGo)
+  // Exchange accounts cannot move mail between folders yet.
+  const isEws = useCallback((accountId: string) => {
+    const account = accounts.find((item) => item.id === accountId)
+    return Boolean(account && 'ews' in account)
+  }, [accounts])
+  const canMoveItems = useCallback((items: MoveItem[]) => canMove(items, folders, isEws), [folders, isEws])
+  const moving: MoveMenu = useMemo(() => ({
+    onMove: (email) => moveEmail.choose([email]),
+    canMove: (email) => canMoveItems([email]),
+    onMoveToInbox: (email) => {
+      const inbox = inboxOf(folders, email.accountId)
+      if (inbox) void moveEmail.moveTo([email], inbox)
+    },
+    canMoveToInbox: (email) => !email.localOnly && !isEws(email.accountId)
+      && folders.find((folder) => folder.id === email.folderId)?.role === 'trash'
+      && Boolean(inboxOf(folders, email.accountId)),
+  }), [canMoveItems, folders, isEws, moveEmail])
   const archiveEmail = useArchiveEmail(client, letGo)
   const hideOpened = useCallback((email: { id: string }) => {
     setOpened((current) => current?.id === email.id ? null : current)
@@ -659,6 +685,8 @@ export function Workbench({ client }: { client: MailxClient }) {
   const selectionActions = useSelectionActions({
     client, selection, listQuery: selectQuery, folders, archivedView: archivedView && !contactView,
     deleteMany: deleteEmail.requestBatch,
+    moveMany: moveEmail.choose,
+    canMoveMany: canMoveItems,
     archiveMany: archiveEmails,
     flagMany: setFlags,
   })
@@ -675,11 +703,10 @@ export function Workbench({ client }: { client: MailxClient }) {
     if (!account) return false
     if (emailId) {
       leaveInlineFor()
-      if (singleReading) {
-        setMailbox((current) => isMailView(current) ? current : INITIAL_MAILBOX)
-      } else {
-        setReaderChoice(false)
-      }
+      // Now, drafts and the outbox have no reader: leave them for the inbox,
+      // or the message would open where nothing shows it.
+      setMailbox((current) => isMailView(current) ? current : INITIAL_MAILBOX)
+      if (!singleReading) setReaderChoice(false)
       setOpened({ id: emailId, accountId, source: account.mailboxSourceId })
       const nextSession = ++threadSessionSeq.current
       savedThreadStates.current.clear()
@@ -918,6 +945,7 @@ export function Workbench({ client }: { client: MailxClient }) {
       if (state.none) return false
       if (id === 'archive' && !state.archiveBlocked) selectionActions.onArchive()
       else if (id === 'delete' && state.deletable > 0) selectionActions.onDelete()
+      else if (id === 'move' && selectionActions.onMove && selectionActions.canMovePicked) selectionActions.onMove()
       else if (id === 'star' && state.changeable > 0) selectionActions.onFlag('starred', state.anyUnstarred)
       else if (id === 'read' && state.changeable > 0) selectionActions.onFlag('read', state.anyUnread)
       else return false
@@ -962,6 +990,11 @@ export function Workbench({ client }: { client: MailxClient }) {
         if (summary.localOnly) requestRemoveLocal(summary)
         else deleteEmail.request(summary)
         return true
+      case 'move':
+        if (!canMoveItems([summary])) return false
+        advance()
+        moveEmail.choose([summary])
+        return true
       case 'star':
       case 'read': {
         if (summary.localOnly) return false
@@ -978,7 +1011,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   }
   useMailShortcuts(singleKeys, runShortcut)
   const menuBlocked = Boolean(settings || accountsTarget || addingAccount || paletteOpen || helpOpen ||
-    deleteEmail.confirmation.open || removeLocalChoice)
+    deleteEmail.confirmation.open || removeLocalChoice || moveEmail.picker.request)
   const responseEnabled = !menuBlocked && !selecting && Boolean(actionSummary)
   const flagsEnabled = !menuBlocked && (selecting
     ? pickedMessagesVisible && !selectionState.none && selectionState.changeable > 0
@@ -1083,7 +1116,8 @@ export function Workbench({ client }: { client: MailxClient }) {
         : mailView && opened && !readerHidden
           ? { context: { type: 'email', emailId: opened.id }, label: body.email?.summary.subject.trim() || t('mail:noSubject') }
           : null
-  const capsuleShown = assistant.usable && !nowPage && !assistantShown && layoutReady
+  // The inline composer has its own AI button and the capsule would cover its attachments, so it steps aside.
+  const capsuleShown = assistant.usable && !nowPage && !assistantShown && layoutReady && !inlineShown
   // What the capsule's suggestions may name: the sender of the open email, else of the newest unread one listed.
   const capsuleFacts = {
     sender: assistantView?.context.type === 'email'
@@ -1316,6 +1350,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               onDelete={deleteEmail.request}
               onRemoveLocal={requestRemoveLocal}
               canArchive={(email) => canArchive(email, folders)}
+              moving={moving}
               onRespond={(email, kind, intent) => void compose.respond(email.id, kind, intent)}
               onLoadMore={loadMore}
               selection={selection}
@@ -1431,6 +1466,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               onDelete={deleteEmail.request}
               onRemoveLocal={removeLocalCopy}
               onArchive={(email, archive) => void archiveEmail(email, archive)}
+              moving={moving}
               onRequestPreviews={requestPreviews}
               translation={translation ?? undefined}
               aiSummary={summary ?? undefined}
@@ -1469,6 +1505,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               onAskAi={openAssistant}
               onOpenAiSettings={() => setSettings({ section: 'ai' })}
               onDelete={deleteEmail.request}
+              moving={moving}
               frame={threaded && threadPage && opened ? (content) => (
                 <SingleModeThreadBar
                   count={threadPage.messages.length}
@@ -1486,7 +1523,7 @@ export function Workbench({ client }: { client: MailxClient }) {
         )}
         {/* The Now page has no reader to fold. */}
         {accounts.length > 0 && !nowPage && !singlePane && <ReaderToggle collapsed={readerCollapsed} onToggle={toggleReader} />}
-        {capsuleShown && <AssistantCapsule view={assistantView} raised={inlineShown} onOpen={openAssistant} facts={capsuleFacts} onAsk={askAssistant} />}
+        {capsuleShown && <AssistantCapsule view={assistantView} onOpen={openAssistant} facts={capsuleFacts} onAsk={askAssistant} />}
       </ShellLayout>
       </AvatarSourceProvider>
       {dialog}
@@ -1510,6 +1547,12 @@ export function Workbench({ client }: { client: MailxClient }) {
         }}
       />
       <DeleteForGoodDialog {...deleteEmail.confirmation} />
+      <MoveToFolderDialog
+        {...moveEmail.picker}
+        folders={folders}
+        // `V` set the reader to advance; a cancelled picker moved nothing.
+        onCancel={() => { advanceAfter.current = null; moveEmail.picker.onCancel() }}
+      />
       <RemoveLocalCopyDialog
         open={removeLocalChoice !== null}
         onOpenChange={(open) => { if (!open) setRemoveLocalChoice(null) }}
