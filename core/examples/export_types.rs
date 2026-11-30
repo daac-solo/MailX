@@ -144,6 +144,8 @@ fn main() {
         StartupView,
         GeneralSettings,
         MailSettings,
+        TriageCategory,
+        TriageSettings,
         AppSettings,
         SettingsPatch,
         SettingsSnapshot,

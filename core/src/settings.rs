@@ -975,6 +975,8 @@ pub struct MailSettings {
     pub sync_window: SyncWindow,
     /// Highlight detected dates and high-signal action phrases in the reader body.
     pub detect_action_items: bool,
+    /// AI-powered triage for job-application accounts.
+    pub triage: TriageSettings,
 }
 
 impl Default for MailSettings {
@@ -983,6 +985,43 @@ impl Default for MailSettings {
             trash_verification_mail_after_copy: false,
             sync_window: SyncWindow::default(),
             detect_action_items: true,
+            triage: TriageSettings::default(),
+        }
+    }
+}
+
+/// Which mail categories should trigger a notification.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum TriageCategory {
+    Interview,
+    HumanFollowup,
+    Rejection,
+    Confirmation,
+    Noise,
+}
+
+/// Keyword-based mail triage: classify incoming mail on selected accounts so
+/// only high-signal messages (interview invitations, human follow-ups) notify.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TriageSettings {
+    pub enabled: bool,
+    /// Accounts whose incoming mail is classified. Empty means no account.
+    pub account_ids: Vec<String>,
+    /// Categories that still trigger a notification.
+    pub notify_categories: Vec<TriageCategory>,
+}
+
+impl Default for TriageSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            account_ids: Vec::new(),
+            notify_categories: vec![
+                TriageCategory::Interview,
+                TriageCategory::HumanFollowup,
+            ],
         }
     }
 }

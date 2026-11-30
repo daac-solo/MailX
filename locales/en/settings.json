@@ -568,5 +568,10 @@
   "signaturesDeleteInUse": "Accounts using it as default will switch to no signature. Existing drafts are not affected.",
   "signaturesDeleteConfirm": "Delete",
   "signaturesReadFailed": "Unable to load signatures",
-  "signaturesNameRequired": "Enter a signature name."
+  "signaturesNameRequired": "Enter a signature name.",
+  "triageGroup": "Job application triage",
+  "triageEnabled": "Classify job application emails",
+  "triageEnabledHint": "Automatically categorize interview invitations, rejections, confirmations, and more. Only important messages trigger notifications.",
+  "triageAccounts": "Enabled accounts",
+  "triageAccountsHint": "Select accounts that receive job application emails."
 }

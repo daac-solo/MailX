@@ -563,5 +563,10 @@
   "signaturesDeleteInUse": "已设为默认的账号将改为不使用签名，已保存的草稿不受影响。",
   "signaturesDeleteConfirm": "删除",
   "signaturesReadFailed": "没能读取签名设置",
-  "signaturesNameRequired": "请输入签名名称。"
+  "signaturesNameRequired": "请输入签名名称。",
+  "triageGroup": "求职邮件分类",
+  "triageEnabled": "智能分类求职邮件",
+  "triageEnabledHint": "对选中的邮箱账号自动识别面试邀请、拒信、确认信等，只通知重要消息。",
+  "triageAccounts": "启用账号",
+  "triageAccountsHint": "选择接收求职邮件的账号。"
 }

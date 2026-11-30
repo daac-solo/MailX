@@ -193,6 +193,17 @@ pub(crate) fn new_mail(app: &AppHandle, mail: NewMail, accounts: Arc<AccountNoti
             }
         }
         tauri::async_runtime::spawn_blocking(move || {
+            // Triage: when enabled for this account, filter out low-signal
+            // arrivals before the notification is planned.
+            let mut mail = mail;
+            if let Some(state) = app.try_state::<DesktopState>() {
+                if let Some(snapshot) = state.notification_snapshot() {
+                    apply_triage(&mut mail, &snapshot);
+                }
+            }
+            if mail.count == 0 {
+                return;
+            }
             accounts.deliver(
                 &mail.account_id,
                 || {
@@ -253,6 +264,18 @@ pub(crate) fn new_mail(app: &AppHandle, mail: NewMail, accounts: Arc<AccountNoti
         .await
         .ok();
     });
+}
+
+/// Apply keyword-based triage to arrivals: when triage is enabled for this
+/// account, keep only the categories the user chose to be notified about.
+fn apply_triage(mail: &mut NewMail, snapshot: &SettingsSnapshot) {
+    let triage = &snapshot.settings.mail.triage;
+    if !triage.enabled || !triage.account_ids.contains(&mail.account_id) {
+        return;
+    }
+    let filtered = mailx_core::filter_for_notification(&mail.messages, triage);
+    mail.count = filtered.len() as u32;
+    mail.messages = filtered;
 }
 
 struct Delivery {

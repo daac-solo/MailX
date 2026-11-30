@@ -55,6 +55,7 @@ pub use app::{
     VerificationCodeState, VerificationCodeStatus, VerifyAccountConnection, VerifyDraftConnection,
 };
 pub use app::{DiscoverEwsSettings, EwsDiscoveryStatus, EwsSettingsDiscovery};
+pub use app::triage::{TriageResult, filter_for_notification};
 pub use assistant::{
     Assistant, AssistantEvent, AssistantEventKind, CachedEmailActionItems, CachedEmailSummary,
     ChatContext, ComposeAssistState, ComposeTask, ConfirmAction, ConfirmAttachment,
@@ -97,6 +98,7 @@ pub use settings::{
     AssistantSendMode, AssistantSettings, BadgeSettings, CloseBehavior, ComposeOpenMode,
     ComposeSettings, FontSize, GeneralSettings, LayoutSettings, LayoutSettingsPatch, MailSettings,
     MailTheme, MailboxLabel, McpSettings, NotificationSettings, NotificationSound, NowArrangement,
+    TriageCategory, TriageSettings,
     NowSettings, PreviewLines, ReadingMode, RemoteImagePolicy, SecuritySettings, ServiceRoute,
     SettingsChanged, SettingsPatch, SettingsSnapshot, SettingsStore, StartupView, SyncWindow,
     ThemeMode, TranslationProviderId, TranslationSettings, WeekStartsOn, mail_body_css,
