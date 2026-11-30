@@ -31,11 +31,11 @@ describe('account avatar', () => {
     expect(qq).not.toHaveClass('rounded-[22.5%]')
   })
 
-  it('uses the original colored initial when the account disables its provider icon', () => {
+  it('shows a cute face on the colored circle when the account disables its provider icon', () => {
     const { container } = render(<AccountAvatar displayName=" mail" color="#16a34a" providerId="qq" useProviderIcon={false} />)
     const avatar = container.querySelector('[data-slot="account-avatar"]')!
     expect(avatar.querySelector('img')).toBeNull()
-    expect(avatar).toHaveTextContent(/^M$/)
+    expect(avatar.querySelector('svg')).not.toBeNull()
     expect(avatar).toHaveStyle({ backgroundColor: '#16a34a' })
   })
 
@@ -47,14 +47,14 @@ describe('account avatar', () => {
     expect(logo).toHaveAttribute('alt', '')
     rerender(<AccountAvatar displayName="网易邮箱" color="#2563eb" providerId={provider.id} useProviderIcon={false} />)
     expect(container.querySelector('img')).toBeNull()
-    expect(container.querySelector('[data-slot="account-avatar"]')).toHaveTextContent(/^网$/)
+    expect(container.querySelector('[data-slot="account-avatar"] svg')).not.toBeNull()
   })
 
-  it.each([undefined, null, 'future-provider'])('falls back to the neutral initial for provider %s without a bundled logo', (providerId) => {
+  it.each([undefined, null, 'future-provider'])('falls back to a cute face on the neutral circle for provider %s without a bundled logo', (providerId) => {
     const { container } = render(<AccountAvatar displayName="个人邮箱" color={null} providerId={providerId} />)
     const avatar = container.querySelector('[data-slot="account-avatar"]')!
-    expect(avatar.querySelector('img, svg')).toBeNull()
-    expect(avatar).toHaveTextContent(/^个$/)
+    expect(avatar.querySelector('img')).toBeNull()
+    expect(avatar.querySelector('svg')).not.toBeNull()
     expect(avatar).toHaveClass('bg-muted', 'text-muted-foreground')
     expect(avatar).not.toHaveAttribute('style')
   })
@@ -66,13 +66,13 @@ describe('account avatar', () => {
     </>)
     const avatars = () => container.querySelectorAll('[data-slot="account-avatar"]')
     expect(avatars()[0].querySelector('img')).not.toBeNull()
-    expect(avatars()[1]).toHaveTextContent(/^个$/)
+    expect(avatars()[1].querySelector('svg')).not.toBeNull()
     rerender(<>
       <AccountAvatar displayName="工作邮箱" color="#2563eb" providerId="qq" useProviderIcon={false} />
       <AccountAvatar displayName="个人邮箱" color="#16a34a" providerId="qq" useProviderIcon={false} />
     </>)
-    expect(avatars()[0]).toHaveTextContent(/^工$/)
-    expect(avatars()[1]).toHaveTextContent(/^个$/)
+    expect(avatars()[0].querySelector('svg')).not.toBeNull()
+    expect(avatars()[1].querySelector('svg')).not.toBeNull()
     expect(container.querySelector('img')).toBeNull()
   })
 
