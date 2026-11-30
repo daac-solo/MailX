@@ -856,7 +856,8 @@ export function Workbench({ client }: { client: MailxClient }) {
   const closeReader = useCallback(() => {
     setOpened(null)
     setThreadSession(null)
-  }, [])
+    if (!singleReading) setReaderCollapsed(true)
+  }, [singleReading, setReaderCollapsed])
   // Every way of opening a message (list click, search result, notification) shows the reader.
   const openEmail = (email: { id: string; accountId: string }) => {
     leaveInlineFor()

@@ -1,10 +1,8 @@
 import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
-import { errorText } from '@/i18n/errors'
-import { Fragment, useEffect, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
 import {
-  Alert02Icon,
   Archive03Icon,
   ArrowRight01Icon,
   AtSignIcon,
@@ -14,53 +12,36 @@ import {
   MailUpload01Icon,
   MoreHorizontalIcon,
   PencilEdit02Icon,
-  RefreshIcon,
   SentIcon,
   Settings01Icon,
   SpamIcon,
   StarIcon,
   SunriseIcon,
 } from '@hugeicons/core-free-icons'
-import type { Account, AccountSyncState, Folder, FolderRole, SyncFailure } from '@/generated/accounts'
+import type { Account, AccountSyncState, Folder, FolderRole } from '@/generated/accounts'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import {
   SidebarContent,
   SidebarFooter,
   SidebarGroup,
   SidebarGroupContent,
-  SidebarGroupLabel,
   SidebarHeader,
   SidebarMenu,
-  SidebarMenuAction,
   SidebarMenuBadge,
   SidebarMenuButton,
   SidebarMenuItem,
-  SidebarMenuSkeleton,
   SidebarMenuSub,
 } from '@/components/ui/sidebar'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import { useDelayedFlag } from '@/hooks/use-delayed-flag'
 import { cn } from '@/lib/utils'
-import { buildFolderTree, countedUnread, loadCollapsed, loadExpanded, saveCollapsed, saveExpanded, type FolderNode } from './folder-tree'
-import { folderLabel, type Mailbox } from './mailbox'
+import { loadExpanded, saveExpanded } from './folder-tree'
+import { type Mailbox } from './mailbox'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
 import { visibleSyncFailure } from '@/features/accounts/sync-quiet'
-import { formatFullTime } from './format'
-import { useManualSync } from './use-manual-sync'
 import { openIntent } from '@/features/outbox/use-compose'
-import { COMPOSE_SHORTCUT, ROLE_ICONS, type MailSidebarProps } from './sidebar-shared'
+import { COMPOSE_SHORTCUT, type MailSidebarProps } from './sidebar-shared'
 
 export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, onSelect, onOpenAccounts, onOpenSettings, onCompose, draftCount, outboxCount, onRefresh }: MailSidebarProps) {
   useTranslation()
-  const [collapsed, setCollapsed] = useState(loadCollapsed)
-  const toggle = (id: string, open: boolean) => {
-    const next = new Set(collapsed)
-    if (open) next.delete(id)
-    else next.add(id)
-    setCollapsed(next)
-    saveCollapsed(next)
-  }
-
   const scroller = useRef<HTMLDivElement>(null)
   const [fade, setFade] = useState({ top: false, bottom: false })
   const updateFade = () => {
@@ -144,18 +125,9 @@ export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, o
   ]
   const moreOpen = isOpen('more')
 
-  // When the selection changes, open what it takes to show it, unless it is in sight
-  // already: a view under 更多 opens 更多; a folder opens its account, unless the
-  // top row it belongs to lists it.
-  const shownUnderTop = (role: FolderRole, children: AccountChild[]) => {
-    const rowId = role === 'inbox' || role === 'sent' || role === 'junk' || role === 'trash' ? `role:${role}` : null
-    return rowId !== null && children.length > 1 && isOpen(rowId) && (role === 'inbox' || role === 'sent' || moreOpen)
-  }
   const reveal: string[] = mailbox.kind === 'unified' && (mailbox.role === 'junk' || mailbox.role === 'trash') ? ['more']
     : mailbox.kind === 'archived' && !mailbox.accountId ? ['more']
-      : mailbox.kind === 'folder' && !shownUnderTop(mailbox.folder.role, byAccount(mailbox.folder.role)) ? [`account:${mailbox.folder.accountId}`]
-        : mailbox.kind === 'archived' && mailbox.accountId && !(archivedByAccount.length > 1 && isOpen('role:archived') && moreOpen) ? [`account:${mailbox.accountId}`]
-          : []
+      : []
   const selectionKey = JSON.stringify([mailbox.kind, mailbox.kind === 'folder' ? mailbox.folder.id : mailbox.kind === 'archived' ? mailbox.accountId : mailbox.kind === 'unified' ? mailbox.role : null])
   // `null` first, so a selection the sidebar starts with is revealed as well.
   const [revealedFor, setRevealedFor] = useState<string | null>(null)
@@ -232,127 +204,17 @@ export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, o
             </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>
-        <SidebarGroup>
-          <SidebarGroupLabel>{t('mail:mailboxes')}</SidebarGroupLabel>
-          <SidebarGroupContent>
-            <SidebarMenu>
-              {loading &&
-                Array.from({ length: 4 }, (_, index) => (
-                  <SidebarMenuItem key={index}>
-                    <SidebarMenuSkeleton showIcon />
-                  </SidebarMenuItem>
-                ))}
-              {accounts.map((account) => {
-                const own = folders.filter((folder) => folder.accountId === account.id)
-                const tree = buildFolderTree(own)
-                const unread = tree.reduce((total, node) => total + node.unreadWithChildren, 0)
-                const countsKnown = tree.every((node) => node.countsKnown)
-                const sync = syncStates[account.id]
-                // A young retryable failure stays quiet here; the header still reports it.
-                const failure = visibleSyncFailure(sync)
-                // Room for the one shared slot (and the warning beside it), never more.
-                const rowStyle = { paddingRight: `calc(${Math.max(2, String(unread).length)}ch + ${failure ? 2.5 : 1}rem)` }
-                const status = (
-                  <>
-                    <AccountSyncSlot
-                      key={account.mailboxSourceId}
-                      unread={unread}
-                      countsKnown={countsKnown}
-                      sync={sync}
-                      label={account.displayName}
-                      onRefresh={() => onRefresh(account.id)}
-                      className={cn(failure && 'right-7')}
-                    />
-                    {failure && <SyncFailureAction failure={failure} />}
-                  </>
-                )
-                const avatar = <AccountAvatar displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} className="size-[18px] text-[10px]" />
-                // Before its first folder listing an account has nothing to fold: say why it is empty.
-                if (own.length === 0) {
-                  return (
-                    <SidebarMenuItem key={account.id}>
-                      <SidebarMenuButton render={<div />} title={account.emailAddress} className="font-medium hover:bg-transparent active:bg-transparent" style={rowStyle}>
-                        <span aria-hidden className="size-4 shrink-0" />
-                        {avatar}
-                        <span>{account.displayName}</span>
-                      </SidebarMenuButton>
-                      {status}
-                      <SidebarMenuSub>
-                        <SidebarMenuItem>
-                          <span className="flex h-8 items-center gap-2 px-2 text-xs text-sidebar-foreground/70">
-                            {sync?.phase === 'failed' || sync?.phase === 'idle' ? t('mail:noFolders') : (
-                              <span role="status">{t('mail:syncingFolders')}</span>
-                            )}
-                          </span>
-                        </SidebarMenuItem>
-                      </SidebarMenuSub>
-                    </SidebarMenuItem>
-                  )
-                }
-                const open = isOpen(`account:${account.id}`)
-                return (
-                  <Collapsible
-                    key={account.id}
-                    open={open}
-                    onOpenChange={(next) => setOpen(`account:${account.id}`, next)}
-                    render={<SidebarMenuItem />}
-                  >
-                    <CollapsibleTrigger render={<SidebarMenuButton title={account.emailAddress} className="font-medium" style={rowStyle} />}>
-                      <HugeiconsIcon icon={ArrowRight01Icon} className={cn('transition-transform motion-reduce:transition-none', open && 'rotate-90')} />
-                      {avatar}
-                      <span>{account.displayName}</span>
-                    </CollapsibleTrigger>
-                    {status}
-                    <CollapsibleContent>
-                      <SidebarMenuSub>
-                        {tree.map((node) => (
-                          <Fragment key={node.folder.id}>
-                            <FolderItem
-                              node={node}
-                              selectedId={selectedId}
-                              collapsed={collapsed}
-                              onToggle={toggle}
-                              onSelect={(folder) => onSelect({ kind: 'folder', folder })}
-                            />
-                            {node.folder.role === 'inbox' && node.folder.selectable && (
-                              <SidebarMenuItem>
-                                <SidebarMenuButton
-                                  isActive={mailbox.kind === 'archived' && mailbox.accountId === account.id}
-                                  onClick={() => onSelect({ kind: 'archived', accountId: account.id })}
-                                >
-                                  <HugeiconsIcon icon={Archive03Icon} />
-                                  <span>{t('mail:archivedFolder')}</span>
-                                </SidebarMenuButton>
-                                {node.folder.archivedUnreadCount > 0 && <SidebarMenuBadge>{node.folder.archivedUnreadCount}</SidebarMenuBadge>}
-                              </SidebarMenuItem>
-                            )}
-                          </Fragment>
-                        ))}
-                      </SidebarMenuSub>
-                    </CollapsibleContent>
-                  </Collapsible>
-                )
-              })}
-            </SidebarMenu>
-          </SidebarGroupContent>
-        </SidebarGroup>
       </SidebarContent>
-      <SidebarFooter>
-        <SidebarMenu>
-          <SidebarMenuItem>
-            <SidebarMenuButton onClick={onOpenAccounts}>
-              <HugeiconsIcon icon={AtSignIcon} />
-              <span>{t('mail:accounts')}</span>
-            </SidebarMenuButton>
-            {hasSyncFailure && <SidebarMenuBadge aria-label={t('mail:someAccountsSyncFailed')} className="text-destructive">!</SidebarMenuBadge>}
-          </SidebarMenuItem>
-          <SidebarMenuItem>
-            <SidebarMenuButton onClick={onOpenSettings}>
-              <HugeiconsIcon icon={Settings01Icon} />
-              <span>{t('mail:settings')}</span>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-        </SidebarMenu>
+      <SidebarFooter className="gap-0 px-0 pb-0">
+        <AccountSwitcher
+          accounts={accounts}
+          inboxes={inboxes}
+          syncStates={syncStates}
+          mailbox={mailbox}
+          onSelect={onSelect}
+          onOpenAccounts={onOpenAccounts}
+          onOpenSettings={onOpenSettings}
+        />
       </SidebarFooter>
     </div>
   )
@@ -459,166 +321,120 @@ function fadeMask({ top, bottom }: { top: boolean; bottom: boolean }): React.CSS
   return { maskImage: mask, WebkitMaskImage: mask }
 }
 
-/** Only a user-requested refresh animates this glyph. */
-function SyncIcon({ spinning, className }: { spinning: boolean; className?: string }) {
-  return (
-    <HugeiconsIcon
-      icon={RefreshIcon}
-      strokeWidth={2}
-      className={cn(className, spinning && 'animate-spin [animation-duration:1.4s] motion-reduce:animate-none')}
-    />
-  )
-}
-
-/**
- * One slot at the end of the account row, shared by the unread count, the
- * refresh button and the spinner of a refresh the user started. The count
- * shows at rest; hovering or focusing this row puts the refresh button in its
- * place, and a manual refresh keeps the turning button there until it ends.
- * Automatic rounds never animate or announce a status, so the count stays.
- * `--show` is local to this row because the account's `li` also contains its
- * whole folder subtree.
- */
-function AccountSyncSlot({ unread, countsKnown, sync, label, onRefresh, className }: {
-  unread: number
-  countsKnown: boolean
-  sync: AccountSyncState | undefined
-  label: string
-  onRefresh: () => Promise<void>
-  className?: string
+function AccountSwitcher({ accounts, inboxes, syncStates, mailbox, onSelect, onOpenAccounts, onOpenSettings }: {
+  accounts: Account[]
+  inboxes: Folder[]
+  syncStates: Record<string, AccountSyncState>
+  mailbox: Mailbox
+  onSelect: (mailbox: Mailbox) => void
+  onOpenAccounts: () => void
+  onOpenSettings: () => void
 }) {
   useTranslation()
-  const { refreshing, refresh } = useManualSync(sync, onRefresh)
-  const turning = useDelayedFlag(refreshing, 400, 700)
-  const busy = sync?.phase === 'syncing' || refreshing || turning
-  const showCount = !countsKnown || unread > 0
-  const actionLabel = busy ? t('mail:syncingAccount', { label }) : t('mail:syncAccount', { label })
+  const stripRef = useRef<HTMLDivElement>(null)
+  const activeIndex = accounts.findIndex((a) => mailbox.kind === 'folder' && mailbox.folder.accountId === a.id)
+
+  const scrollTo = useCallback((index: number) => {
+    const strip = stripRef.current
+    if (!strip) return
+    const child = strip.children[index] as HTMLElement | undefined
+    child?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' })
+  }, [])
+
+  const selectByIndex = useCallback((index: number) => {
+    const account = accounts[index]
+    if (!account) return
+    if (index === activeIndex) {
+      onSelect({ kind: 'unified', role: 'inbox' })
+      return
+    }
+    const inbox = inboxes.find((f) => f.accountId === account.id)
+    if (inbox) onSelect({ kind: 'folder', folder: inbox })
+  }, [accounts, activeIndex, inboxes, onSelect])
+
+  useEffect(() => {
+    const strip = stripRef.current
+    if (!strip || accounts.length < 2) return
+    let pending = 0
+    const onWheel = (e: WheelEvent) => {
+      if (Math.abs(e.deltaX) < Math.abs(e.deltaY)) return
+      if (Math.abs(e.deltaX) < 15) return
+      e.preventDefault()
+      if (pending) return
+      const dir = e.deltaX > 0 ? 1 : -1
+      const next = Math.max(0, Math.min(accounts.length - 1, (activeIndex < 0 ? 0 : activeIndex) + dir))
+      if (next !== activeIndex) {
+        selectByIndex(next)
+        scrollTo(next)
+      }
+      pending = requestAnimationFrame(() => { pending = 0 })
+    }
+    strip.addEventListener('wheel', onWheel, { passive: false })
+    return () => {
+      strip.removeEventListener('wheel', onWheel)
+      if (pending) cancelAnimationFrame(pending)
+    }
+  }, [accounts.length, activeIndex, selectByIndex, scrollTo])
+
+  useEffect(() => {
+    if (activeIndex >= 0) scrollTo(activeIndex)
+  }, [activeIndex, scrollTo])
+
+  if (accounts.length === 0) return null
+
   return (
-    <div
-      data-slot="account-sync"
-      className={cn(
-        'absolute top-1.5 right-1 flex h-5 min-w-5 items-center justify-center text-xs font-medium tabular-nums text-sidebar-foreground select-none group-data-[collapsible=icon]:hidden peer-hover/menu-button:text-sidebar-accent-foreground peer-hover/menu-button:[--show:1] hover:[--show:1] focus-within:[--show:1]',
-        refreshing || turning ? '[--show:1]' : '[--show:0]',
-        className,
-      )}
-    >
-      <span className="pointer-events-none flex items-center px-1 opacity-[calc(1-var(--show))] transition-opacity motion-reduce:transition-none">
-        {showCount && (
-          <span aria-label={!countsKnown ? t('mail:unreadCountUnknown') : undefined}>{countsKnown ? unread : '—'}</span>
-        )}
-      </span>
-      <Tooltip>
-        <TooltipTrigger
-          render={(
+    <div className="flex items-center gap-1.5 px-2.5 py-2">
+      <div
+        ref={stripRef}
+        className="flex min-w-0 flex-1 items-center gap-1 overflow-x-hidden"
+      >
+        {accounts.map((account, i) => {
+          const isActive = i === activeIndex
+          const failure = visibleSyncFailure(syncStates[account.id])
+          return (
             <button
+              key={account.id}
               type="button"
-              aria-label={actionLabel}
-              aria-disabled={busy}
-              onClick={() => { if (!busy) refresh() }}
-              className="absolute inset-0 flex items-center justify-center rounded-md opacity-(--show) outline-hidden transition-opacity motion-reduce:transition-none hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring"
-            />
-          )}
+              aria-label={account.displayName}
+              aria-current={isActive ? 'true' : undefined}
+              onClick={() => { selectByIndex(i); scrollTo(i) }}
+              className={cn(
+                'flex min-w-0 shrink-0 items-center gap-1.5 rounded-md px-1 py-0.5 text-[11px] outline-hidden transition-opacity focus-visible:ring-2 focus-visible:ring-sidebar-ring',
+                isActive ? 'opacity-100' : 'opacity-40 hover:opacity-70',
+              )}
+            >
+              <span className="relative shrink-0">
+                <AccountAvatar
+                  displayName={account.displayName} color={account.color}
+                  providerId={account.providerId} useProviderIcon={account.useProviderIcon}
+                  className="size-5 text-[9px]"
+                />
+                {failure && <span className="absolute -top-0.5 -right-0.5 size-1.5 rounded-full bg-destructive" />}
+              </span>
+              <span className={cn('truncate text-sidebar-foreground', isActive ? '' : 'hidden')}>{account.displayName}</span>
+            </button>
+          )
+        })}
+      </div>
+      <div className="flex shrink-0 items-center gap-0.5">
+        <button
+          type="button"
+          aria-label={t('mail:accounts')}
+          onClick={onOpenAccounts}
+          className="flex size-5 items-center justify-center rounded text-sidebar-foreground/35 outline-hidden transition-colors hover:text-sidebar-foreground/60 focus-visible:ring-2 focus-visible:ring-sidebar-ring"
         >
-          {turning ? (
-            <span role="status" aria-label={t('mail:syncing')}><SyncIcon className="size-3.5" spinning /></span>
-          ) : <SyncIcon className="size-3.5" spinning={false} />}
-        </TooltipTrigger>
-        <TooltipContent side="right" className="flex-col items-start">
-          <p>{actionLabel}</p>
-          {sync?.lastSyncedAt && <p>{t('mail:lastSyncSucceededAt', { time: formatFullTime(sync.lastSyncedAt) })}</p>}
-        </TooltipContent>
-      </Tooltip>
+          <HugeiconsIcon icon={AtSignIcon} className="size-3" />
+        </button>
+        <button
+          type="button"
+          aria-label={t('mail:settings')}
+          onClick={onOpenSettings}
+          className="flex size-5 items-center justify-center rounded text-sidebar-foreground/35 outline-hidden transition-colors hover:text-sidebar-foreground/60 focus-visible:ring-2 focus-visible:ring-sidebar-ring"
+        >
+          <HugeiconsIcon icon={Settings01Icon} className="size-3" />
+        </button>
+      </div>
     </div>
   )
 }
 
-type FolderItemProps = {
-  node: FolderNode
-  selectedId: string | null
-  collapsed: Set<string>
-  onToggle: (id: string, open: boolean) => void
-  onSelect: (folder: Folder) => void
-}
-
-function FolderItem({ node, selectedId, collapsed, onToggle, onSelect }: FolderItemProps) {
-  useTranslation()
-  const { folder, children } = node
-  const hasChildren = children.length > 0
-  const open = hasChildren && !collapsed.has(folder.id)
-  // A collapsed parent carries its children's unread mail so nothing is hidden,
-  // except junk, which never adds to a number.
-  const isJunk = folder.role === 'junk'
-  const own = open || !hasChildren
-  const unread = own ? countedUnread(folder) : node.unreadWithChildren
-  const countsKnown = own ? !folder.selectable || folder.countsKnown : node.countsKnown
-  // Junk shows a dot, not a number. A collapsed parent shows one when junk below it
-  // has unread mail, so the signal is not hidden by folding the tree.
-  const junkDot = own ? isJunk && folder.selectable && folder.unreadCount > 0 : node.junkUnread
-  const label = (
-    <>
-      <HugeiconsIcon icon={ROLE_ICONS[folder.role]} />
-      <span>{folderLabel(folder)}</span>
-    </>
-  )
-
-  return (
-    <Collapsible open={open} onOpenChange={(next) => onToggle(folder.id, next)} render={<SidebarMenuItem />}>
-      {folder.selectable ? (
-        <SidebarMenuButton
-          isActive={folder.id === selectedId}
-          onClick={() => onSelect(folder)}
-          className={cn(hasChildren && unread > 0 && 'group-has-data-[sidebar=menu-action]/menu-item:pr-14')}
-        >
-          {label}
-        </SidebarMenuButton>
-      ) : (
-        // IMAP \Noselect containers only group their children.
-        <CollapsibleTrigger render={<SidebarMenuButton className="text-sidebar-foreground/70" />}>{label}</CollapsibleTrigger>
-      )}
-      {junkDot && countsKnown && unread === 0 ? (
-        <SidebarMenuBadge aria-label={t('mail:hasUnread')} className={cn(hasChildren && 'right-7')}>
-          <span className="size-1.5 rounded-full bg-current" />
-        </SidebarMenuBadge>
-      ) : (!countsKnown || unread > 0) && !(isJunk && own) && (
-        <SidebarMenuBadge aria-label={!countsKnown ? t('mail:unreadCountUnknown') : undefined} className={cn(hasChildren && 'right-7')}>{countsKnown ? unread : '—'}</SidebarMenuBadge>
-      )}
-      {hasChildren && (
-        <>
-          <CollapsibleTrigger render={<SidebarMenuAction aria-label={t('mail:toggleFolder', { action: open ? t('mail:collapse') : t('mail:expand'), folder: folderLabel(folder) })} />}>
-            <HugeiconsIcon icon={ArrowRight01Icon} className={cn('transition-transform', open && 'rotate-90')} />
-          </CollapsibleTrigger>
-          <CollapsibleContent>
-            <SidebarMenuSub>
-              {children.map((child) => (
-                <FolderItem
-                  key={child.folder.id}
-                  node={child}
-                  selectedId={selectedId}
-                  collapsed={collapsed}
-                  onToggle={onToggle}
-                  onSelect={onSelect}
-                />
-              ))}
-            </SidebarMenuSub>
-          </CollapsibleContent>
-        </>
-      )}
-    </Collapsible>
-  )
-}
-
-function SyncFailureAction({ failure }: { failure: SyncFailure }) {
-  useTranslation()
-  return (
-    <Tooltip>
-      <TooltipTrigger render={<SidebarMenuAction aria-label={t('mail:syncFailure', { reason: errorText(failure) })} className="text-destructive" />}>
-        <HugeiconsIcon icon={Alert02Icon} />
-      </TooltipTrigger>
-      <TooltipContent side="right" className="max-w-72">
-        <p>{errorText(failure)}</p>
-        {failure.detail && <p className="mt-1 opacity-70">{failure.detail}</p>}
-        <p className="mt-1 opacity-70">{failure.willRetry ? t('mail:willRetryAutomatically') : failure.code === 'providerPolicy' ? t('mail:retryAfterProviderPolicy') : failure.code === 'signInRequired' ? t('mail:retryAfterSignIn') : t('mail:retryAfterAccountChange')}</p>
-      </TooltipContent>
-    </Tooltip>
-  )
-}

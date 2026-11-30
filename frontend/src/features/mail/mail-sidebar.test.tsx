@@ -3,7 +3,6 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createMockClient } from '@/lib/mock-client'
 import { Workbench } from './workbench'
-import { expandAccount } from '@/test/sidebar'
 import { withTitleBar } from '@/test/title-bar'
 
 async function renderSidebar() {
@@ -14,37 +13,23 @@ async function renderSidebar() {
 
 /** The top row with this label (the first match: account trees come later). */
 const topRow = (nav: ReturnType<typeof within>, name: string) => nav.getAllByRole('button', { name })[0].closest('li')!
-const accountRow = (nav: ReturnType<typeof within>, name: string) => nav.getByRole('button', { name }).closest('li')!
 
 afterEach(() => localStorage.clear())
 
 describe('mail sidebar', () => {
-  it('shows views across accounts at the top and every folder in each account, collapsed by default', async () => {
+  it('shows views across accounts at the top and account avatars at the bottom', async () => {
     const nav = await renderSidebar()
     for (const name of ['收件箱', '星标', '草稿', '已发送', '更多']) expect(nav.getByRole('button', { name })).toBeInTheDocument()
-    expect(nav.getByText('邮箱')).toBeInTheDocument()
-    expect(nav.getByRole('button', { name: '工作邮箱' })).toHaveAttribute('aria-expanded', 'false')
-    expect(nav.queryByRole('button', { name: 'MailX' })).not.toBeInTheDocument()
-
-    await expandAccount('工作邮箱')
-    const work = accountRow(nav, '工作邮箱')
-    for (const name of ['收件箱', '已归档', '已发送', '垃圾邮件', '已删除', 'MailX', '华东区']) expect(within(work).getByRole('button', { name })).toBeInTheDocument()
-    // The server's own archive and drafts folders keep their names: the top's 归档 and 草稿 are local.
-    expect(within(work).getByRole('button', { name: '归档' })).toBeInTheDocument()
-    expect(within(work).getByRole('button', { name: '草稿' })).toBeInTheDocument()
-    expect(JSON.parse(localStorage.getItem('mailx.sidebar.expanded') ?? '[]')).toEqual([expect.stringMatching(/^account:/)])
+    expect(nav.getByRole('button', { name: '工作邮箱' })).toBeInTheDocument()
+    expect(nav.getByRole('button', { name: '个人邮箱' })).toBeInTheDocument()
   })
 
-  it('opens the account of a folder chosen elsewhere, without remembering it', async () => {
+  it('switches to an account inbox via the avatar and back to unified', async () => {
     const nav = await renderSidebar()
-    await userEvent.click(screen.getByRole('button', { name: '搜索邮件' }))
-    await userEvent.click(await screen.findByRole('option', { name: '个人邮箱 · 旅行' }))
-    expect(await screen.findByRole('heading', { name: '旅行' })).toBeInTheDocument()
-    expect(within(accountRow(nav, '个人邮箱')).getByRole('button', { name: '旅行' })).toHaveAttribute('data-active')
-    expect(localStorage.getItem('mailx.sidebar.expanded')).toBeNull()
-    // Closing it is the user's choice and sticks.
-    await userEvent.click(nav.getByRole('button', { name: '个人邮箱' }))
-    expect(nav.queryByRole('button', { name: '旅行' })).not.toBeInTheDocument()
+    await userEvent.click(nav.getByRole('button', { name: '工作邮箱' }))
+    expect(await screen.findByRole('heading', { name: '收件箱' })).toBeInTheDocument()
+    await userEvent.click(nav.getByRole('button', { name: '工作邮箱' }))
+    expect(await screen.findByRole('heading', { name: '全部收件箱' })).toBeInTheDocument()
   })
 
   it('keeps archive, junk and trash under 更多, opening it on demand and remembering it', async () => {
@@ -88,36 +73,7 @@ describe('mail sidebar', () => {
     for (const row of rows) expect(within(row).getByLabelText('已加星标')).toBeInTheDocument()
   })
 
-  it('collapses an opened account again and remembers it', async () => {
-    const nav = await renderSidebar()
-    await expandAccount('工作邮箱')
-    await userEvent.click(nav.getByRole('button', { name: '工作邮箱' }))
-    expect(nav.queryByRole('button', { name: 'MailX' })).not.toBeInTheDocument()
-    expect(JSON.parse(localStorage.getItem('mailx.sidebar.expanded') ?? '[]')).toEqual([])
-  })
 
-  it('shows child unread mail on a collapsed parent folder', async () => {
-    const nav = await renderSidebar()
-    await expandAccount('工作邮箱')
-    const projects = nav.getByRole('button', { name: '项目' }).closest('li')!
-    expect(within(projects).getAllByText('1')).toHaveLength(1)
-
-    await userEvent.click(nav.getByRole('button', { name: '收起项目' }))
-    expect(nav.queryByRole('button', { name: 'MailX' })).not.toBeInTheDocument()
-    expect(within(projects).getByText('1')).toBeInTheDocument()
-    expect(nav.getByRole('button', { name: '展开项目' })).toBeInTheDocument()
-  })
-
-  it('opens a folder from the tree and treats container folders as toggles only', async () => {
-    const nav = await renderSidebar()
-    await expandAccount('工作邮箱')
-    await userEvent.click(nav.getByRole('button', { name: 'MailX' }))
-    expect(screen.getByRole('heading', { name: 'MailX' })).toBeInTheDocument()
-
-    await userEvent.click(nav.getByRole('button', { name: '客户' }))
-    expect(nav.queryByRole('button', { name: '华东区' })).not.toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: 'MailX' })).toBeInTheDocument()
-  })
 })
 
 describe('sidebar unread numbers follow read changes', () => {
