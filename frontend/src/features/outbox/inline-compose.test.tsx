@@ -26,7 +26,7 @@ function mail(id: string, subject: string): EmailSummary {
   }
 }
 const mails = [mail('mail-1', '季度计划'), mail('mail-2', '周会纪要')]
-const detail = (summary: EmailSummary): EmailDetail => ({ summary, to: [], cc: [], replyTo: [], body: { text: '正文', hasHtml: false, truncated: false, remoteImagesBlocked: 0 }, bodyFailure: null, attachments: [] })
+const detail = (summary: EmailSummary): EmailDetail => ({ summary, to: [], cc: [], replyTo: [], body: { text: '正文', hasHtml: false, truncated: false, remoteImagesBlocked: 0 }, receivedAs: null, bodyFailure: null, attachments: [] })
 
 const NEW_ID = '11111111-1111-4111-8111-111111111111'
 const REPLY_ID = '22222222-2222-4222-8222-222222222222'
@@ -34,11 +34,11 @@ const SAVED_ID = '3f2b8c1e-9a4d-4e6f-8b1a-2c3d4e5f6a7b'
 
 function draft(id: string, overrides: Partial<Draft> = {}): Draft {
   return {
-    id, accountId: account.id, kind: 'new', origin: 'user', sourceEmailId: null, to: [], cc: [], bcc: [], subject: '', bodyHtml: '', bodyText: '',
-    inReplyTo: null, references: null, createdAt: '2026-10-23T00:00:00Z', updatedAt: '2026-10-23T00:00:00Z', revision: 1, attachments: [], ...overrides,
+    id, accountId: account.id, senderAddress: null, kind: 'new', origin: 'user', sourceEmailId: null, to: [], cc: [], bcc: [], subject: '', bodyHtml: '', bodyText: '',
+    inReplyTo: null, references: null, templateId: null, untouchedFingerprint: null, createdAt: '2026-10-23T00:00:00Z', updatedAt: '2026-10-23T00:00:00Z', revision: 1, attachments: [], ...overrides,
   }
 }
-const summary = (d: Draft): DraftSummary => ({ id: d.id, accountId: d.accountId, kind: d.kind, origin: d.origin, sourceEmailId: null, to: d.to, subject: d.subject, preview: d.bodyText, updatedAt: d.updatedAt, revision: d.revision })
+const summary = (d: Draft): DraftSummary => ({ id: d.id, accountId: d.accountId, senderAddress: null, kind: d.kind, origin: d.origin, sourceEmailId: null, to: d.to, subject: d.subject, preview: d.bodyText, updatedAt: d.updatedAt, revision: d.revision })
 
 async function setup({ mode = 'inline', saved = [], readingMode = 'split' }: { mode?: ComposeOpenMode; saved?: Draft[]; readingMode?: ReadingMode } = {}) {
   const client = testClient([account])
@@ -333,7 +333,7 @@ describe('sending and keys', () => {
     const now = Date.now()
     const queued: OutboxItem = { id: 'out-1', draftId: SAVED_ID, accountId: account.id, senderEmailAddress: account.emailAddress, messageId: '<m@x>', subject: '草稿主题', recipients: ['li@example.org'], recipientCount: 1,
       state: 'queued', notBefore: new Date(now + 10_000).toISOString(), dataStartedAt: null, attempts: 0, nextAttemptAt: null, firstQueuedAt: new Date(now).toISOString(),
-      error: null, acceptedAt: null, serverReply: null, serverCopyMessageId: null, resolution: null, supersededBy: null, createdAt: new Date(now).toISOString(), updatedAt: new Date(now).toISOString() }
+      error: null, acceptedAt: null, serverReply: null, serverCopyMessageId: null, copyStatus: 'notNeeded', copyError: null, resolution: null, supersededBy: null, createdAt: new Date(now).toISOString(), updatedAt: new Date(now).toISOString() }
     client.getOutbox.mockResolvedValue(queued)
     client.cancelOutbox.mockResolvedValue({ ...queued, state: 'canceled' })
     await act(async () => listener({ accountId: account.id, outboxId: 'out-1', draftId: SAVED_ID, state: 'queued', attempts: 0, nextAttemptAt: null, errorReason: null }))

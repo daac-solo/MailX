@@ -1,7 +1,7 @@
 //! Main-window close policy. Window visibility never owns the Rust mail workers.
 
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use mailx_core::{
     ApiResult, AppError, CloseBehavior, ErrorCode, SettingsSnapshot, SupportedLocale,
@@ -16,9 +16,11 @@ use crate::window_chrome::{self, MAIN_WINDOW, Platform};
 
 const EVENT: &str = "mailx://lifecycle";
 const DESKTOP_ACTION_EVENT: &str = "mailx://desktop-action";
-/// Upper bound on waiting for the main window to flush inline drafts before
-/// releasing the WebView, so a stalled page never leaves the window unclosable.
-const RELEASE_WAIT_LIMIT: Duration = Duration::from_secs(15);
+
+/// How long after the main window exists its page may take to make its first
+/// call. Past this a page that still has not is treated as blank: no close
+/// prompt can be answered, so the window is closed directly.
+const PAGE_BOOT_GRACE: Duration = Duration::from_secs(5);
 
 pub(crate) struct LifecycleState(Mutex<Inner>);
 
@@ -32,6 +34,9 @@ struct Inner {
     background_checked: bool,
     desktop_ready: bool,
     main_ready: bool,
+    /// When the main window was created. A page that has not called back this
+    /// long after it exists is blank, not booting.
+    main_created_at: Option<Instant>,
     pending: Option<u64>,
     resolving: bool,
     /// Generation waiting for the main window to flush inline drafts before
@@ -40,6 +45,8 @@ struct Inner {
     /// True while the main window has been intentionally destroyed (or skipped
     /// on a silent login start) so only the Rust core stays resident.
     main_released: bool,
+    /// An open arrived after destroy was queued but before its Destroyed event.
+    reopen_after_destroy: bool,
     /// True during a login launch while startup preferences are still loading
     /// before deciding whether to create the main window.
     login_deferred: bool,
@@ -71,10 +78,12 @@ impl Default for LifecycleState {
             background_checked: false,
             desktop_ready: false,
             main_ready: false,
+            main_created_at: None,
             pending: None,
             resolving: false,
             releasing: None,
             main_released: false,
+            reopen_after_destroy: false,
             login_deferred: false,
             expect_empty_exit: false,
             pending_desktop_action: None,
@@ -101,6 +110,8 @@ pub(crate) struct Snapshot {
     background_available: bool,
     /// This platform can show the unread number on the app icon.
     badge_available: bool,
+    /// The tray icon can flash for new mail (Windows).
+    tray_flash_available: bool,
     close_request_id: Option<u64>,
     release_request_id: Option<u64>,
     quitting: bool,
@@ -115,6 +126,7 @@ fn snapshot(app: &AppHandle, state: &LifecycleState) -> Snapshot {
         platform: window_chrome::current_platform(),
         background_available: inner.background_available,
         badge_available: crate::badge::SUPPORTED,
+        tray_flash_available: cfg!(target_os = "windows"),
         close_request_id: inner.pending,
         release_request_id: inner.releasing,
         quitting: crate::compose::is_quitting(app),
@@ -162,6 +174,32 @@ fn close_action(policy: CloseBehavior, background_available: bool) -> Option<Clo
         CloseBehavior::Background if !background_available => None,
         other => Some(other),
     }
+}
+
+/// A page that never loaded cannot render the close prompt, so closing it
+/// through the page would leave the window ignoring every close until the
+/// process is killed. Only a window that has been on screen longer than
+/// [`PAGE_BOOT_GRACE`] without a single call from its page qualifies; a page
+/// still booting keeps the normal prompt.
+fn close_bypasses_page(main_ready: bool, created: Option<Instant>, now: Instant) -> bool {
+    !main_ready
+        && created.is_some_and(|created| now.saturating_duration_since(created) >= PAGE_BOOT_GRACE)
+}
+
+/// Whether a close must bypass the page, recording it so a blank window is
+/// visible in diagnostics.
+pub(crate) fn close_without_page(app: &AppHandle) -> bool {
+    let bypass = app.try_state::<LifecycleState>().is_some_and(|state| {
+        let inner = state.lock();
+        close_bypasses_page(inner.main_ready, inner.main_created_at, Instant::now())
+    });
+    if bypass {
+        crate::diagnostics::record(
+            app,
+            mailx_core::diagnostics::DiagnosticEvent::CloseWithoutUi,
+        );
+    }
+    bypass
 }
 
 pub(crate) fn close_main_requested(app: &AppHandle) {
@@ -212,53 +250,6 @@ fn ask_again(app: &AppHandle) {
 
 fn enter_background(app: &AppHandle) -> Result<(), AppError> {
     let state = app.state::<LifecycleState>();
-    let (background_available, release_ui, main_ready) = {
-        let inner = state.lock();
-        (
-            inner.background_available,
-            inner.release_ui_in_background,
-            inner.main_ready,
-        )
-    };
-    if !background_available {
-        return Err(AppError::validation("backgroundUnavailable"));
-    }
-    if !release_ui {
-        return hide_main(app);
-    }
-    if !main_ready {
-        return destroy_main_for_background(app);
-    }
-    let generation = {
-        let mut inner = state.lock();
-        inner.generation += 1;
-        inner.releasing = Some(inner.generation);
-        inner.generation
-    };
-    publish(app);
-    let timeout_app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(RELEASE_WAIT_LIMIT).await;
-        let timed_out = timeout_app
-            .try_state::<LifecycleState>()
-            .is_some_and(|state| {
-                let mut inner = state.lock();
-                if inner.releasing == Some(generation) {
-                    inner.releasing = None;
-                    true
-                } else {
-                    false
-                }
-            });
-        if timed_out {
-            publish(&timeout_app);
-        }
-    });
-    Ok(())
-}
-
-fn hide_main(app: &AppHandle) -> Result<(), AppError> {
-    let state = app.state::<LifecycleState>();
     if !state.lock().background_available {
         return Err(AppError::validation("backgroundUnavailable"));
     }
@@ -268,6 +259,19 @@ fn hide_main(app: &AppHandle) -> Result<(), AppError> {
     window
         .hide()
         .map_err(|_| AppError::new(ErrorCode::Internal))?;
+    // Keep the hidden page alive until it acknowledges its saves. A page still
+    // starting up will pick up the same generation in app_get_lifecycle.
+    let release = {
+        let mut inner = state.lock();
+        if inner.release_ui_in_background {
+            inner.generation += 1;
+            inner.releasing = Some(inner.generation);
+        }
+        inner.release_ui_in_background
+    };
+    if release {
+        publish(app);
+    }
     window_chrome::refresh_activity(app);
     Ok(())
 }
@@ -281,12 +285,6 @@ fn destroy_main_for_background(app: &AppHandle) -> Result<(), AppError> {
         return Err(AppError::validation("backgroundUnavailable"));
     }
     let _ = app.save_window_state(window_chrome::WINDOW_STATE_FLAGS);
-    if let Some(protocol) = app.try_state::<std::sync::Arc<crate::body_protocol::BodyProtocol>>() {
-        protocol.revoke_all();
-    }
-    if let Some(inline) = app.try_state::<crate::compose::InlineComposerDraft>() {
-        inline.clear();
-    }
     let window = app.get_webview_window(MAIN_WINDOW);
     let (prev_main_ready, prev_desktop_ready) = {
         let mut inner = state.lock();
@@ -307,6 +305,12 @@ fn destroy_main_for_background(app: &AppHandle) -> Result<(), AppError> {
         inner.desktop_ready = prev_desktop_ready;
         inner.main_released = false;
         return Err(AppError::new(ErrorCode::Internal));
+    }
+    if let Some(protocol) = app.try_state::<std::sync::Arc<crate::body_protocol::BodyProtocol>>() {
+        protocol.revoke_all();
+    }
+    if let Some(inline) = app.try_state::<crate::compose::InlineComposerDraft>() {
+        inline.clear();
     }
     window_chrome::refresh_activity(app);
     crate::tray::refresh(app);
@@ -374,6 +378,7 @@ pub(crate) fn mark_main_created(app: &AppHandle) {
         inner.login_deferred = false;
         inner.releasing = None;
         inner.expect_empty_exit = false;
+        inner.main_created_at = Some(Instant::now());
     }
 }
 
@@ -384,6 +389,33 @@ pub(crate) fn cancel_releasing(app: &AppHandle) {
     });
     if cancelled {
         publish(app);
+    }
+}
+
+/// Called on the UI thread before showing an existing main window.
+pub(crate) fn reopen_after_queued_destroy(app: &AppHandle) -> bool {
+    let Some(state) = app.try_state::<LifecycleState>() else {
+        return false;
+    };
+    let main_exists = app.get_webview_window(MAIN_WINDOW).is_some();
+    let mut inner = state.lock();
+    if inner.main_released && main_exists {
+        inner.reopen_after_destroy = true;
+        return true;
+    }
+    false
+}
+
+pub(crate) fn finish_main_destroy(app: &AppHandle) {
+    let state = app.state::<LifecycleState>();
+    let reopen = {
+        let mut inner = state.lock();
+        inner.main_ready = false;
+        inner.main_created_at = None;
+        std::mem::take(&mut inner.reopen_after_destroy)
+    };
+    if reopen {
+        window_chrome::focus_main_window(app);
     }
 }
 
@@ -447,6 +479,7 @@ pub(crate) fn set_background_available(app: &AppHandle, available: bool, checked
         let changed = inner.background_available != available;
         if inner.background_available && !available {
             inner.recovery_pending = true;
+            inner.releasing = None;
         }
         if available {
             inner.recovery_pending = false;
@@ -574,7 +607,19 @@ pub(crate) fn app_get_lifecycle(
         .and_then(|_| parse::<EmptyArgs>(request.body()))
         .map(|_| {
             let state = window.state::<LifecycleState>();
-            state.lock().main_ready = true;
+            let first = {
+                let mut inner = state.lock();
+                let first = !inner.main_ready;
+                inner.main_ready = true;
+                first
+            };
+            // The interface is running: a blank window never reaches this.
+            if first && window.label() == MAIN_WINDOW {
+                crate::diagnostics::record(
+                    window.app_handle(),
+                    mailx_core::diagnostics::DiagnosticEvent::UiBoot,
+                );
+            }
             snapshot(window.app_handle(), &state)
         });
     Ok(respond(result))
@@ -623,7 +668,22 @@ pub(crate) async fn app_resolve_close(
                 return Ok(());
             }
             if args.action == CloseChoice::Background {
-                enter_background(app)?;
+                // Order the hide and its release generation with native reopens.
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                let handle = app.clone();
+                app.run_on_main_thread(move || {
+                    let current = handle.state::<LifecycleState>().lock().pending;
+                    let result = if current == Some(args.request_id)
+                        && !crate::compose::is_quitting(&handle)
+                    {
+                        enter_background(&handle)
+                    } else {
+                        Ok(())
+                    };
+                    let _ = tx.send(result);
+                })
+                .map_err(|_| AppError::new(ErrorCode::Internal))?;
+                rx.await.map_err(|_| AppError::new(ErrorCode::Internal))??;
             }
             {
                 let mut inner = state.lock();
@@ -720,6 +780,14 @@ pub(crate) fn app_confirm_background_release(
                 if inner.releasing != Some(args.generation) || crate::compose::is_quitting(app) {
                     return Err(AppError::new(ErrorCode::Conflict));
                 }
+            }
+            // Also protect a window restored directly by the native platform.
+            if window
+                .is_visible()
+                .map_err(|_| AppError::new(ErrorCode::Internal))?
+            {
+                cancel_releasing(app);
+                return Ok(());
             }
             destroy_main_for_background(app)
         });
@@ -849,6 +917,21 @@ mod tests {
         ] {
             assert!(parse::<ResolveArgs>(&body(value)).is_err());
         }
+    }
+
+    #[test]
+    fn a_close_bypasses_a_page_that_never_booted() {
+        let created = Instant::now();
+        let booting = created + Duration::from_secs(1);
+        let blank = created + PAGE_BOOT_GRACE + Duration::from_secs(1);
+        // Still booting: the page may yet answer, so keep the prompt.
+        assert!(!close_bypasses_page(false, Some(created), booting));
+        // Long past the grace period with no call: the window must close.
+        assert!(close_bypasses_page(false, Some(created), blank));
+        // A page that reported itself is never bypassed, however long it runs.
+        assert!(!close_bypasses_page(true, Some(created), blank));
+        // No window means nothing to bypass.
+        assert!(!close_bypasses_page(false, None, blank));
     }
 
     #[test]

@@ -149,6 +149,40 @@ frontend/src/features/startup/
 
 `0044_ews_trusted_certificate.sql` 为 `ews_connections` 新增可空的 `trusted_certificate`（64 位小写十六进制，仅 `https` 地址可填）。已有行为空。`http` 地址不需要迁移，`url` 列本身没有协议约束。旧版本读不了使用信任证书或 `http` 地址的 Exchange 账号。
 
+### 发信模板
+
+`0045_templates.sql` 新建四张表，不改已有数据：`templates`（名称、仅新邮件使用的主题、正文 HTML 与纯文本、排序）；`template_files`（模板的文件，`inline = 1` 时为带 `content_id` 的内嵌图片，`inline = 0` 留给以后的模板附件，CHECK 保证两者成对；`blob_hash` 纳入启动时的 blob GC 集合）；`template_defaults`（`new` / `reply` / `forward` 各至多一个全局默认，回复全部没有自己的行，跟随回复）；`account_templates`（主键 `(account_id, kind)`，`mode` 为 `none` / `specific`，未记录即跟随默认）。外键引用 `templates(id)` 与 `accounts(id)` 级联删除。
+
+同一迁移给 `drafts` 增加可空的 `template_id`（引用 `templates(id)`，删除模板时置空）与 `untouched_fingerprint`。后者是应用生成草稿内容（创建或套用模板）时，主题、签名块以外的正文文字与 `cid:` 图片数的 64 位 FNV-1a 指纹，忽略空白；草稿仍与它一致时视为用户还没写任何内容。已有草稿两列为空，行为不变。旧版本忽略新列，可以正常读取草稿。
+
+### 发件地址（别名）
+
+`0046_sender_identities.sql` 新建 `sender_identities`（账号的别名：地址、可空的发件人名称与回复地址、`hidden`、`is_default`；`(account_id, lower(address))` 唯一，每个账号至多一行 `is_default = 1`，随账号级联删除）与 `identity_signatures`（别名的签名覆盖，结构同 `account_signatures`，未记录即跟随账号，签名删除时级联删除）。主地址不存行，仍是 `accounts.email_address`。同一迁移给 `drafts` 增加可空的 `sender_address`，`NULL` 表示主地址；已有草稿为空，行为不变。旧版本忽略新表与新列，用别名的草稿在旧版本中会按主地址发出。
+
+### 模板带来的草稿附件
+
+`0047_template_files.sql` 给 `draft_attachments` 增加 `from_template`（`0` / `1`，默认 `0`），标记模板套用时复制进草稿的普通附件，切换模板时只替换这些附件。表是 STRICT 表，用 `ADD COLUMN` 加带 CHECK 的列即可，不需要重建；已有附件都是 `0`。模板自己的普通附件存在 `0045` 建的 `template_files` 里（`inline = 0`）。旧版本忽略这一列，能正常读取。
+
+### 发件地址第二期（通配、自动密送与建议）
+
+`0052_identity_templates.sql` 新建 `identity_templates`（`identity_id`、`kind`、`mode`、`template_id`），每个别名的每种草稿类型最多一行，只存覆盖；没有行表示跟随账号，模板删除时级联删除该行。旧版本忽略这张表，能正常读取。
+
+`0048_identity_bcc_and_suggestions.sql` 给 `accounts` 增加可空的 `reply_to TEXT`，并给 `accounts` 和 `sender_identities` 分别增加 `bcc TEXT NOT NULL DEFAULT '[]'`。已有主地址的回复地址为 `NULL`，主地址与别名的自动密送均为空列表。`sender_identities` 新增带 0/1 约束的 `is_wildcard INTEGER NOT NULL DEFAULT 0`。已有行的地址和默认设置照旧，含 `*` 的地址继续按字面匹配。保存通配别名时才将 `*@domain` 与标记 1 一并写入，地址唯一索引沿用 v46。发件箱的信封 JSON 可记录冻结时的发件人名称 `fromName`，并新增 `fromWildcard`，旧信封缺少此字段时按 `false` 读取。信封追加自动密送时，`explicitRecipientCount` 记录草稿收件人在数组中占的长度，显示收件人数、预览和统计时只读取这一段；旧信封的收件人均来自草稿。新表 `identity_suggestion_dismissals` 以 `(account_id, address)` 为主键，地址按小写写入，`created_at` 记录忽略时间，删除账号时级联清除。
+
+### 别名单独的 SMTP 服务器
+
+`0049_identity_smtp.sql` 新建 `identity_smtp`。每个别名至多一行，保存 `identity_id`、`account_id`、`host`、`port`、`tls`、`username`、可空的 `trusted_certificate` 和唯一的 `auth_profile_id`。组合外键保证别名和密码认证配置都属于同一账号。密码只在 SecretStore 中，`auth_profiles` 保存其引用与受信端点。已有别名没有对应行，继续使用账号服务器。
+
+原有 `credential_journal` 可记录账号配置快照或单个别名服务器的写入意图。更新账号连接只替换账号收发使用的认证配置。迁移保留 `secret_gc` 中的待清理项，并解除对账号移除收据的外键依赖，使仍存在的账号也可在移除别名服务器时登记待清理的密码。
+
+### 已发送副本的目标与写入进度
+
+`0050_sent_copy_targets.sql` 在 `accounts` 和 `sender_identities` 增加可空的 `sent_folder`。发件箱用 `copy_folder_id` 和 `copy_source_id` 记录入队时的目标和邮箱来源。目标没有删除时置空的外键，以免丢失用户原先的选择。`copy_status`、`copy_error`、`copy_attempts` 和 `copy_next_attempt_at` 保存独立于 SMTP 的写入状态与重试进度。`copy_uid_validity`、`copy_uid` 保存远端匹配凭据。部分索引覆盖已接受且待写入的行。旧地址沿用默认值，旧发件箱项为 `notNeeded`；升级不会补写历史邮件。
+
+### 已发送副本的目标文件夹身份
+
+`0051_sent_copy_generation.sql` 增加 `copy_remote_name` 和 `copy_target_uid_validity`。有待写入的 IMAP 副本在入队时记录已知目标名和 UIDVALIDITY，尚未知的世代在首次远端检查时固定。升级 v50 时用已有 APPENDUID 或目标文件夹的已知世代补齐；升级前从未记录过的历史世代无法追溯。v50 迁移及其校验和保持原样。
+
 ## 4. 版本与执行规则
 
 ### 4.1 沿用 v1 记录格式

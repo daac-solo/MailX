@@ -14,7 +14,7 @@ MCP 服务实现驻留在核心所在进程：桌面版由桌面核心托管，�
 
 ### 启用与生命周期
 
-MCP 默认关闭，在设置的“MCP”页用“开启 MCP 服务器”开关启用；开启时弹出确认，说明外部 Agent 将能读取全部账号的本地邮件和草稿，创建、修改和删除草稿，并可标记邮件、本机归档 / 取消归档、请求刷新同步、打开草稿、直接发信、查询 / 取消发送任务、使用本机文件作为附件及导出收到的附件；不能删除邮件。发信无需逐封确认，不增加独立发送开关。开关状态保存在本机设置中，下次启动 MailX 时按该状态自动启动。
+MCP 默认关闭，在设置的“MCP”页用“开启 MCP 服务器”开关启用；开启时弹出确认，说明外部 Agent 将能读取全部账号的本地邮件和草稿，创建、修改和删除草稿，并可标记邮件、本机归档 / 取消归档、在同一 IMAP 账号内移动服务器邮件、请求刷新同步、打开草稿、直接发信、查询 / 取消发送任务、使用本机文件作为附件及导出收到的附件；不能删除邮件。发信无需逐封确认，不增加独立发送开关。开关状态保存在本机设置中，下次启动 MailX 时按该状态自动启动。
 
 MCP 服务随 MailX 进程运行：关窗行为为“在后台运行”时，关闭窗口不影响 MCP；从托盘或菜单真正退出 MailX，或关闭开关时，服务停止并断开所有连接。之后 bridge 返回 `CORE_UNAVAILABLE` 和启动应用的提示。
 
@@ -34,7 +34,7 @@ bridge 读取发现文件后连接核心，先发送一行握手（bridge 协议
 
 ### 首版授权（有意简化）
 
-首版不做逐客户端配对：开启 MCP 后，同一操作系统用户下能读取发现文件的进程都可以连接，所有连接获得同一档授权“读取邮件与草稿、创建 / 修改 / 删除草稿、已读 / 星标、本机归档 / 取消归档、刷新同步、直接发信、查询 / 取消发送任务、本机文件附件及受控目录中的附件导出；不能删除邮件”（`accounts:read`、`mail:read`、`draft:create`、`draft:write`、`mail:organize`、`mail:archive`、`mail:sync`、`mail:send`、`outbox:read`、`outbox:write`、`files:read`、`files:write`），范围为全部账号，包括用户自己写的草稿。客户端在 initialize 中自报的名称与版本只用于状态展示和审计，不作为身份依据。核心为每个连接派生 RequestContext，bridge 输入不能自报额外权限。
+首版不做逐客户端配对。开启 MCP 后，同一操作系统用户下能读取发现文件的进程都可以连接。所有连接获得下表所列的默认授权，范围为全部账号，包括用户自己写的草稿。客户端在 initialize 中自报的名称与版本只用于状态展示和审计。核心为每个连接派生 RequestContext，bridge 输入不能自报额外权限。
 
 这意味着开启期间，本机同一用户的任何程序都能读取全部本地邮件。对应的缓解是：默认关闭、开启前确认、主界面常驻运行状态图标、关闭开关立即断开连接并作废 token。逐客户端配对、账号范围与单独撤销留作后续，届时扩展授权记录即可，工具层与 RequestContext 的检查位置不变。
 
@@ -78,24 +78,25 @@ stdio 的 stdout 只输出协议消息，诊断写 stderr 且脱敏。取消按�
 
 ## 3. 工具草案
 
-下表列出对 MCP 可见的二十二个工具，其中 `show_in_app` 与 `mail_save_attachment` 仅 MCP 可见，其余二十个（含 `mail_help`）与内置 Agent 共用。工具 ID 按用途分组命名（`accounts_*`、`mail_*`、`draft_*`、`outbox_*`），MCP 名称再加 `mailx_` 前缀；旧名称（如 `list_accounts`、`search_emails`）已不存在，客户端升级后须重新执行 `tools/list`。整理工具与搜索增强的行为详见[整理邮件与 MCP 工具扩展](../architecture/mail-organize-tools.md)。
+下表列出对 MCP 可见的工具，其中 `show_in_app`、`mail_save_attachment` 与 `mail_move` 仅 MCP 可见，其余（含 `mail_help`）与内置 Agent 共用。工具 ID 按用途分组命名（`accounts_*`、`mail_*`、`draft_*`、`outbox_*`），MCP 名称再加 `mailx_` 前缀；旧名称（如 `list_accounts`、`search_emails`）已不存在，客户端升级后须重新执行 `tools/list`。整理工具与搜索增强的行为详见[整理邮件与 MCP 工具扩展](../architecture/mail-organize-tools.md)。
 
 工具 JSON Schema 拒绝未知字段；ID 与字符串长度有上限。表内字段采用 camelCase，与应用 DTO 一致。
 
 | 工具 | 输入 | 输出 | 权限 |
 | --- | --- | --- | --- |
-| `mailx_accounts_list` | `{}` | `accounts[]`：`id, displayName, emailAddress, isDefault, syncStatus, lastSyncedAt?`，范围内账号（首版为全部账号）。`isDefault` 标记省略新草稿账号时的实际选择。`syncStatus` 取自同步状态：`ok`（最近一轮同步成功）、`syncing`、`authError`（认证、凭据缺失 / 不可信、服务商策略；需用户在 MailX 中处理）、`connectionError`（网络、代理、TLS、超时、协议或本地存储等其他失败）、`unknown`（本次启动尚无同步结果，不表示异常）；不含服务器原文。`lastSyncedAt` 为 RFC 3339，本次启动后尚无成功同步时省略 | `accounts:read` |
+| `mailx_accounts_list` | `{}` | `accounts[]`：`id, displayName, emailAddress, senderAddresses[], defaultSenderAddress, isDefault, syncStatus, lastSyncedAt?`，范围内账号（首版为全部账号）。`senderAddresses` 为该账号能发信的全部地址（主地址在前，通配别名原样列为 `*@domain`，可选用该域名下的具体地址；v46 已有的同形字面地址仅授权它本身），`defaultSenderAddress` 为新草稿默认使用的地址。`isDefault` 标记省略新草稿账号时的实际选择。`syncStatus` 取自同步状态：`ok`（最近一轮同步成功）、`syncing`、`authError`（认证、凭据缺失 / 不可信、服务商策略；需用户在 MailX 中处理）、`connectionError`（网络、代理、TLS、超时、协议或本地存储等其他失败）、`unknown`（本次启动尚无同步结果，不表示异常）；不含服务器原文。`lastSyncedAt` 为 RFC 3339，本次启动后尚无成功同步时省略 | `accounts:read` |
 | `mailx_mail_search` | `query?, fromAddress?, accountIds?, folderRole?, folderId?, receivedAfter?, receivedBefore?, unread?, starred?, archive?, hasAttachment?, limit?, cursor?` | `emails[]`：`id, accountId, folderId, subject, from{name?,address}, to{addresses[],total}, receivedAt, preview, matchSnippet?, isRead, isStarred, archived, pendingChanges, localOnly, hasAttachment, bodyCached`；`coverage, nextCursor` | `mail:read` |
 | `mailx_mail_read` | `emailId, offset?, maxChars?, download?` | `id, accountId, folderId, isRead, isStarred, archived, pendingChanges, localOnly, subject, from, to[], cc[], receivedAt, attachments[]{id,name,mimeType,size,isInline}, text, nextOffset（末尾省略）, totalChars, bodyTruncated, remoteImagesBlocked, textSource（plain / html）, html?`；`attachments` 含正文里引用的内嵌图片（`isInline: true`），`text` 只有纯文本；`textSource` 表示 `text` 来自邮件自带纯文本（`plain`）还是由 HTML 展平（`html`，会丢失表格与图片）；`html` 仅对内置 Agent 且设置 `assistant.readHtml` 开启时返回，MCP 不返回 | `mail:read` |
 | `mailx_mail_folders` | `accountId?` | `folders[]`：`id, accountId, name, role, unreadCount?, totalCount?`（计数服务器尚未报告时省略） | `mail:read` |
-| `mailx_draft_create` | `accountId?, to[], cc?, bcc?, subject, bodyHtml, clientMutationId?` | `draftId, accountId, senderEmailAddress, subject, revision` | `draft:create` |
-| `mailx_draft_reply` | `emailId, mode（reply / replyAll / forward）, bodyHtml?, clientMutationId?` | `draftId, accountId, senderEmailAddress, subject, mode, revision, quoteTruncated`；转发带上原邮件附件与正文引用的内嵌图片，回复只保留引用的替代文字；`quoteTruncated` 为 true 表示原邮件超出引用预算、结尾被截断 | `draft:create` + `mail:read` |
+| `mailx_draft_create` | `accountId?, senderAddress?, to[], cc?, bcc?, subject, bodyHtml, clientMutationId?` | `draftId, accountId, senderEmailAddress, subject, revision` | `draft:create` |
+| `mailx_draft_reply` | `emailId, mode（reply / replyAll / forward）, senderAddress?, bodyHtml?, clientMutationId?` | `draftId, accountId, senderEmailAddress, subject, mode, revision, quoteTruncated`；转发带上原邮件附件与正文引用的内嵌图片，回复只保留引用的替代文字；`quoteTruncated` 为 true 表示原邮件超出引用预算、结尾被截断 | `draft:create` + `mail:read` |
 | `mailx_draft_list` | `accountId?, origin?, query?, limit?, cursor?` | `drafts[]`：`id, accountId, senderEmailAddress, subject, to[]（最多 5 个地址）, toCount, updatedAt, origin（user / mcp / ai）, revision, locked, open`；`truncated, nextCursor?` | `mail:read` |
-| `mailx_draft_read` | `draftId` | `id, accountId, senderEmailAddress, to[], cc[], bcc[], subject, bodyHtml, bodyText, attachments[]{id,name,mediaType,size,inline,contentId（仅内嵌）,origin}, revision, origin, updatedAt, locked, open`；`contentId` 对应 `bodyHtml` 里的 `cid:` 引用 | `mail:read` |
-| `mailx_draft_update` | `draftId, expectedRevision, to?, cc?, bcc?, subject?, bodyHtml?` | `draftId, revision, subject` | `draft:write` |
+| `mailx_draft_read` | `draftId` | `id, accountId, senderEmailAddress, to[], cc[], bcc[], autoBcc, subject, bodyHtml, bodyText, attachments[]{id,name,mediaType,size,inline,contentId（仅内嵌）,origin}, revision, origin, updatedAt, locked, open`；`bcc` 仅含草稿密送，`autoBcc` 为草稿当前发件地址（主地址或别名）的自动密送个数；`contentId` 对应 `bodyHtml` 里的 `cid:` 引用 | `mail:read` |
+| `mailx_draft_update` | `draftId, expectedRevision, to?, cc?, bcc?, subject?, bodyHtml?, senderAddress?` | `draftId, revision, subject` | `draft:write` |
 | `mailx_draft_delete` | `draftId, expectedRevision` | `deleted` | `draft:write` |
 | `mailx_mail_flags` | `emailIds`（1–50 个不同 ID）、`isRead?`、`isStarred?` | `results[]`：每封、每个请求字段的 `status`（queued / unchanged / localOnly / failed）与失败时的 `errorCode` | `mail:organize` |
 | `mailx_mail_archive` | `emailIds`（1–50 个不同 ID）、`archive`（必填布尔：true 隐藏，false 恢复本机收件箱显示） | `processedCount, changedCount`，仅本机，全有或全无 | `mail:archive` |
+| `mailx_mail_move` | `accountId, sourceFolderId, targetFolderId, emailIds`（1–50 个不同 ID） | `batchId, undoUntil`，本地整批入队，后台按邮件写回服务器 | `mail:move` |
 | `mailx_accounts_refresh_sync` | `accountId` | `accountId, accepted, syncStatus, userActionRequired`；只请求正常同步任务刷新，不等待完成 | `mail:sync` |
 | `mailx_show_in_app` | `emailId` 或 `draftId`（二选一，仅 MCP） | `opened`；邮件在主窗口打开，草稿只打开 / 聚焦写信窗口，不发送 | `mail:read` |
 | `mailx_outbox_send` | `action: send`：`draftId, expectedRevision, clientMutationId`；`action: retry`：`outboxId` | 发送任务；直接入队 / 唤醒已有 queued 项 | `mail:send` |
@@ -115,11 +116,11 @@ stdio 的 stdout 只输出协议消息，诊断写 stderr 且脱敏。取消按�
 
 `mail_save_attachment` 仅对 MCP 可见。`attachmentId` 来自 `mail_read.attachments`，正文须已缓存（否则先显式调用 `mail_read` 的 `download: true`）。宿主为工具注入 `<数据目录>/mcp/exports`；未配置时报 `unavailable`。工具只在该目录创建唯一命名的新文件，拒绝导出目录中的符号链接，不接受目标路径，不覆盖已有文件，也不解压或执行附件。返回本次导出文件的路径、清洗后的名称和字节数，内部 blob 路径不会返回。目录与文件使用当前用户权限；写入失败报 `fileWriteFailed`。导出文件留在本机，需要时由用户清理。
 
-账号识别：指定发件人时先用 `mailx_accounts_list` 按 `emailAddress` 选择 `accountId`。该工具只读本地账号元数据，不访问钥匙串；`isDefault` 与当前授权范围内省略 `draft_create.accountId` 的选择一致：有效的宿主默认账号优先，否则沿用草稿回退规则。草稿结果直接返回当前 `senderEmailAddress`；发送及发件箱结果返回入队时冻结的 SMTP 发件地址，不随账号设置变化。Agent 应使用返回的邮箱地址说明发件人，不从 UUID 推断。
+账号识别：指定发件人时先用 `mailx_accounts_list` 按 `emailAddress` 选择 `accountId`。该工具只读本地账号元数据，不访问钥匙串；`isDefault` 与当前授权范围内省略 `draft_create.accountId` 的选择一致：有效的宿主默认账号优先，否则沿用草稿回退规则。用别名发信时把列表中的具体地址或 `*@domain` 覆盖的具体地址作为 `senderAddress` 传给草稿工具：`draft_create` 省略 `accountId` 时由拥有该地址的范围内账号发信；`draft_reply` 省略时用原邮件发到的地址，否则用账号默认地址；地址不属于范围内账号时报 `invalidInput`（字段 `senderAddress`），与不存在的地址无法区分；先查范围内的主地址和具体别名，再查通配域名，同层多个账号命中时同样报 `invalidInput`，需同时给出 `accountId`。通配匹配原邮件 From 时，只沿用已发送文件夹、本机已发送副本或本账号已接受的发件地址。发件箱与本机已发送副本的收件人预览及 `recipientCount` 都只含显式 To/Cc/Bcc。发件箱失败原因 `senderRejected` 表示服务器不接受该发件地址。工具不公开自动密送地址，也不能修改主地址设置、管理别名、读取建议或忽略地址（见[邮箱别名](../architecture/identities.md)）。草稿结果直接返回当前 `senderEmailAddress`（别名草稿为别名地址）；发送及发件箱结果返回入队时冻结的 SMTP 发件地址，不随账号设置变化。Agent 应使用返回的邮箱地址说明发件人，不从 UUID 推断。
 
 已发送副本与桌面共用核心对账规则，见[服务商兼容层](../architecture/provider-compatibility.md)。原生 `Message-ID` 或经校验的服务商原始标识对上后，搜索只显示服务器副本，不再返回对应的 `localOnly` 副本；旧缓存补抓头部和两侧入库顺序的恢复不新增 MCP 参数或发送动作。副本尚未匹配不表示邮件未发出，不能据此自动再次调用发送工具。
 
-状态：二十二个工具已在 core 工具层实现，由本地 MCP 适配层暴露；schema 以 `ToolDescriptor` 为准。`accountIds` 与授权范围取交集，范围外账号被忽略。`mail_search` 默认不含“已删除”（trash）与“垃圾邮件”（junk）文件夹；`folderRole`（`inbox`、`sent`、`drafts`、`archive`、`junk`、`trash`、`other`）给出时只搜该角色的文件夹，可借此查看已删除或垃圾邮件，无效取值报 `invalidInput`。`folderId`（取自 `mail_folders`）只搜该文件夹，给出时不再默认排除 trash / junk；与 `folderRole` 同时给出报 `invalidInput`；不存在或不在授权范围内的文件夹与范围外 `accountIds` 一样没有结果（返回空列表，两者不可区分）。`mail_folders` 只读本地已同步的文件夹，不联系服务器，需要 `mail:read`（文件夹名与计数描述的是邮箱内容，且它的用途是给 `mail_search` 提供 `folderId`）；`accountId` 缺省列出范围内全部账号，范围外账号与不存在的账号同样报 `notFound`；文件夹名来自服务器，属不可信内容。本机归档筛选 `archive` 为 `exclude` / `only` / `include`；省略时不带有效 query 隐藏归档，有效文本搜索包含归档。`starred` 在核心 SQL 分页前过滤，本机已发送副本永不带星标。`coverage` 描述本地查询范围的同步与索引覆盖，不代表完整服务器历史。`accountId` 缺省时依次用设置中的默认发件账号（须在授权范围内）、授权范围内最近发过信的账号（撤销的发送不算）、授权范围内的账号；`clientMutationId` 须为 UUID，缺省由工具层生成，重复提交同一 id 返回同一草稿。时间参数为 RFC 3339。
+状态：上表工具已在 core 工具层实现，由本地 MCP 适配层暴露；schema 以 `ToolDescriptor` 为准。`accountIds` 与授权范围取交集，范围外账号被忽略。`mail_search` 默认不含“已删除”（trash）与“垃圾邮件”（junk）文件夹；`folderRole`（`inbox`、`sent`、`drafts`、`archive`、`junk`、`trash`、`other`）给出时只搜该角色的文件夹，可借此查看已删除或垃圾邮件，无效取值报 `invalidInput`。`folderId`（取自 `mail_folders`）只搜该文件夹，给出时不再默认排除 trash / junk；与 `folderRole` 同时给出报 `invalidInput`；不存在或不在授权范围内的文件夹与范围外 `accountIds` 一样没有结果（返回空列表，两者不可区分）。`mail_folders` 只读本地已同步的文件夹，不联系服务器，需要 `mail:read`（文件夹名与计数描述的是邮箱内容，且它的用途是给 `mail_search` 提供 `folderId`）；`accountId` 缺省列出范围内全部账号，范围外账号与不存在的账号同样报 `notFound`；文件夹名来自服务器，属不可信内容。本机归档筛选 `archive` 为 `exclude` / `only` / `include`；省略时不带有效 query 隐藏归档，有效文本搜索包含归档。`starred` 在核心 SQL 分页前过滤，本机已发送副本永不带星标。`coverage` 描述本地查询范围的同步与索引覆盖，不代表完整服务器历史。`accountId` 缺省时依次用设置中的默认发件账号（须在授权范围内）、授权范围内最近发过信的账号（撤销的发送不算）、授权范围内的账号；`clientMutationId` 须为 UUID，缺省由工具层生成，重复提交同一 id 返回同一草稿。时间参数为 RFC 3339。
 
 限制（已实现于工具层，两个入口各自一份策略值，目前相同）：搜索默认 20 条、上限 100；`accountIds` 最多 20 个；正文默认 8,000 字符、单次上限 32,000；query 最长 256 字符；`cursor` 最长 1,024 字符。正文分页按 Unicode 字符（标量值）计数，`offset` 超过总长度报 `invalidInput`，不会切断编码。读取不自动标记已读。正文未缓存时默认报 `bodyNotCached`，不会隐式下载；`mail_read` 的 `download: true` 才会按需下载：先检查账号范围，再经该账号自己的网络路由（含代理，失败不回退直连）向邮件服务器取正文，使用只读取（`BODY.PEEK`，不改已读状态），上限 60 秒；已缓存时 `download` 无效。下载失败只返回稳定错误码，不带服务器文本：超时报 `downloadTimeout`，网络 / 认证 / 代理 / TLS / 协议 / 服务商限制报 `downloadFailed`，邮件超过正文大小上限报 `bodyTooLarge`，服务器上邮件已不存在（或邮箱已重建）报 `notFound`；没有可用运行时报 `unavailable`。`draft_reply` 包装应用的回复 / 全部回复 / 转发：收件人、主题前缀、引用与附件（转发）沿用写信窗口的规则，`bodyHtml` 是调用方自己的文字，放在引用之上并与整封草稿一起按写信白名单清理（上限与 `draft_create` 相同）；暂不支持追加 `to` / `cc`，用户在草稿里编辑。草稿的发件账号即原邮件所属账号（必在范围内），来源标记随主体：MCP 写 `mcp`，内置 Agent 写 `ai`，界面里创建的回复草稿仍为 `user`。原邮件正文未缓存报 `bodyNotCached`（先用 `mail_read` 带 `download: true`），不隐式下载；工具永不发送。同一 `clientMutationId` 重放返回同一草稿，忽略重放时不同的 `bodyHtml`。引用头等生成文字的语言由宿主提供（桌面端与写信窗口的回复命令一致，每次调用时读取应用语言设置，切换语言即时生效）。
 
@@ -134,6 +135,8 @@ stdio 的 stdout 只输出协议消息，诊断写 stderr 且脱敏。取消按�
 本批整理与刷新能力随现有 MCP 总开关统一开放，没有额外整理开关；已开启的用户升级后获得新能力。标记使用目标值，返回 queued 时仅本地提交、尚未确认服务器写回；两个标志分别报告结果，允许部分成功。归档先检查整批账号范围，再在同一事务中执行；processedCount 包含已经处于目标状态的请求目标，changedCount 反映同 Message-ID 副本的实际变更数，重复操作为零。界面通过 core 变更事件刷新并提供精确撤销；撤销只恢复本次变化，后续改动导致旧回执失效，token 不返回 MCP。
 
 `accounts_refresh_sync` 只唤醒正常任务，不重启因服务商策略或认证 / 凭据问题停止的账号，不涉及发送重试；accepted 为 false 时不表示邮箱没有新邮件。`show_in_app` 给 `draftId` 时复用宿主写信窗口并固定为已有草稿模式，先检查范围，打开失败返回 unavailable。
+
+`mailx_outbox_read` 及其他返回发件箱项的工具提供 `copyStatus`（`notNeeded`、`pending`、`written`、`failed`）和可选的固定原因 `copyError`。待写或写入失败的已接受邮件也会出现在默认列表中，发送状态仍是 `accepted`。工具只能读取副本进度；重试由用户在主窗口发起。同名文件夹重建会返回 `folderUnavailable`。同步收到相同 Message-ID 的来信不会改变待写或失败的副本状态。
 
 直接发信统一使用 `mailx_outbox_send`，以 `action` 区分首次发送和已有任务重试。无需逐封 UI 确认，也不接受 `confirmed` 或调用方身份参数。首次发送必须带草稿版本与 UUID 幂等键，宿主提供撤销窗口；`unknown` 不自动重发。发件箱分页、附件路径与完整规则见[发送与附件工具](../architecture/mail-send-tools.md)。
 

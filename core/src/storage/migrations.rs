@@ -295,6 +295,59 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         required_tables: &["ews_connections"],
         sql: include_str!("migrations/0044_ews_trusted_certificate.sql"),
     },
+    Migration {
+        version: 45,
+        description: "email templates, their files, per-kind defaults and draft template stamps",
+        required_tables: &[
+            "templates",
+            "template_files",
+            "template_defaults",
+            "account_templates",
+        ],
+        sql: include_str!("migrations/0045_templates.sql"),
+    },
+    Migration {
+        version: 46,
+        description: "sender identities (aliases), their signatures and the draft sender address",
+        required_tables: &["sender_identities", "identity_signatures"],
+        sql: include_str!("migrations/0046_sender_identities.sql"),
+    },
+    Migration {
+        version: 47,
+        description: "attachments a template brought into a draft",
+        required_tables: &["draft_attachments"],
+        sql: include_str!("migrations/0047_template_files.sql"),
+    },
+    Migration {
+        version: 48,
+        description: "sender auto-Bcc, primary reply address and dismissed address suggestions",
+        required_tables: &["sender_identities", "identity_suggestion_dismissals"],
+        sql: include_str!("migrations/0048_identity_bcc_and_suggestions.sql"),
+    },
+    Migration {
+        version: 49,
+        description: "per-alias SMTP connections and credential cleanup for live accounts",
+        required_tables: &["identity_smtp", "secret_gc"],
+        sql: include_str!("migrations/0049_identity_smtp.sql"),
+    },
+    Migration {
+        version: 50,
+        description: "sent-copy destinations and durable IMAP writes",
+        required_tables: &["accounts", "sender_identities", "outbox"],
+        sql: include_str!("migrations/0050_sent_copy_targets.sql"),
+    },
+    Migration {
+        version: 51,
+        description: "freeze IMAP folder generations for sent copies",
+        required_tables: &["folders", "outbox"],
+        sql: include_str!("migrations/0051_sent_copy_generation.sql"),
+    },
+    Migration {
+        version: 52,
+        description: "per-address template overrides",
+        required_tables: &["sender_identities", "identity_templates"],
+        sql: include_str!("migrations/0052_identity_templates.sql"),
+    },
 ];
 
 pub(crate) fn checksum(sql: &str) -> String {
@@ -739,10 +792,152 @@ mod tests {
     }
 
     #[test]
+    fn v51_binds_existing_pending_copies_to_their_known_folder_generation() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(50)).unwrap();
+        db.execute_batch(
+            "INSERT INTO accounts(id,revision,display_name,email_address,mailbox_source_id,created_at,updated_at)
+             VALUES ('a',1,'Work','me@example.org','src','t','t');
+             INSERT INTO folders(id,account_id,mailbox_source_id,remote_name,name,role,selectable,attributes,unread_count,total_count,synced_at,uid_validity)
+             VALUES ('f','a','src','Filed','Filed','other',1,'[]',0,0,'t',31);
+             INSERT INTO outbox(id,account_id,client_mutation_id,queue_canonical,message_id,envelope,
+                subject,recipients_preview,recipient_count,state,not_before,first_queued_at,accepted_at,created_at,updated_at,
+                copy_status,copy_folder_id,copy_source_id)
+             VALUES ('11111111-1111-1111-1111-111111111111','a','22222222-2222-2222-2222-222222222222','{}',
+                '<msg@local>','{}','','[]',1,'accepted','t','t','t','t','t','pending','f','src');",
+        ).unwrap();
+        apply(&mut db, MIGRATIONS).unwrap();
+        assert!(db.query_row(
+            "SELECT copy_remote_name='Filed' AND copy_target_uid_validity=31 AND copy_status='pending'
+            AND copy_attempts=0 FROM outbox",[], |r| r.get::<_,bool>(0)
+        ).unwrap());
+    }
+
+    #[test]
+    fn v50_preserves_earlier_sent_copies_without_scheduling_an_upload() {
+        let (directory, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(49)).unwrap();
+        db.execute_batch(
+            "INSERT INTO accounts(id,revision,display_name,email_address,mailbox_source_id,created_at,updated_at)
+             VALUES ('a',1,'Work','me@example.org','src','t','t');
+             INSERT INTO sender_identities(id,account_id,address,created_at,updated_at)
+             VALUES ('alias','a','alias@example.org','t','t');
+             INSERT INTO outbox(id,account_id,client_mutation_id,queue_canonical,message_id,envelope,
+                subject,recipients_preview,recipient_count,state,not_before,first_queued_at,accepted_at,created_at,updated_at)
+             VALUES ('11111111-1111-1111-1111-111111111111','a','22222222-2222-2222-2222-222222222222','{}',
+                '<msg@local>','{}','','[]',1,'accepted','t','t','t','t','t');",
+        ).unwrap();
+        apply(&mut db, MIGRATIONS).unwrap();
+        assert!(
+            db.query_row(
+                "SELECT state='accepted' AND copy_status='notNeeded' AND copy_attempts=0
+            AND copy_source_id IS NULL AND copy_folder_id IS NULL FROM outbox",
+                [],
+                |r| r.get::<_, bool>(0)
+            )
+            .unwrap()
+        );
+        drop(db);
+        let s = crate::storage::Storage::open(directory.path()).unwrap();
+        assert!(
+            s.identities_of_account("a")
+                .unwrap()
+                .iter()
+                .all(|i| i.sent_folder.is_none())
+        );
+    }
+
+    #[test]
+    fn v49_preserves_pending_credential_cleanup_for_removed_accounts() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(48)).unwrap();
+        db.execute_batch(
+            "INSERT INTO account_removals VALUES ('old-account', 2, '[]');
+             INSERT INTO secret_gc(secret_ref, account_id) VALUES ('retired-key','old-account');",
+        )
+        .unwrap();
+        apply(&mut db, MIGRATIONS).unwrap();
+        let key: String = db
+            .query_row(
+                "SELECT secret_ref FROM secret_gc WHERE account_id='old-account'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(key, "retired-key");
+        db.execute(
+            "INSERT INTO secret_gc(secret_ref, account_id) VALUES ('alias-key','live-account')",
+            [],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn v48_preserves_existing_identities_with_empty_primary_settings_and_auto_bcc() {
+        let (directory, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(46)).unwrap();
+        db.execute_batch(
+            "INSERT INTO accounts(id,revision,display_name,email_address,mailbox_source_id,created_at,updated_at)
+             VALUES ('a',1,'Work','me@example.org','src','t','t');
+             INSERT INTO sender_identities(id,account_id,address,is_default,created_at,updated_at)
+             VALUES ('alias','a','sales@example.org',1,'t','t');
+             INSERT INTO accounts(id,revision,display_name,email_address,mailbox_source_id,created_at,updated_at)
+             VALUES ('b',1,'Team','me@team.org','src-b','t','t');
+             INSERT INTO sender_identities(id,account_id,address,is_default,created_at,updated_at)
+             VALUES ('pattern','b','*@team.org',1,'t','t');",
+        )
+        .unwrap();
+        apply(&mut db, MIGRATIONS).unwrap();
+        let bcc: String = db
+            .query_row(
+                "SELECT bcc FROM sender_identities WHERE id='alias' AND is_default=1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(bcc, "[]");
+        let (primary_reply_to, primary_bcc): (Option<String>, String) = db
+            .query_row(
+                "SELECT reply_to, bcc FROM accounts WHERE id='a'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(primary_reply_to, None);
+        assert_eq!(primary_bcc, "[]");
+        assert!(
+            db.query_row(
+                "SELECT is_default AND NOT is_wildcard FROM sender_identities WHERE id='pattern'",
+                [],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap()
+        );
+        db.execute(
+            "INSERT INTO identity_suggestion_dismissals VALUES ('a','old@example.org','t')",
+            [],
+        )
+        .unwrap();
+        assert!(
+            db.execute(
+                "INSERT INTO identity_suggestion_dismissals VALUES ('a','old@example.org','later')",
+                [],
+            )
+            .is_err()
+        );
+        drop(db);
+        let storage = crate::storage::Storage::open(directory.path()).unwrap();
+        let team = storage.identities_of_account("b").unwrap();
+        let literal = crate::identities::sender_identity(&team, "*@team.org").unwrap();
+        assert!(literal.is_default && !literal.is_wildcard);
+        assert!(crate::identities::sender_identity(&team, "finance@team.org").is_none());
+    }
+
+    #[test]
     fn drafts_migration_applies_to_a_fresh_database() {
         let (_directory, mut db) = open_db();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 44);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 52);
         let columns: Vec<String> = db
             .prepare("SELECT name FROM pragma_table_info('drafts')")
             .unwrap()
@@ -1658,7 +1853,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
                 .unwrap(),
-            44
+            52
         );
     }
 

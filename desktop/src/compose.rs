@@ -595,6 +595,21 @@ pub(crate) async fn outbox_retry_now(
     }))
 }
 
+/// Retry the server-copy write of an accepted message.
+#[tauri::command]
+pub(crate) async fn outbox_retry_sent_copy(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<OutboxItem>, ()> {
+    let args =
+        authorize(&window, "outbox_retry_sent_copy").and_then(|_| parse::<IdArgs>(request.body()));
+    Ok(respond(match args {
+        Ok(args) => state.run(move |core| core.retry_sent_copy(&args.id)).await,
+        Err(error) => Err(error),
+    }))
+}
+
 /// Settles an `unknown` item. Allowed from the main window (the outbox view)
 /// as interactive UI; `resend` is the user's explicit decision there.
 #[tauri::command]
@@ -936,7 +951,7 @@ pub(crate) fn watch_close(window: &WebviewWindow) {
     };
     window.on_window_event(move |event| match (event, kind) {
         (WindowEvent::CloseRequested { api, .. }, WindowKind::Main) => {
-            if !is_exiting(&app) {
+            if !is_exiting(&app) && !crate::lifecycle::close_without_page(&app) {
                 api.prevent_close();
                 crate::lifecycle::close_main_requested(&app);
             }
@@ -959,6 +974,7 @@ pub(crate) fn watch_close(window: &WebviewWindow) {
             {
                 crate::lifecycle::expect_window_empty_exit(&app);
             }
+            crate::lifecycle::finish_main_destroy(&app);
         }
         (WindowEvent::Destroyed, WindowKind::Composer(_)) => {
             if let Some(dropped) = app.try_state::<crate::compose_files::DroppedFiles>() {

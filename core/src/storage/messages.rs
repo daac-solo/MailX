@@ -327,19 +327,12 @@ impl Storage {
                 record.uid,
             )?;
         }
-        let is_sent: bool = tx.query_row(
-            "SELECT role = 'sent' FROM folders WHERE id = ?1",
-            [&target.folder_id],
-            |row| row.get(0),
+        super::outbox::reconcile_sent_copies(
+            &tx,
+            &target.account_id,
+            Some(&target.folder_id),
+            &timestamp,
         )?;
-        if is_sent {
-            super::outbox::reconcile_sent_copies(
-                &tx,
-                &target.account_id,
-                Some(&target.folder_id),
-                &timestamp,
-            )?;
-        }
         tx.execute("UPDATE folder_sync_cursors SET highest_uid = MAX(highest_uid, ?1), updated_at = ?2 WHERE folder_id = ?3", params![highest_uid, timestamp, target.folder_id])?;
         tx.commit()?;
         let uids: Vec<u32> = records.iter().map(|record| record.uid).collect();
@@ -720,7 +713,7 @@ impl Storage {
         let (own, conversation_id) = self
             .db
             .query_row(&sql, [email_id], |row| {
-                Ok((summary(row)?, row.get::<_, Option<String>>(18)?))
+                Ok((summary(row)?, row.get::<_, Option<String>>(19)?))
             })
             .optional()?
             .ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
@@ -742,8 +735,8 @@ impl Storage {
             .query_map(params![own.account_id, conversation_id, email_id], |row| {
                 Ok((
                     summary(row)?,
-                    row.get::<_, Option<String>>(18)?,
-                    row.get::<_, bool>(19)?,
+                    row.get::<_, Option<String>>(19)?,
+                    row.get::<_, bool>(20)?,
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -831,6 +824,23 @@ impl Storage {
         })
     }
 
+    pub(crate) fn email_summary(&self, id: &str) -> Result<EmailSummary, AppError> {
+        let (sql, key) = match id.strip_prefix(LOCAL_SENT_PREFIX) {
+            Some(key) => (
+                format!("SELECT {LOCAL_SUMMARY_COLUMNS} {LOCAL_COPIES} AND o.id = ?1"),
+                key,
+            ),
+            None => (
+                format!("SELECT {SUMMARY_COLUMNS} {VISIBLE_MESSAGES} AND m.id = ?1"),
+                id,
+            ),
+        };
+        self.db
+            .query_row(&sql, [key], summary)
+            .optional()?
+            .ok_or_else(|| AppError::new(ErrorCode::NotFound))
+    }
+
     pub(crate) fn get_email(&self, id: &str) -> Result<EmailDetail, AppError> {
         if let Some(outbox_id) = id.strip_prefix(LOCAL_SENT_PREFIX) {
             return self.local_email(outbox_id);
@@ -843,10 +853,10 @@ impl Storage {
             .query_row(&sql, [id], |row| {
                 Ok((
                     summary(row)?,
-                    row.get::<_, String>(18)?,
                     row.get::<_, String>(19)?,
                     row.get::<_, String>(20)?,
-                    row.get::<_, Option<String>>(21)?,
+                    row.get::<_, String>(21)?,
+                    row.get::<_, Option<String>>(22)?,
                 ))
             })
             .optional()?;
@@ -894,6 +904,7 @@ impl Storage {
             summary,
             to: decode(&to)?,
             cc: decode(&cc)?,
+            received_as: None,
             reply_to: decode(&reply_to)?,
             body,
             body_failure,
@@ -909,7 +920,7 @@ impl Storage {
     fn local_email(&self, outbox_id: &str) -> Result<EmailDetail, AppError> {
         let not_found = || AppError::new(ErrorCode::NotFound);
         let id = format!("{LOCAL_SENT_PREFIX}{outbox_id}");
-        let summary = self
+        let mut summary = self
             .db
             .query_row(
                 &format!("SELECT {LOCAL_SUMMARY_COLUMNS} {LOCAL_COPIES} AND o.id = ?1"),
@@ -927,6 +938,14 @@ impl Storage {
         let parsed = mail_parser::MessageParser::default()
             .parse(&raw)
             .ok_or_else(not_found)?;
+        if summary.from.name.is_none()
+            && let Some(from) = parsed.from().and_then(|from| from.first())
+            && from
+                .address()
+                .is_some_and(|a| a.eq_ignore_ascii_case(&summary.from.address))
+        {
+            summary.from.name = from.name().map(str::to_owned);
+        }
         let addresses = |address: Option<&mail_parser::Address<'_>>| -> Vec<MailAddress> {
             address
                 .into_iter()
@@ -954,6 +973,7 @@ impl Storage {
             summary,
             to: addresses(parsed.to()),
             cc: addresses(parsed.cc()),
+            received_as: None,
             reply_to: addresses(parsed.reply_to()),
             body: Some(EmailBody {
                 text: rendered.plain_text,
@@ -988,11 +1008,12 @@ const SUMMARY_COLUMNS: &str = concat!(
     "m.id, m.account_id, ",
     shown_folder!(),
     ", m.subject, m.from_name, m.from_address, m.received_at, m.is_read, m.is_flagged, m.has_attachment, m.preview, m.body_state, EXISTS (SELECT 1 FROM flag_changes c WHERE c.message_id = m.id AND c.state = 'pending'), m.preview_state, m.to_addresses, json_array_length(m.to_addresses), 0, ",
-    archived_sql!()
+    archived_sql!(),
+    ", EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)"
 );
-/// Same 18 columns for a local Sent copy; `to` is the stored recipient preview
+/// Same 19 columns for a local Sent copy; `to` is the stored recipient preview
 /// (plain addresses) and the id carries the `local-sent:` prefix.
-const LOCAL_SUMMARY_COLUMNS: &str = "'local-sent:' || o.id, o.account_id, f.id, o.subject, a.display_name, a.email_address, o.accepted_at, 1, 0, COALESCE(o.attachment_count, 0) > 0, COALESCE(o.preview, ''), 'ready', 0, 'ready', o.recipients_preview, o.recipient_count, 1, 0";
+const LOCAL_SUMMARY_COLUMNS: &str = "'local-sent:' || o.id, o.account_id, f.id, o.subject, json_extract(o.envelope, '$.fromName'), json_extract(o.envelope, '$.from'), o.accepted_at, 1, 0, COALESCE(o.attachment_count, 0) > 0, COALESCE(o.preview, ''), 'ready', 0, 'ready', o.recipients_preview, COALESCE(json_extract(o.envelope, '$.explicitRecipientCount'), o.recipient_count), 1, 0, 0";
 /// `select_emails` columns; the fourth is the sort key, as in a summary row.
 const SELECTED_COLUMNS: &str = concat!(
     "m.id, m.account_id, ",
@@ -1106,23 +1127,24 @@ fn summary(row: &Row<'_>) -> rusqlite::Result<EmailSummary> {
         },
         local_only: row.get(16)?,
         archived: row.get(17)?,
+        pending_move: row.get(18)?,
         match_snippet: None,
         sender_group: None,
     })
 }
 
-/// A summary row of `list_emails`: columns 18 to 20 carry the sender group
+/// A summary row of `list_emails`: columns 19 to 21 carry the sender group
 /// (address, total, unread), all NULL for an ordinary row.
 fn list_summary(row: &Row<'_>) -> rusqlite::Result<EmailSummary> {
     let mut item = summary(row)?;
-    if let Some(address) = row.get::<_, Option<String>>(18)? {
+    if let Some(address) = row.get::<_, Option<String>>(19)? {
         let count = |index| -> rusqlite::Result<u32> {
             Ok(u32::try_from(row.get::<_, i64>(index)?).unwrap_or(u32::MAX))
         };
         item.sender_group = Some(SenderGroup {
             address,
-            total: count(19)?,
-            unread: count(20)?,
+            total: count(20)?,
+            unread: count(21)?,
         });
     }
     Ok(item)
@@ -1263,7 +1285,10 @@ fn base_filters(
     }
     if let Some(address) = &query.from_address {
         filter.add("lower(m.from_address) = ?", address.clone());
-        local.add("lower(a.email_address) = ?", address.clone());
+        local.add(
+            "lower(json_extract(o.envelope, '$.from')) = ?",
+            address.clone(),
+        );
     }
     let terms = match &query.text {
         Some(text) => super::search_index::parse_query(text)?,

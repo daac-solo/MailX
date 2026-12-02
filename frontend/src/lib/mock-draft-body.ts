@@ -29,19 +29,33 @@ export function mockDraftBody(html: string): { bodyHtml: string; bodyText: strin
     const align = BLOCKS.has(node.tagName) ? node.getAttribute('data-align') : null
     const cid = node.tagName === 'IMG' && node.getAttribute('src')?.startsWith('cid:') ? node.getAttribute('src') : null
     const alt = cid ? node.getAttribute('alt') : null
+    const signature = node.tagName === 'DIV' ? node.getAttribute('data-mailx-signature')?.trim() : null
+    const signatureBlock = signature != null && (signature === '' || /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(signature))
     const color = node.tagName === 'SPAN' ? node.getAttribute('data-color') : null
     const highlight = node.tagName === 'MARK' ? node.getAttribute('data-highlight') : null
+    const variable = node.tagName === 'SPAN' ? node.getAttribute('data-mailx-var') : null
+    const recorded = variable ? node.getAttribute('data-mailx-value') : null
+    // An edited value is ordinary text again; a chip with no value waits.
+    const value = recorded !== null && recorded === (node.textContent ?? '') ? recorded : null
+    const keepsVariable = variable !== null && (recorded === null || value !== null)
+    const fallback = keepsVariable ? node.getAttribute('data-fallback') : null
+    const filled = node.tagName === 'SPAN' && node.hasAttribute('data-mailx-filled')
     for (const attribute of Array.from(node.attributes)) {
       node.removeAttribute(attribute.name)
     }
     if (href) node.setAttribute('href', href)
     if (cid) node.setAttribute('src', cid)
     if (cid && alt) node.setAttribute('alt', alt)
+    if (signatureBlock) node.setAttribute('data-mailx-signature', signature)
     if (start && /^-?\d+$/.test(start) && Number.isSafeInteger(Number(start))) node.setAttribute('start', String(Number(start)))
     if (isMailTextAlign(align)) node.setAttribute('data-align', align)
     if (isMailColor(color)) node.setAttribute('data-color', color)
     if (isMailHighlight(highlight)) node.setAttribute('data-highlight', highlight)
-    if (!ALLOWED.has(node.tagName) || (node.tagName === 'SPAN' && !isMailColor(color)) || (node.tagName === 'MARK' && !isMailHighlight(highlight)) || (node.tagName === 'IMG' && !cid)) {
+    if (keepsVariable) node.setAttribute('data-mailx-var', variable)
+    if (value !== null) node.setAttribute('data-mailx-value', value)
+    if (fallback) node.setAttribute('data-fallback', fallback)
+    if (filled) node.setAttribute('data-mailx-filled', '')
+    if ((!ALLOWED.has(node.tagName) && !signatureBlock) || (node.tagName === 'SPAN' && !isMailColor(color) && !keepsVariable && !filled) || (node.tagName === 'MARK' && !isMailHighlight(highlight)) || (node.tagName === 'IMG' && !cid)) {
       node.replaceWith(...node.childNodes)
     }
   }
@@ -50,6 +64,7 @@ export function mockDraftBody(html: string): { bodyHtml: string; bodyText: strin
     const inside = Array.from(node.childNodes).map(text).join('')
     if (!(node instanceof HTMLElement)) return inside
     if (node.tagName === 'BR') return '\n'
+    if (node.tagName === 'SPAN' && node.hasAttribute('data-mailx-var') && !node.hasAttribute('data-mailx-value')) return node.getAttribute('data-fallback') ?? ''
     if (node.tagName === 'A') {
       const href = node.getAttribute('href')
       return href && inside !== href ? `${inside} <${href}>` : inside

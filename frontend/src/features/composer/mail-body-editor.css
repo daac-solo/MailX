@@ -103,6 +103,18 @@
 @media (prefers-reduced-motion: reduce) {
   .mail-body-content [data-mailx-signature]::before { transition: none; }
 }
+/*
+ * ProseMirror puts this zero-size image after an inline atom (a variable chip, an inline picture) that ends a line,
+ * so the caret can sit behind it. Tailwind's base `img { display: block }` turned it into a line of its own: the
+ * caret showed on the next line while it was still right after the chip, and Backspace there deleted the chip.
+ */
+.mail-body-content img.ProseMirror-separator {
+  display: inline !important;
+  border: none !important;
+  margin: 0 !important;
+  width: 0 !important;
+  height: 0 !important;
+}
 .mail-body-content .ProseMirror-hideselection *::selection { background: transparent; }
 .mail-body-content.ProseMirror-hideselection { caret-color: transparent; }
 .mail-body-content[aria-readonly="true"] { color: var(--muted-foreground); }
@@ -149,8 +161,10 @@
   .mail-menu-tertiary { display: flex; }
 }
 
-/* Stored names are fixed; only their editing appearance follows the theme. */
-.mail-body-editor {
+/* Stored names are fixed; only their editing appearance follows the theme.
+   Defined at the root so every editor using this schema (composer, signatures,
+   templates) and their portaled color pickers resolve the same values. */
+:root {
   --mail-gray: #6b7280;
   --mail-red: #dc2626;
   --mail-orange: #c2410c;
@@ -165,7 +179,7 @@
   --mail-highlight-green: #bbf7d0;
   --mail-highlight-blue: #bfdbfe;
 }
-.dark .mail-body-editor {
+.dark {
   --mail-gray: #cbd5e1;
   --mail-red: #fca5a5;
   --mail-orange: #fdba74;
@@ -180,27 +194,27 @@
   --mail-highlight-green: #14532d;
   --mail-highlight-blue: #1e3a8a;
 }
-.mail-body-editor [data-color="gray"] { color: var(--mail-gray); }
-.mail-body-editor [data-swatch-color="gray"] { background: var(--mail-gray); }
-.mail-body-editor [data-color="red"] { color: var(--mail-red); }
-.mail-body-editor [data-swatch-color="red"] { background: var(--mail-red); }
-.mail-body-editor [data-color="orange"] { color: var(--mail-orange); }
-.mail-body-editor [data-swatch-color="orange"] { background: var(--mail-orange); }
-.mail-body-editor [data-color="yellow"] { color: var(--mail-yellow); }
-.mail-body-editor [data-swatch-color="yellow"] { background: var(--mail-yellow); }
-.mail-body-editor [data-color="green"] { color: var(--mail-green); }
-.mail-body-editor [data-swatch-color="green"] { background: var(--mail-green); }
-.mail-body-editor [data-color="blue"] { color: var(--mail-blue); }
-.mail-body-editor [data-swatch-color="blue"] { background: var(--mail-blue); }
-.mail-body-editor [data-color="purple"] { color: var(--mail-purple); }
-.mail-body-editor [data-swatch-color="purple"] { background: var(--mail-purple); }
-.mail-body-editor [data-color="pink"] { color: var(--mail-pink); }
-.mail-body-editor [data-swatch-color="pink"] { background: var(--mail-pink); }
-.mail-body-editor [data-highlight="gray"], .mail-body-editor [data-swatch-highlight="gray"] { background: var(--mail-highlight-gray); }
-.mail-body-editor [data-highlight="red"], .mail-body-editor [data-swatch-highlight="red"] { background: var(--mail-highlight-red); }
-.mail-body-editor [data-highlight="yellow"], .mail-body-editor [data-swatch-highlight="yellow"] { background: var(--mail-highlight-yellow); }
-.mail-body-editor [data-highlight="green"], .mail-body-editor [data-swatch-highlight="green"] { background: var(--mail-highlight-green); }
-.mail-body-editor [data-highlight="blue"], .mail-body-editor [data-swatch-highlight="blue"] { background: var(--mail-highlight-blue); }
+.mail-body-content [data-color="gray"] { color: var(--mail-gray); }
+.mail-color-swatch[data-swatch-color="gray"] { background: var(--mail-gray); }
+.mail-body-content [data-color="red"] { color: var(--mail-red); }
+.mail-color-swatch[data-swatch-color="red"] { background: var(--mail-red); }
+.mail-body-content [data-color="orange"] { color: var(--mail-orange); }
+.mail-color-swatch[data-swatch-color="orange"] { background: var(--mail-orange); }
+.mail-body-content [data-color="yellow"] { color: var(--mail-yellow); }
+.mail-color-swatch[data-swatch-color="yellow"] { background: var(--mail-yellow); }
+.mail-body-content [data-color="green"] { color: var(--mail-green); }
+.mail-color-swatch[data-swatch-color="green"] { background: var(--mail-green); }
+.mail-body-content [data-color="blue"] { color: var(--mail-blue); }
+.mail-color-swatch[data-swatch-color="blue"] { background: var(--mail-blue); }
+.mail-body-content [data-color="purple"] { color: var(--mail-purple); }
+.mail-color-swatch[data-swatch-color="purple"] { background: var(--mail-purple); }
+.mail-body-content [data-color="pink"] { color: var(--mail-pink); }
+.mail-color-swatch[data-swatch-color="pink"] { background: var(--mail-pink); }
+.mail-body-content [data-highlight="gray"], .mail-color-swatch[data-swatch-highlight="gray"] { background: var(--mail-highlight-gray); }
+.mail-body-content [data-highlight="red"], .mail-color-swatch[data-swatch-highlight="red"] { background: var(--mail-highlight-red); }
+.mail-body-content [data-highlight="yellow"], .mail-color-swatch[data-swatch-highlight="yellow"] { background: var(--mail-highlight-yellow); }
+.mail-body-content [data-highlight="green"], .mail-color-swatch[data-swatch-highlight="green"] { background: var(--mail-highlight-green); }
+.mail-body-content [data-highlight="blue"], .mail-color-swatch[data-swatch-highlight="blue"] { background: var(--mail-highlight-blue); }
 
 .mail-body-editor .mail-inline-image img {
   max-width: 100%;
@@ -267,3 +281,65 @@
    of height with an invisible break, so the preview must do the same or the spaces vanish there. */
 .mail-ai-preview { white-space: pre-wrap; cursor: text; }
 .mail-ai-preview p:empty { min-height: 1.5em; }
+
+/* Template variables (sending.md section 17.11). A chip is one unit: no border, a soft tint, a ring when picked. */
+.mail-body-content .mail-variable {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.3em;
+  margin: 0 0.05em;
+  padding: 0 0.4em;
+  border-radius: 0.35rem;
+  background: color-mix(in oklab, var(--primary) 12%, transparent);
+  color: var(--primary);
+  font-size: 0.92em;
+  line-height: 1.5;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 120ms ease;
+}
+.mail-body-content .mail-variable:hover { background: color-mix(in oklab, var(--primary) 18%, transparent); }
+.mail-body-content .mail-variable[data-selected] { box-shadow: 0 0 0 2px color-mix(in oklab, var(--primary) 45%, transparent); }
+/* A fallback is set: a small dot, so a list of chips shows at a glance which have one. */
+.mail-body-content .mail-variable[data-has-fallback]::after {
+  content: "";
+  width: 4px;
+  height: 4px;
+  align-self: center;
+  border-radius: 999px;
+  background: currentColor;
+  opacity: 0.55;
+}
+/* Still waiting for a value in a draft: amber, so it reads as "to do", not as formatting. */
+.mail-body-content .mail-variable[data-mode="draft"] {
+  background: color-mix(in oklab, #f59e0b 16%, transparent);
+  color: color-mix(in oklab, #b45309 85%, var(--foreground));
+}
+.dark .mail-body-content .mail-variable[data-mode="draft"] {
+  background: color-mix(in oklab, #f59e0b 20%, transparent);
+  color: #fcd34d;
+}
+.mail-body-content .mail-variable[data-mode="draft"][data-selected] { box-shadow: 0 0 0 2px color-mix(in oklab, #f59e0b 50%, transparent); }
+.mail-body-content .mail-variable-pending { font-size: 0.85em; opacity: 0.7; }
+.mail-body-content[aria-readonly="true"] .mail-variable { cursor: default; }
+
+/* A value just filled in: a short, soft highlight that fades out. */
+.mail-body-content .mail-filled-variable {
+  border-radius: 0.2rem;
+  animation: mail-filled-variable 1.6s ease-out forwards;
+}
+@keyframes mail-filled-variable {
+  0%, 35% { background: color-mix(in oklab, var(--primary) 18%, transparent); }
+  100% { background: transparent; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mail-body-content .mail-filled-variable { animation: none; }
+}
+
+/* A value that follows the recipients or the sender: a faint dotted underline,
+   so it reads as text but says it may change. */
+.mail-body-content .mail-linked-value-follows {
+  border-bottom: 1px dotted color-mix(in oklab, var(--muted-foreground) 45%, transparent);
+  cursor: help;
+}

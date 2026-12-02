@@ -25,13 +25,13 @@ function pushableClient(initial: McpStatus = { state: 'off' }) {
 afterEach(() => vi.restoreAllMocks())
 
 describe('settings dialog navigation', () => {
-  it('groups pages under headings, with 关于 in the application group', () => {
+  it('groups pages under headings, with 关于 at the foot of the navigation', () => {
     const { dialog } = renderMcp(testClient(), { section: 'general' })
     const nav = within(dialog).getByRole('navigation', { name: '设置' })
     const groups = within(nav).getAllByTestId(/^settings-nav-group-/)
     expect(groups.map((group) => group.getAttribute('data-testid'))).toEqual(['settings-nav-group-app', 'settings-nav-group-mail', 'settings-nav-group-integrations'])
     const names = (group: HTMLElement) => within(group).getAllByRole('button').map((button) => button.textContent)
-    expect(groups.map(names)).toEqual([['通用', '外观', '此刻', '快捷键', '通知', '关于'], ['发信', '签名', '联系人', '增强', '安全性', '翻译'], ['AI', 'MCP']])
+    expect(groups.map(names)).toEqual([['通用', '外观', '此刻', '快捷键', '通知'], ['发信', '联系人', '增强', '隐私与安全', '翻译'], ['AI', 'MCP']])
     expect(groups.map((group) => group.firstElementChild?.textContent)).toEqual(['应用', '邮件', '集成'])
   })
 
@@ -189,8 +189,9 @@ describe('MCP settings page', () => {
     expect(confirm).toHaveTextContent('创建、修改和删除草稿')
     expect(confirm).toHaveTextContent('直接发送邮件，无需逐封确认')
     expect(confirm).toHaveTextContent('已读和星标会尝试同步到服务器')
+    expect(confirm).toHaveTextContent('移动会写回服务器')
     expect(confirm).toHaveTextContent('归档仅在本机生效')
-    expect(confirm).toHaveTextContent('不能删除邮件')
+    expect(confirm).toHaveTextContent('不能删除收到的邮件')
     expect(confirm).toHaveTextContent('同一系统用户下的程序都可连接')
     expect(confirm).toHaveTextContent('读取本机文件作为附件')
     expect(confirm).toHaveTextContent('随时在这里关闭')

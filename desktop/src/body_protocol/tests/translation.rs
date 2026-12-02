@@ -186,6 +186,7 @@ async fn drafts_never_carry_a_variant() {
     let draft = core
         .draft_create(
             mailx_core::CreateDraftRequest {
+                sender_address: None,
                 account_id: None,
                 to: vec![],
                 cc: vec![],
@@ -194,6 +195,7 @@ async fn drafts_never_carry_a_variant() {
                 body_html: "<p>typed text</p>".into(),
                 client_mutation_id: Uuid::new_v4().to_string(),
                 signature: None,
+                template: None,
             },
             "",
         )

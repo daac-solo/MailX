@@ -9,6 +9,8 @@ import StarterKit from '@tiptap/starter-kit'
 import { InlineImageNode, type InlineImageController } from './inline-image'
 import { isMailTextAlign } from './mail-body-format'
 import { MailTextAlignment, MailTextColor, MailTextHighlight } from './mail-body-format-extensions'
+import { FilledVariableMark, LinkedVariableMark, TemplateVariableNode, type VariableHost } from './template-variable-node'
+import { cleanFallback, isTemplateVariable } from './template-variables'
 
 /** Keep the editing schema in step with the core's outgoing HTML whitelist. */
 export function allowedMailLink(value: string): boolean {
@@ -87,10 +89,22 @@ export function filterClipboardHtml(html: string): string {
     const href = element.tagName === 'A' ? element.getAttribute('href') : null
     const start = element.tagName === 'OL' ? element.getAttribute('start') : null
     const alignment = /^(P|H[1-3])$/.test(element.tagName) ? element.getAttribute('data-align') : null
+    // A copied variable chip stays a chip (only the fixed keys); anything else in a span is just text. A filled
+    // value stays tied to its variable only while the text is still the recorded one.
+    const variable = element.tagName === 'SPAN' ? element.getAttribute('data-mailx-var') : null
+    const recorded = variable ? element.getAttribute('data-mailx-value') : null
+    const value = recorded !== null && recorded === (element.textContent ?? '') ? recorded : null
+    const fallback = variable ? element.getAttribute('data-fallback') : null
     for (const attribute of Array.from(element.attributes)) element.removeAttribute(attribute.name)
     if (href && allowedMailLink(href.trim())) element.setAttribute('href', href.trim())
     if (start && /^-?\d+$/.test(start) && Number.isSafeInteger(Number(start))) element.setAttribute('start', String(Number(start)))
     if (isMailTextAlign(alignment)) element.setAttribute('data-align', alignment)
+    if (isTemplateVariable(variable)) {
+      element.setAttribute('data-mailx-var', variable)
+      if (value !== null) element.setAttribute('data-mailx-value', value)
+      const cleaned = cleanFallback(fallback ?? '')
+      if (cleaned) element.setAttribute('data-fallback', cleaned)
+    }
     // Even valid palette names in external HTML are discarded. Color/highlight
     // only return through core-owned saved content or our formatting commands.
   }
@@ -124,7 +138,8 @@ const MailMarkdown = Markdown.extend({
   },
 })
 
-export function mailEditorOptions(images: InlineImageController | null = null): Partial<EditorOptions> {
+/** `variables` sets how template variable chips behave here; without it they show but do nothing. */
+export function mailEditorOptions(images: InlineImageController | null = null, variables: VariableHost | null = null): Partial<EditorOptions> {
   return {
     injectCSS: false,
     // Saved mail uses pre-wrap, so indentation, repeated spaces and tabs are
@@ -148,6 +163,9 @@ export function mailEditorOptions(images: InlineImageController | null = null): 
       MailLink,
       SignatureBlock,
       InlineImageNode.configure({ controller: images }),
+      TemplateVariableNode.configure({ host: variables }),
+      FilledVariableMark,
+      LinkedVariableMark,
       MailMarkdown,
       MailTextAlignment,
       MailTextColor,

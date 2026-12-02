@@ -17,6 +17,7 @@ pub mod drafts;
 pub mod error;
 pub mod events;
 mod ews;
+pub mod identities;
 mod imap;
 pub mod localization;
 pub mod mail;
@@ -53,9 +54,9 @@ pub use app::{
     TranslationCacheStats, TranslationInfo, TranslationKeyState, TranslationProxyPasswordState,
     TranslationStatus, TranslationTest, VerificationCodeCleanup, VerificationCodeCopyOutcome,
     VerificationCodeState, VerificationCodeStatus, VerifyAccountConnection, VerifyDraftConnection,
+    VerifyIdentitySmtp,
 };
 pub use app::{DiscoverEwsSettings, EwsDiscoveryStatus, EwsSettingsDiscovery};
-pub use app::triage::{TriageResult, filter_for_notification};
 pub use assistant::{
     Assistant, AssistantEvent, AssistantEventKind, CachedEmailActionItems, CachedEmailSummary,
     ChatContext, ComposeAssistState, ComposeTask, ConfirmAction, ConfirmAttachment,
@@ -80,11 +81,28 @@ pub use drafts::signatures::{
     SetAccountSignatureRequest, SetDefaultSignatureRequest, Signature, SignatureImage,
     SignaturesState, StagedSignatureImage,
 };
+pub use drafts::templates::{
+    AccountTemplateDefault, AccountTemplateMode, ApplyDraftTemplateRequest, DraftTemplateSelection,
+    MAX_TEMPLATE_HTML_BYTES, MAX_TEMPLATE_IMAGE_BYTES, MAX_TEMPLATE_IMAGES,
+    MAX_TEMPLATE_NAME_BYTES, MAX_TEMPLATES, SaveTemplateFromDraftRequest, SaveTemplateRequest,
+    SetAccountTemplateRequest, SetDefaultTemplateRequest, Template, TemplateDefault, TemplateImage,
+    TemplatesState,
+};
+pub use drafts::templates::{
+    MAX_TEMPLATE_ATTACHMENT_BYTES, MAX_TEMPLATE_ATTACHMENTS, StagedTemplateAttachment,
+    TemplateAttachment,
+};
 pub use drafts::types::*;
+pub use drafts::variables::TemplateVariable;
 pub use error::{ApiFailure, ApiResult, ApiSuccess, AppError, ErrorCode};
 pub use events::{
     CoreEvent, EmailPreviewItem, EmailPreviews, EventSink, Events, MailChangeSource,
     MailStateChangeKind, MailStateChanged, NewMail, NewMailMessage, SentCopiesChanged,
+};
+pub use identities::{
+    IdentitySignature, IdentitySmtpSummary, IdentitySmtpTarget, IdentitySuggestion,
+    IdentityTemplateDefault, MAX_IDENTITIES_PER_ACCOUNT, SaveIdentityRequest,
+    SaveIdentitySmtpRequest, SavePrimaryIdentityRequest, SenderIdentity, SetDefaultIdentityRequest,
 };
 pub use localization::{LanguagePreference, SupportedLocale};
 pub use mail::action_items::{
@@ -97,12 +115,12 @@ pub use send::types::*;
 pub use settings::{
     ActionItemSettings, AiConsent, AppSettings, AppearanceSettings, AssistantMode,
     AssistantSendMode, AssistantSettings, BadgeSettings, CloseBehavior, ComposeOpenMode,
-    ComposeSettings, FontSize, GeneralSettings, LayoutSettings, LayoutSettingsPatch, MailSettings,
-    MailTheme, MailboxLabel, McpSettings, NotificationSettings, NotificationSound, NowArrangement,
-    TriageCategory, TriageSettings,
-    NowSettings, PreviewLines, ReadingMode, RemoteImagePolicy, SecuritySettings, ServiceRoute,
-    SettingsChanged, SettingsPatch, SettingsSnapshot, SettingsStore, StartupView, SyncWindow,
-    ThemeMode, TranslationProviderId, TranslationSettings, WeekStartsOn, mail_body_css,
+    ComposeSettings, FontSize, GeneralSettings, LayoutSettings, LayoutSettingsPatch, ListDensity,
+    MailSettings, MailTheme, MailboxLabel, McpSettings, NotificationSettings, NotificationSound,
+    NowArrangement, NowSettings, PreviewLines, ReadingMode, RemoteImagePolicy, SecuritySettings,
+    ServiceRoute, SettingsChanged, SettingsPatch, SettingsSnapshot, SettingsStore, StartupView,
+    SwipeAction, SyncWindow, ThemeMode, ThreadOrder, TranslationProviderId, TranslationSettings,
+    WeekStartsOn, mail_body_css,
 };
 pub use startup::StartupStatus;
 pub use sync::backfill::{AccountBackfillTask, BackfillControlAction, BackfillPhase};

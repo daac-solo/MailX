@@ -7,7 +7,7 @@ use super::mail::Address;
 use super::spec::{Annotations, AudiencePolicy, ToolCall, ToolSpec, Tools};
 use crate::{
     CreateDraftFromRequest, CreateDraftRequest, Draft, DraftKind, DraftOrigin,
-    DraftSignatureSelection, ErrorCode, MailAddress, UpdateDraftRequest,
+    DraftSignatureSelection, DraftTemplateSelection, ErrorCode, MailAddress, UpdateDraftRequest,
 };
 
 pub const MAX_RECIPIENTS_PER_LIST: usize = 50;
@@ -24,6 +24,10 @@ const MAX_NAME_CHARS: usize = 200;
 pub struct CreateDraftInput {
     /// Id from accounts_list; choose by emailAddress. Omit for its isDefault account.
     pub account_id: Option<String>,
+    /// A concrete address matching senderAddresses from accounts_list. Omit for the
+    /// account's default address. With accountId omitted, the account that
+    /// has this address is used.
+    pub sender_address: Option<String>,
     /// Recipients, at most 50.
     #[schemars(length(max = 50))]
     pub to: Vec<Address>,
@@ -45,6 +49,12 @@ pub struct CreateDraftInput {
     pub include_signature: Option<bool>,
     /// Explicit signature id from signatures_list. Omit to use the account's default signature.
     pub signature_id: Option<String>,
+    /// Template id from templates_list; its content goes above bodyHtml.
+    /// Without it, the account's default template is used only when bodyHtml
+    /// is empty.
+    pub template_id: Option<String>,
+    /// Set to false to start without any template.
+    pub include_template: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
@@ -81,6 +91,10 @@ pub struct CreateReplyDraftInput {
     /// The message to answer or forward.
     pub email_id: String,
     pub mode: ReplyMode,
+    /// A concrete address matching the original account's senderAddresses.
+    /// Omit to answer from the address the message was sent to, else the
+    /// account's default address.
+    pub sender_address: Option<String>,
     /// Your own text, HTML, at most 200000 bytes. It is placed above the
     /// quoted original and sanitized to the composer whitelist. Omit for an
     /// empty reply. Recipients, subject and quote follow MailX's reply rules
@@ -92,6 +106,12 @@ pub struct CreateReplyDraftInput {
     pub include_signature: Option<bool>,
     /// Explicit signature id from signatures_list. Omit to use the account's default signature.
     pub signature_id: Option<String>,
+    /// Template id from templates_list; its content goes above bodyHtml.
+    /// Without it, the account's default template for this mode is used only
+    /// when bodyHtml is omitted or empty.
+    pub template_id: Option<String>,
+    /// Set to false to start without any template.
+    pub include_template: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
@@ -135,6 +155,52 @@ pub struct AccountDefaultSignatureItem {
 pub struct ListSignaturesOutput {
     pub signatures: Vec<SignatureListItem>,
     pub account_defaults: Vec<AccountDefaultSignatureItem>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ListTemplatesInput {}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TemplateListItem {
+    pub id: String,
+    pub name: String,
+    /// Subject for new mail; empty when the template sets none.
+    pub subject: String,
+    /// Single-line plain-text preview of the body.
+    pub preview: String,
+    /// Variables MailX fills in when the template is applied, such as
+    /// recipientName or today. Leave them to MailX rather than typing values.
+    pub variables: Vec<String>,
+    /// File names of the attachments the template adds to a draft.
+    pub attachments: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum TemplateKindOut {
+    New,
+    Reply,
+    ReplyAll,
+    Forward,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountDefaultTemplateItem {
+    pub account_id: String,
+    pub kind: TemplateKindOut,
+    pub template_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ListTemplatesOutput {
+    pub templates: Vec<TemplateListItem>,
+    /// The template each permitted account starts each kind of draft with;
+    /// kinds without one are omitted.
+    pub account_defaults: Vec<AccountDefaultTemplateItem>,
 }
 
 pub(super) fn register(tools: &mut Tools) {
@@ -236,6 +302,102 @@ pub(super) fn register(tools: &mut Tools) {
     .visible_to(Audience::BuiltinAgent, AudiencePolicy::DEFAULT)
     .visible_to(Audience::Mcp, AudiencePolicy::DEFAULT);
     tools.register(list_sigs, signatures_list);
+
+    let list_templates = ToolSpec::new::<ListTemplatesInput, ListTemplatesOutput>(
+        "templates_list",
+        "List email templates",
+        "List the user's saved email templates and which template each permitted account starts new mail, \
+         replies, reply-alls and forwards with. Pass a templateId or includeTemplate: false to draft_create / \
+         draft_reply to override the default. Template text is the user's own wording; fill it in rather than \
+         rewriting it.",
+        Annotations::READ_ONLY,
+    )
+    .requires(&[Action::MailRead])
+    .visible_to(Audience::BuiltinAgent, AudiencePolicy::DEFAULT)
+    .visible_to(Audience::Mcp, AudiencePolicy::DEFAULT);
+    tools.register(list_templates, templates_list);
+}
+
+fn template_selection(
+    include_template: Option<bool>,
+    template_id: Option<String>,
+) -> Result<Option<DraftTemplateSelection>, ToolError> {
+    if include_template == Some(false) {
+        if template_id.is_some() {
+            return Err(ToolError::invalid(
+                "templateId",
+                "cannot set templateId when includeTemplate is false",
+            ));
+        }
+        return Ok(Some(DraftTemplateSelection::None));
+    }
+    if let Some(id) = template_id {
+        if id.is_empty() || id.chars().count() > 64 {
+            return Err(ToolError::invalid("templateId", "invalid"));
+        }
+        return Ok(Some(DraftTemplateSelection::Specific { template_id: id }));
+    }
+    Ok(None)
+}
+
+fn one_line_preview(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(120)
+        .collect()
+}
+
+fn templates_list(
+    call: &ToolCall<'_>,
+    _input: ListTemplatesInput,
+) -> Result<ListTemplatesOutput, ToolError> {
+    let state = call.core.templates_state()?;
+    let mut account_defaults = Vec::new();
+    for account in call.core.accounts()?.list()? {
+        if call.require_account(&account.id).is_err() {
+            continue;
+        }
+        for (kind, out) in [
+            (DraftKind::New, TemplateKindOut::New),
+            (DraftKind::Reply, TemplateKindOut::Reply),
+            (DraftKind::ReplyAll, TemplateKindOut::ReplyAll),
+            (DraftKind::Forward, TemplateKindOut::Forward),
+        ] {
+            if let Some(template_id) = state.effective_template_id(&account.id, kind) {
+                account_defaults.push(AccountDefaultTemplateItem {
+                    account_id: account.id.clone(),
+                    kind: out,
+                    template_id: template_id.to_owned(),
+                });
+            }
+        }
+    }
+    let templates = state
+        .templates
+        .into_iter()
+        .map(|template| TemplateListItem {
+            preview: one_line_preview(&template.body_text),
+            variables: template
+                .variables
+                .iter()
+                .map(|v| v.key().to_owned())
+                .collect(),
+            attachments: template
+                .attachments
+                .into_iter()
+                .map(|file| file.file_name)
+                .collect(),
+            id: template.id,
+            name: template.name,
+            subject: template.subject,
+        })
+        .collect();
+    Ok(ListTemplatesOutput {
+        templates,
+        account_defaults,
+    })
 }
 
 fn origin_of(principal: &Principal) -> DraftOrigin {
@@ -300,6 +462,37 @@ fn resolve_account(
     })
 }
 
+/// A requested sending address, checked for shape only; the core checks it
+/// belongs to the account.
+fn sender_input(value: Option<String>) -> Result<Option<String>, ToolError> {
+    match value {
+        Some(address) if address.is_empty() || address.chars().count() > MAX_ADDRESS_CHARS => {
+            Err(ToolError::invalid("senderAddress", "invalid"))
+        }
+        other => Ok(other),
+    }
+}
+
+/// The permitted account that has `address` among its sending addresses.
+fn account_of_sender(call: &ToolCall<'_>, address: &str) -> Result<String, ToolError> {
+    let permitted: Vec<String> = call
+        .core
+        .account_identities()?
+        .into_iter()
+        .map(|account| account.id)
+        .filter(|id| call.ctx.grant.accounts.permits(id))
+        .collect();
+    call.core
+        .account_of_address(address, &permitted)
+        .map_err(|error| match error.code {
+            ErrorCode::Validation => ToolError::invalid(
+                "senderAddress",
+                "several accounts have this address; pass accountId as well",
+            ),
+            _ => ToolError::from(error),
+        })
+}
+
 fn signature_selection(
     include_signature: Option<bool>,
     signature_id: Option<String>,
@@ -336,14 +529,7 @@ fn signatures_list(
         .signatures
         .into_iter()
         .map(|sig| {
-            let preview: String = sig
-                .body_text
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-                .chars()
-                .take(120)
-                .collect();
+            let preview = one_line_preview(&sig.body_text);
             SignatureListItem {
                 id: sig.id,
                 name: sig.name,
@@ -401,16 +587,23 @@ fn draft_create(
         return Err(ToolError::invalid("clientMutationId", "invalid"));
     }
     let signature = signature_selection(input.include_signature, input.signature_id)?;
+    let template = template_selection(input.include_template, input.template_id)?;
     let to = addresses("to", Some(input.to))?;
     let cc = addresses("cc", input.cc)?;
     let bcc = addresses("bcc", input.bcc)?;
+    let sender_address = sender_input(input.sender_address)?;
     let default = call.default_account_id();
-    let account_id = resolve_account(call, input.account_id, &default)?;
+    let account_id = match (&input.account_id, &sender_address) {
+        // The permitted account that has this address; others look missing.
+        (None, Some(address)) => Some(account_of_sender(call, address)?),
+        _ => resolve_account(call, input.account_id, &default)?,
+    };
     if let Some(id) = &account_id {
         call.note_resource(id);
     }
     let draft = call.core.create_draft_with_origin(
         CreateDraftRequest {
+            sender_address,
             account_id,
             to,
             cc,
@@ -421,6 +614,7 @@ fn draft_create(
                 .client_mutation_id
                 .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
             signature,
+            template,
         },
         &default,
         origin_of(&call.ctx.principal),
@@ -430,7 +624,9 @@ fn draft_create(
     call.note_resource(&draft.id);
     Ok(CreateDraftOutput {
         revision: draft.revision,
-        sender_email_address: call.core.account_email_address(&draft.account_id)?,
+        sender_email_address: call
+            .core
+            .draft_sender_email_address(&draft.account_id, draft.sender_address.as_deref())?,
         draft_id: draft.id,
         account_id: draft.account_id,
         subject: draft.subject,
@@ -459,6 +655,8 @@ fn draft_reply(
         return Err(ToolError::invalid("clientMutationId", "invalid"));
     }
     let signature = signature_selection(input.include_signature, input.signature_id)?;
+    let template = template_selection(input.include_template, input.template_id)?;
+    let sender_address = sender_input(input.sender_address)?;
     // Scope first: a missing and an out-of-scope message answer identically,
     // and nothing is written before the check. The reply is sent from the
     // original's own account, which this check has just put in scope.
@@ -467,12 +665,14 @@ fn draft_reply(
     call.note_resource(&original.summary.account_id);
     let (draft, quote_truncated) = call.core.create_draft_from_reporting(
         CreateDraftFromRequest {
+            sender_address,
             email_id: input.email_id,
             kind: input.mode.into(),
             client_mutation_id: input
                 .client_mutation_id
                 .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
             signature,
+            template,
         },
         call.locale(),
         origin_of(&call.ctx.principal),
@@ -483,7 +683,9 @@ fn draft_reply(
     call.note_resource(&draft.id);
     Ok(CreateReplyDraftOutput {
         revision: draft.revision,
-        sender_email_address: call.core.account_email_address(&draft.account_id)?,
+        sender_email_address: call
+            .core
+            .draft_sender_email_address(&draft.account_id, draft.sender_address.as_deref())?,
         draft_id: draft.id,
         account_id: draft.account_id,
         subject: draft.subject,
@@ -586,6 +788,8 @@ pub struct ReadDraftOutput {
     pub to: Vec<Address>,
     pub cc: Vec<Address>,
     pub bcc: Vec<Address>,
+    /// Number of automatic Bcc addresses configured on the sending identity.
+    pub auto_bcc: usize,
     pub subject: String,
     /// Stored sanitized HTML.
     pub body_html: String,
@@ -614,6 +818,8 @@ pub struct UpdateDraftInput {
     pub subject: Option<String>,
     /// Replaces the HTML body, at most 200000 bytes; sanitized by MailX.
     pub body_html: Option<String>,
+    /// A concrete address matching the draft account's senderAddresses.
+    pub sender_address: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
@@ -724,7 +930,10 @@ fn draft_list(call: &ToolCall<'_>, input: ListDraftsInput) -> Result<ListDraftsO
     for summary in summaries {
         let locked = call.core.draft_locked(&summary.id)?;
         drafts.push(DraftListItem {
-            sender_email_address: call.core.account_email_address(&summary.account_id)?,
+            sender_email_address: call.core.draft_sender_email_address(
+                &summary.account_id,
+                summary.sender_address.as_deref(),
+            )?,
             open: call.draft_open(&summary.id),
             locked,
             to_count: summary.to.len(),
@@ -752,10 +961,22 @@ fn draft_list(call: &ToolCall<'_>, input: ListDraftsInput) -> Result<ListDraftsO
 fn draft_read(call: &ToolCall<'_>, input: DraftIdInput) -> Result<ReadDraftOutput, ToolError> {
     let draft = load_draft(call, &input.draft_id)?;
     let locked = call.core.draft_locked(&draft.id)?;
+    let identities = call
+        .core
+        .identities_of(std::slice::from_ref(&draft.account_id))?;
+    let primary = identities
+        .first()
+        .ok_or_else(|| ToolError::new(ToolErrorCode::NotFound))?;
+    let sender_email_address = draft
+        .sender_address
+        .unwrap_or_else(|| primary.address.clone());
+    let auto_bcc = crate::identities::sender_identity(&identities, &sender_email_address)
+        .map_or(0, |identity| identity.bcc.len());
     Ok(ReadDraftOutput {
-        sender_email_address: call.core.account_email_address(&draft.account_id)?,
+        sender_email_address,
         open: call.draft_open(&draft.id),
         locked,
+        auto_bcc,
         to: draft.to.into_iter().map(Address::from).collect(),
         cc: draft.cc.into_iter().map(Address::from).collect(),
         bcc: draft.bcc.into_iter().map(Address::from).collect(),
@@ -804,9 +1025,11 @@ fn draft_update(
     let to = input.to.map(|l| addresses("to", Some(l))).transpose()?;
     let cc = input.cc.map(|l| addresses("cc", Some(l))).transpose()?;
     let bcc = input.bcc.map(|l| addresses("bcc", Some(l))).transpose()?;
+    let sender_address = sender_input(input.sender_address)?;
     let current = load_draft(call, &input.draft_id)?;
     ensure_editable(call, &current.id)?;
     let updated = call.core.draft_update(UpdateDraftRequest {
+        sender_address: sender_address.map(Some),
         id: current.id,
         expected_revision: input.expected_revision,
         account_id: None,

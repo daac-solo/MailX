@@ -6,7 +6,7 @@ import { DragDropProvider } from '@dnd-kit/react'
 import { Accessibility, Feedback, PointerActivationConstraints, PointerSensor } from '@dnd-kit/dom'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { AlertCircleIcon, Attachment01Icon, MailOpen01Icon, QuillWrite01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
-import type { Account, AttachmentPolicy } from '@/generated/accounts'
+import type { Account, AttachmentPolicy, SenderIdentity } from '@/generated/accounts'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import {
   DropdownMenu,
@@ -46,10 +46,17 @@ import { extractSignatureBlock } from './draft-html'
 import { draftMentionsAttachment, foldsReplyQuote } from './reply-quote'
 import { AttachmentBar } from './attachment-bar'
 import type { MailBodyEditorHandle } from './mail-body-editor'
-import { DraftUnsavedError, fieldsAreEmpty, useDraftEditor, type SaveStatus } from './use-draft-editor'
+import { DraftUnsavedError, fieldsAreBlank, useDraftEditor, type SaveStatus } from './use-draft-editor'
+import { TemplateMenu } from './template-menu'
+import { useTemplateFollow } from './use-template-follow'
+import { useTemplates } from '@/features/settings/template-queries'
+import { pendingVariableCount } from './template-variables'
 import { useMailBodyEditor } from './mail-body-editor-loader'
 import { useBodyFocus } from './use-body-focus'
-import { SenderPicker } from './sender-picker'
+import { SenderPicker, type SenderChoice } from './sender-picker'
+import { useIdentities } from '@/features/accounts/identity-queries'
+import { aliasCredentialIssue, resolveSenderIdentity } from '@/lib/sender-identities'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { FileDropOverlay } from './file-drop-overlay'
 import { useFileDrop, type FileDrop } from './use-file-drop'
 
@@ -97,7 +104,7 @@ type ComposerProps = {
   onAskAi?: () => void
 }
 
-type ValidationKey = 'composer:validation.recipientsRequired' | 'composer:validation.invalidRecipients' | 'composer:validation.senderUnavailable' | 'composer:validation.credentials' | 'composer:validation.unsaved' | 'composer:validation.alreadyQueued'
+type ValidationKey = 'composer:validation.recipientsRequired' | 'composer:validation.invalidRecipients' | 'composer:validation.senderUnavailable' | 'composer:validation.credentials' | 'composer:validation.aliasCredentials' | 'composer:validation.unsaved' | 'composer:validation.alreadyQueued'
 type ComposerProblem = { key: ValidationKey } | { cause: unknown }
 
 const STATUS_TEXT: Record<SaveStatus, string> = { idle: '', get saved() { return t('composer:save.saved') }, get saving() { return t('composer:save.saving') }, get failed() { return t('composer:save.failed') } }
@@ -153,6 +160,8 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
   const sendRef = useRef<SendButtonHandle>(null)
   // The reminder belongs to the content it was raised for: any edit or added file withdraws it.
   const [reminderAt, setReminderAt] = useState<string | null>(null)
+  // Which reminder the row above the bar shows: a forgotten attachment, or template variables still empty.
+  const [reminderKind, setReminderKind] = useState<{ kind: 'attachment' } | { kind: 'variables'; count: number }>({ kind: 'attachment' })
 
   const suggest = useCallback((query: string, limit?: number) => client.suggestContacts(query, limit), [client])
   // Addresses in any row are not suggested again, in any row.
@@ -253,20 +262,32 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
     })
   }, [applySignature, runAttachment])
 
-  const handleAccountChange = useCallback((nextAccountId: string) => {
+  const identities = useIdentities(client).data
+  const [pendingWildcard, setPendingWildcard] = useState<SenderIdentity | null>(null)
+  const wildcard = pendingWildcard && identities?.find((row) => row.isWildcard && row.id === pendingWildcard.id
+    && row.accountId === pendingWildcard.accountId && row.address === pendingWildcard.address && (!row.hidden || pendingWildcard.hidden))
+  if (pendingWildcard && !wildcard) setPendingWildcard(null)
+  const handleSenderChange = useCallback(({ accountId: nextAccountId, senderAddress }: SenderChoice) => {
     const current = editor.latest()
-    editor.update({ accountId: nextAccountId })
+    editor.update({ accountId: nextAccountId, senderAddress })
     if (!current || manualSignatureRef.current || !signaturesState) return
     const currentBlock = extractSignatureBlock(current.bodyHtml)
     const currentInner = currentBlock?.innerHtml ?? null
     if (expectedSignatureRef.current !== undefined && currentInner !== expectedSignatureRef.current) return
+    // An alias's own signature setting comes first, then the account's (identities.md section 5).
+    const alias = resolveSenderIdentity(identities ?? [], nextAccountId, senderAddress)
     const override = signaturesState.accountDefaults.find((item) => item.accountId === nextAccountId)?.selection
     const globalDefaultId = signaturesState.signatures.find((item) => item.isDefault)?.id ?? null
-    const nextDefaultId = !override || override.mode === 'followDefault'
+    const accountDefaultId = !override || override.mode === 'followDefault'
       ? globalDefaultId
       : override.mode === 'none'
         ? null
         : override.signatureId
+    const nextDefaultId = !alias || alias.signature.mode === 'followAccount'
+      ? accountDefaultId
+      : alias.signature.mode === 'none'
+        ? null
+        : alias.signature.signatureId
     const currentSigId = currentBlock?.signatureId || null
     if (nextDefaultId === currentSigId) return
     void runAttachment(async () => {
@@ -275,11 +296,16 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
         expectedSignatureRef.current = extractSignatureBlock(updated.bodyHtml)?.innerHtml ?? null
       }
     })
-  }, [applySignature, editor, runAttachment, signaturesState])
+  }, [applySignature, editor, identities, runAttachment, signaturesState])
 
+  // An untouched draft's template follows its sender and recipients (sending.md section 17.10).
+  const templatesState = useTemplates(client).data
+  useTemplateFollow(editor, templatesState, !editor.readOnly, identities)
+
+  // Signatures and templates share the Compose page of the settings.
   const openManageSignatures = useCallback(() => {
     if (currentMenuWindow() === 'main') {
-      requestSettings({ section: 'signatures' })
+      requestSettings({ section: 'compose' })
     } else {
       void forwardMenuCommand('signatures')
     }
@@ -366,14 +392,15 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
 
   const readOnly = editor.readOnly
   const hasInvalid = [...fields.to, ...fields.cc, ...fields.bcc].some((item) => !item.valid)
-  const empty = fieldsAreEmpty(fields) && regularAttachments === 0
+  const templateFiles = editor.attachments.filter((item) => !item.inline && item.fromTemplate).length
+  const empty = fieldsAreBlank(fields, editor.templateStamp, editor.kind, templateFiles) && regularAttachments === templateFiles
   const activeSignatureBlock = extractSignatureBlock(fields.bodyHtml)
   const activeSignatureId = activeSignatureBlock?.signatureId || null
   const activeSignature = signaturesState?.signatures.find((item) => item.id === activeSignatureId) ?? null
 
   // First press of the send button: check, save, and hand back the saved revision.
-  // "仍要发送" runs it again without the forgotten-attachment check.
-  const prepare = async ({ skipAttachmentCheck = false } = {}): Promise<number | null> => {
+  // "仍要发送" runs it again without the forgotten-attachment and empty-variable checks.
+  const prepare = async ({ skipAttachmentCheck = false, skipVariableCheck = false } = {}): Promise<number | null> => {
     if (!editor.isAvailable()) return null
     setError(null)
     setReminderAt(null)
@@ -395,15 +422,21 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
       return null
     }
     const authentication = sender.authentication
-    const usable = authentication.kind === 'ewsNtlm'
+    const identity = resolveSenderIdentity(identities ?? [], sender.id, latest.senderAddress)
+    if (latest.senderAddress && !identity) {
+      setError({ key: 'composer:validation.senderUnavailable' })
+      return null
+    }
+    const usable = identity?.smtp ? aliasCredentialIssue(identity.smtp) === null : authentication.kind === 'ewsNtlm'
       ? authentication.credential.trust === 'trusted' && authentication.credential.passwordConfigured
       : authentication.smtp.trust === 'trusted' && (authentication.kind === 'password' ? authentication.smtp.passwordConfigured : authentication.state === 'connected' && authentication.smtp.credentialConfigured)
     if (!usable) {
-      setError({ key: 'composer:validation.credentials' })
+      setError({ key: identity?.smtp ? 'composer:validation.aliasCredentials' : 'composer:validation.credentials' })
       return null
     }
     if (!skipAttachmentCheck && regularAttachments === 0
       && draftMentionsAttachment(latest, editor.kind)) {
+      setReminderKind({ kind: 'attachment' })
       setReminderAt(reminderKey)
       return null
     }
@@ -411,6 +444,13 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
     if (!editor.isAvailable()) return null
     if (!ok) {
       setError({ key: 'composer:validation.unsaved' })
+      return null
+    }
+    // Saving fills in what it can (a recipient now exists); what is left still waits for the user.
+    const pending = skipVariableCheck ? 0 : pendingVariableCount(editor.latest()?.bodyHtml ?? '')
+    if (pending > 0) {
+      setReminderKind({ kind: 'variables', count: pending })
+      setReminderAt(reminderKey)
       return null
     }
     // Pictures whose attachment is gone are left out of the sent mail; say so, but let the send go on.
@@ -462,7 +502,9 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
   const failedSave = editor.status === 'failed'
   const problemText = error ? ('key' in error ? t(error.key) : errorText(error.cause)) : null
   const recipients = [...fields.to, ...fields.cc, ...fields.bcc]
-  const collapsed = body.active && recipients.length > 0 && !hasInvalid && !error
+  const collapsed = body.active && recipients.length > 0 && !hasInvalid && !error && !wildcard
+  const senderIdentity = resolveSenderIdentity(identities ?? [], fields.accountId, fields.senderAddress)
+  const autoBcc = senderIdentity?.bcc ?? []
   const reminder = reminderAt === reminderKey && !error && !hasInvalid
   const summary = headerSummary(account?.displayName ?? fields.accountId, recipients)
   const grid = cn('grid', userActed && !reducedMotion && 'transition-[grid-template-rows] duration-150 ease-out')
@@ -507,9 +549,19 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
               >
                 <div className="flex items-center gap-2 rounded-lg py-1 pl-2 pr-[calc(var(--composer-actions,0px)+0.5rem)]">
                   <span id="composer-from-label" className="w-14 shrink-0 text-xs leading-6 text-muted-foreground">{t('composer:field.from')}</span>
-                  <div className="-ml-2 flex min-w-0 flex-1 items-center">
-                    <SenderPicker accounts={accounts} value={fields.accountId} disabled={readOnly} labelId="composer-from-label"
-                      onChange={handleAccountChange} onFocus={leaveBody} />
+                  <div className="-ml-2 flex min-w-0 flex-1 flex-col items-start gap-0.5">
+                    <SenderPicker accounts={accounts} identities={identities} value={{ accountId: fields.accountId, senderAddress: fields.senderAddress }}
+                      current={senderIdentity} wildcard={wildcard ?? undefined} onWildcardChange={setPendingWildcard}
+                      disabled={readOnly} labelId="composer-from-label" onChange={handleSenderChange} onFocus={leaveBody} />
+                    {!wildcard && !collapsed && autoBcc.length > 0 && (
+                      <Tooltip>
+                        <TooltipTrigger type="button" className="max-w-full truncate rounded px-2 text-left text-xs text-muted-foreground focus-visible:outline-ring">
+                          {autoBcc.length === 1 ? t('composer:field.autoBccAddress', { address: autoBcc[0] })
+                            : t('composer:field.autoBccCount', { count: autoBcc.length })}
+                        </TooltipTrigger>
+                        <TooltipContent className="block break-all">{autoBcc.join(', ')}</TooltipContent>
+                      </Tooltip>
+                    )}
                   </div>
                   {origin && <span className="shrink-0 truncate text-xs text-muted-foreground">{origin}</span>}
                 </div>
@@ -595,14 +647,21 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
       />
       {/* Its own row above the bar, so the whole sentence fits and the bar's buttons never move (sending.md section 17.6). */}
       {reminder && (
-        <div role="alert" data-slot="attachment-reminder"
+        <div role="alert" data-slot={reminderKind.kind === 'attachment' ? 'attachment-reminder' : 'variable-reminder'}
           className="mx-3 flex shrink-0 animate-in flex-wrap items-center gap-x-1 gap-y-0.5 rounded-lg bg-muted/50 py-1 pr-1 pl-3 text-xs duration-150 fade-in-0 motion-reduce:animate-none">
-          <span className="mr-1">{t('composer:notice.attachmentMentioned')}</span>
+          <span className="mr-1">
+            {reminderKind.kind === 'attachment' ? t('composer:notice.attachmentMentioned') : t('composer:notice.pendingVariables', { count: reminderKind.count })}
+          </span>
           <span className="flex items-center gap-1">
-            <Button type="button" variant="ghost" size="sm" className="hover:bg-muted" disabled={readOnly || busy || editor.attaching}
-              onClick={() => void runAttachment(addAttachments)}>{t('composer:notice.addAttachment')}</Button>
+            {reminderKind.kind === 'attachment' ? (
+              <Button type="button" variant="ghost" size="sm" className="hover:bg-muted" disabled={readOnly || busy || editor.attaching}
+                onClick={() => void runAttachment(addAttachments)}>{t('composer:notice.addAttachment')}</Button>
+            ) : (
+              <Button type="button" variant="ghost" size="sm" className="hover:bg-muted" disabled={readOnly || busy}
+                onClick={() => { setReminderAt(null); bodyRef.current?.focusPendingVariable() }}>{t('composer:notice.fillNow')}</Button>
+            )}
             <Button type="button" variant="ghost" size="sm" className="hover:bg-muted" disabled={readOnly || busy}
-              onClick={() => sendRef.current?.prepare(() => prepare({ skipAttachmentCheck: true }))}>{t('composer:notice.sendAnyway')}</Button>
+              onClick={() => sendRef.current?.prepare(() => prepare({ skipAttachmentCheck: true, skipVariableCheck: reminderKind.kind === 'variables' }))}>{t('composer:notice.sendAnyway')}</Button>
           </span>
         </div>
       )}
@@ -619,6 +678,14 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
           <HugeiconsIcon icon={Attachment01Icon} className="size-4 shrink-0" aria-hidden="true" />
           <span>{t('composer:attachment.button')}</span>
         </Button>
+        <TemplateMenu
+          client={client}
+          draftId={draftId}
+          editor={editor}
+          disabled={!canAttach}
+          run={runAttachment}
+          onManage={openManageSignatures}
+        />
         <DropdownMenu>
           <DropdownMenuTrigger
             render={
@@ -686,8 +753,8 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
           {t('composer:action.discard')}</Button>
         <SendButton
           subjectEmpty={!fields.subject.trim()}
-          disabled={readOnly || busy || editor.attaching || confirmDiscard}
-          resetToken={editor.changeToken}
+          disabled={readOnly || busy || editor.attaching || confirmDiscard || Boolean(wildcard)}
+          resetToken={wildcard?.id ?? editor.changeToken}
           onPrepare={prepare}
           onConfirm={send}
           controlRef={sendRef}

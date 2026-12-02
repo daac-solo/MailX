@@ -5,7 +5,7 @@ import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { ArrowLeft01Icon, InboxIcon, Search01Icon } from '@hugeicons/core-free-icons'
-import type { Account, EmailSummary, MailboxLabel, PreviewLines, WeekStartsOn } from '@/generated/accounts'
+import type { Account, EmailSummary, ListDensity, MailboxLabel, PreviewLines, WeekStartsOn } from '@/generated/accounts'
 import { Button } from '@/components/ui/button'
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { ScrollArea } from '@/components/ui/scroll-area'
@@ -15,6 +15,7 @@ import { useDelayedFlag } from '@/hooks/use-delayed-flag'
 import { anchorContextMenuAt } from '@/lib/context-menu-anchor'
 import { cn } from '@/lib/utils'
 import { dateGroupBoundaries, emailDateGroup, formatGroupedListTime, type DateGroup } from './date-groups'
+import { resolveSwipeAction, useInboxSwipe, type InboxSwipe } from './inbox-swipe'
 import { EmailCard, type RowClick } from './email-card'
 import { EmailContextMenuContent } from './email-context-menu'
 import type { EmailMenuCallbacks, MoveMenu, RespondKind } from './email-menu-actions'
@@ -57,6 +58,7 @@ export type HistoryCoveragePrompt = {
 }
 
 type EmailListProps = Pick<EmailMenuCallbacks, 'onViewContact' | 'onAggregate' | 'isAggregated'> & {
+  swipe?: InboxSwipe
   moving?: MoveMenu
   title: string
   /** The account owning this folder or local archive, shown beside the title. */
@@ -88,6 +90,8 @@ type EmailListProps = Pick<EmailMenuCallbacks, 'onViewContact' | 'onAggregate' |
   /** Messages in scope whose body is in the local search index; shown as a hint while searching. */
   indexedBodies?: number
   selectedId: string | null
+  /** Row vertical spacing and padding, from the appearance settings. */
+  listDensity?: ListDensity
   /** Lines of body preview per row, from the appearance settings. */
   previewLines: PreviewLines
   mailboxLabel?: MailboxLabel
@@ -134,7 +138,7 @@ export function EmailList(props: EmailListProps) {
       onValueChange={(value) => onFilterChange(value as ListFilter)}
       className="flex h-full min-h-0 flex-col gap-0"
     >
-      <div className="flex h-10 shrink-0 items-center gap-2 px-3">
+      <div className="flex h-12 shrink-0 items-center gap-2 px-3">
         {selecting && selection && selectionActions ? (
           <>
             <h1 className="sr-only">{title}</h1>
@@ -144,7 +148,7 @@ export function EmailList(props: EmailListProps) {
           <>
             {contact ? <ContactTitle contact={contact} /> : (
               <div className="flex min-w-0 flex-1 items-baseline gap-2">
-                <h1 className="truncate text-base font-medium">{title}</h1>
+                <h1 className="truncate text-base font-semibold">{title}</h1>
                 {accountName && <span className="max-w-1/2 truncate text-xs font-normal text-muted-foreground">{accountName}</span>}
               </div>
             )}
@@ -210,17 +214,18 @@ function useSelectionKeys(selection: ListSelection | undefined, actions: Selecti
   }, [exit, selectAll])
 }
 
-function EmailRows({ moving, contact, initialScrollTop, onScrollOffset, onViewContact, onAggregate, isAggregated, sentView = false, emails, accounts, loading, syncStatus, error, filter, search, hasDateFilter, onDateGroup, indexedBodies = 0, selectedId, previewLines, mailboxLabel, groupByDate = true, weekStartsOn = 'monday', onRequestPreviews, verification, onFlag, onArchive, onDelete, onRemoveLocal, canArchive, onRespond, onSelect, hasMore, loadingMore, refreshing, stale, loadMoreError, onLoadMore, selection, reveal, historyCoverage }: EmailListProps) {
+function EmailRows({ swipe, moving, contact, initialScrollTop, onScrollOffset, onViewContact, onAggregate, isAggregated, sentView = false, emails, accounts, loading, syncStatus, error, filter, search, hasDateFilter, onDateGroup, indexedBodies = 0, selectedId, listDensity = 'default', previewLines, mailboxLabel, groupByDate = true, weekStartsOn = 'monday', onRequestPreviews, verification, onFlag, onArchive, onDelete, onRemoveLocal, canArchive, onRespond, onSelect, hasMore, loadingMore, refreshing, stale, loadMoreError, onLoadMore, selection, reveal, historyCoverage }: EmailListProps) {
   useTranslation()
+  const metrics = DENSITY_METRICS[listDensity]
   const pending = loading && emails.length === 0
   const showSkeleton = useDelayedFlag(pending)
   if (pending || showSkeleton) {
     // Nothing for the first moments: local data usually arrives before a
     // placeholder would be worth showing, and a flash is worse than a blink of blank.
     return showSkeleton ? (
-      <div className="flex animate-in flex-col gap-2 px-3 pt-3 duration-150 fade-in-0" role="status" aria-label={t('mail:loadingMail')}>
+      <div className={cn('flex animate-in flex-col px-3 pt-3 duration-150 fade-in-0', metrics.skeletonGap)} role="status" aria-label={t('mail:loadingMail')}>
         {Array.from({ length: 6 }, (_, index) => (
-          <Skeleton key={index} className="h-20 w-full" />
+          <Skeleton key={index} className={cn('w-full', metrics.skeletonHeight)} />
         ))}
       </div>
     ) : <div className="min-h-0 flex-1" />
@@ -280,10 +285,10 @@ function EmailRows({ moving, contact, initialScrollTop, onScrollOffset, onViewCo
   }
   return (
     <VirtualRows
-      sentView={sentView} emails={emails} accounts={accounts} stale={stale} selectedId={selectedId} previewLines={previewLines} mailboxLabel={mailboxLabel} onRequestPreviews={onRequestPreviews}
+      sentView={sentView} emails={emails} accounts={accounts} stale={stale} selectedId={selectedId} listDensity={listDensity} previewLines={previewLines} mailboxLabel={mailboxLabel} onRequestPreviews={onRequestPreviews}
       groupByDate={groupByDate} weekStartsOn={weekStartsOn}
       onFlag={onFlag} onArchive={onArchive} onDelete={onDelete} onRemoveLocal={onRemoveLocal} canArchive={canArchive} onRespond={onRespond}
-      moving={moving}
+      swipe={swipe} moving={moving}
       hasMore={hasMore} loadingMore={loadingMore} refreshing={refreshing} loadMoreError={loadMoreError}
       windowCapped={syncStatus.windowCapped} searchHint={search ? t('mail:searchedBodies', { count: indexedBodies }) : null} onSelect={onSelect} onLoadMore={onLoadMore}
       selection={selection}
@@ -296,14 +301,24 @@ function EmailRows({ moving, contact, initialScrollTop, onScrollOffset, onViewCo
   )
 }
 
-// Every row has the same height for a given preview setting (sender and subject are
-// single-line, the preview slot is reserved), so the virtualizer can be told exactly.
-// Row: py-2.5 (1.25rem) + sender line text-sm (1.25rem) + gap-1 (0.25rem) + subject
-// line text-xs (1rem) = 3.75rem; with a preview, gap-2 (0.5rem) + one 1rem per line.
+// Every row has the same height for a given density + preview setting (sender and
+// subject are single-line, the preview slot is reserved), so the virtualizer can be told
+// exactly: row vertical padding + sender text-sm (1.25rem) + header gap + subject
+// text-xs (1rem); with a preview, preview gap + one 1rem per line.
 const PREVIEW_ROWS: Record<PreviewLines, number> = { none: 0, one: 1, two: 2, three: 3 }
+const DENSITY_METRICS: Record<ListDensity, {
+  baseRem: number
+  previewGapRem: number
+  rowGap: number
+  skeletonGap: string
+  skeletonHeight: string
+}> = {
+  compact: { baseRem: 3.125, previewGapRem: 0.125, rowGap: 2, skeletonGap: 'gap-0.5', skeletonHeight: 'h-16' },
+  default: { baseRem: 3.375, previewGapRem: 0.25, rowGap: 4, skeletonGap: 'gap-1', skeletonHeight: 'h-[74px]' },
+  comfortable: { baseRem: 4, previewGapRem: 0.5, rowGap: 8, skeletonGap: 'gap-2', skeletonHeight: 'h-20' },
+}
 const DATE_HEADING_REM = 1.25 // h-5
-const ROW_GAP = 8
-const LIST_PADDING = 16
+const LIST_PADDING = 12
 const OVERSCAN = 8
 /** Ask for the next page once the last visible row is this close to the end. */
 const LOAD_MORE_THRESHOLD = 10
@@ -335,6 +350,7 @@ type VirtualRowsProps = {
   accounts: Account[] | null
   stale: boolean
   selectedId: string | null
+  listDensity: ListDensity
   previewLines: PreviewLines
   mailboxLabel?: MailboxLabel
   groupByDate: boolean
@@ -365,10 +381,11 @@ type VirtualRowsProps = {
   historyCoverage?: HistoryCoveragePrompt
   hasDateFilter?: boolean
   onDateGroup?: (group: SearchableDateGroup) => void
+  swipe?: InboxSwipe
   moving?: MoveMenu
 } & Pick<EmailMenuCallbacks, 'onViewContact' | 'onAggregate' | 'isAggregated'>
 
-function VirtualRows({ moving, sentView, emails, accounts, stale, selectedId, previewLines, mailboxLabel, groupByDate, weekStartsOn, onRequestPreviews, verification, onFlag, onArchive, onDelete, onRemoveLocal, canArchive, onRespond, hasMore, loadingMore, refreshing, loadMoreError, windowCapped, searchHint, onSelect, onLoadMore, selection, viewingContact, onViewContact, onAggregate, isAggregated, initialScrollTop, onScrollOffset, reveal, historyCoverage, hasDateFilter, onDateGroup }: VirtualRowsProps) {
+function VirtualRows({ swipe, moving, sentView, emails, accounts, stale, selectedId, listDensity, previewLines, mailboxLabel, groupByDate, weekStartsOn, onRequestPreviews, verification, onFlag, onArchive, onDelete, onRemoveLocal, canArchive, onRespond, hasMore, loadingMore, refreshing, loadMoreError, windowCapped, searchHint, onSelect, onLoadMore, selection, viewingContact, onViewContact, onAggregate, isAggregated, initialScrollTop, onScrollOffset, reveal, historyCoverage, hasDateFilter, onDateGroup }: VirtualRowsProps) {
   const { i18n } = useTranslation()
   const dates = useDateBoundaries(weekStartsOn)
   const boundaries = groupByDate ? dates : null
@@ -400,6 +417,16 @@ function VirtualRows({ moving, sentView, emails, accounts, stale, selectedId, pr
   // Old rows of the previous mailbox, and selection mode (whose header holds the
   // batch actions), offer no per-message menu.
   const menuDisabled = stale || Boolean(selection?.active)
+  const swipeEnabled = Boolean(swipe && (swipe.swipeLeft !== 'none' || swipe.swipeRight !== 'none') && !menuDisabled && !menuOpenId)
+  const swipeAction = (email: EmailSummary, side: 'left' | 'right') => swipe && swipeEnabled
+    ? resolveSwipeAction(email, side === 'left' ? swipe.swipeLeft : swipe.swipeRight,
+      { onFlag, onArchive, canArchive, onDelete }, swipe.onReaderAction)
+    : undefined
+  useInboxSwipe(viewportRef, swipeEnabled, (id, side) => {
+    const index = rowIndexes.get(id)
+    const row = index === undefined ? undefined : rows[index]
+    return row && 'email' in row ? swipeAction(row.email, side) : undefined
+  })
   // The selected, the focused and the menu's row stay mounted however far they
   // scroll away, so the open message keeps its highlight, keyboard focus is never
   // dropped and the menu never loses its row.
@@ -415,7 +442,8 @@ function VirtualRows({ moving, sentView, emails, accounts, stale, selectedId, pr
     (range: Range) => [...new Set([...defaultRangeExtractor(range), ...pinned])].sort((a, b) => a - b),
     [pinned],
   )
-  const emailRem = 3.75 + (previewLines === 'none' ? 0 : 0.5 + PREVIEW_ROWS[previewLines])
+  const metrics = DENSITY_METRICS[listDensity]
+  const emailRem = metrics.baseRem + (previewLines === 'none' ? 0 : metrics.previewGapRem + PREVIEW_ROWS[previewLines])
   const estimateSize = (index: number) => rootPixels('heading' in rows[index] ? DATE_HEADING_REM : emailRem)
   // The React Compiler cannot memoize the virtualizer, which is fine: nothing here relies on it.
   // eslint-disable-next-line react-hooks/incompatible-library
@@ -426,7 +454,7 @@ function VirtualRows({ moving, sentView, emails, accounts, stale, selectedId, pr
     estimateSize,
     // A row that is not laid out (zero height) keeps the estimate instead of collapsing.
     measureElement: (element) => element.getBoundingClientRect().height || estimateSize(Number(element.dataset.index)),
-    gap: ROW_GAP,
+    gap: metrics.rowGap,
     paddingStart: LIST_PADDING,
     paddingEnd: LIST_PADDING,
     overscan: OVERSCAN,
@@ -447,7 +475,7 @@ function VirtualRows({ moving, sentView, emails, accounts, stale, selectedId, pr
       if (index !== undefined && row && 'email' in row) {
         const mailDelta = row.position - previous.position
         const headingDelta = index - previous.index - mailDelta
-        offset += mailDelta * (rootPixels(emailRem) + ROW_GAP) + headingDelta * (rootPixels(DATE_HEADING_REM) + ROW_GAP)
+        offset += mailDelta * (rootPixels(emailRem) + metrics.rowGap) + headingDelta * (rootPixels(DATE_HEADING_REM) + metrics.rowGap)
         virtualizer.scrollToOffset(offset)
       }
     }
@@ -480,11 +508,11 @@ function VirtualRows({ moving, sentView, emails, accounts, stale, selectedId, pr
     return () => viewport.removeEventListener('scroll', onScroll)
   }, [onScrollOffset])
 
-  // Row heights follow the preview setting and the root font size (rem), so a change
-  // to either drops the cached sizes.
+  // Row heights follow density, preview setting and root font size (rem), so a change
+  // to any of them drops the cached sizes.
   useEffect(() => {
     virtualizer.measure()
-  }, [virtualizer, previewLines])
+  }, [virtualizer, listDensity, previewLines])
   useEffect(() => {
     let fontSize = getComputedStyle(document.documentElement).fontSize
     const observer = new MutationObserver(() => {
@@ -552,7 +580,7 @@ function VirtualRows({ moving, sentView, emails, accounts, stale, selectedId, pr
   return (
     <ScrollArea
       viewportRef={viewportRef}
-      className="min-h-0 flex-1 [&_[data-slot=scroll-area-viewport]]:!overflow-x-hidden [&_[data-slot=scroll-area-viewport]>div]:!block"
+      className="min-h-0 flex-1 [&_[data-slot=scroll-area-viewport]]:!overflow-x-hidden [&_[data-slot=scroll-area-viewport]]:overscroll-x-contain [&_[data-slot=scroll-area-viewport]>div]:!block"
     >
       {searchHint && (
         <p ref={searchHintRef} className="px-4 pt-3 text-xs text-muted-foreground">
@@ -570,7 +598,7 @@ function VirtualRows({ moving, sentView, emails, accounts, stale, selectedId, pr
           aria-busy={stale || undefined}
           style={{ height: virtualizer.getTotalSize() }}
           className={cn(
-            'relative animate-in px-3 duration-150 fade-in-0 transition-opacity',
+            'relative px-3 transition-opacity duration-150',
             stale && 'pointer-events-none opacity-50',
           )}
           onFocus={(event) => {
@@ -598,7 +626,7 @@ function VirtualRows({ moving, sentView, emails, accounts, stale, selectedId, pr
         >
           {virtualItems.map((item) => {
             const row = rows[item.index]
-            const style = { transform: `translateY(${item.start}px)` }
+            const style = { transform: `translateY(${Math.round(item.start)}px)` }
             if ('heading' in row) {
               const group = row.heading
               const label = t(DATE_GROUP_LABELS[group])
@@ -629,6 +657,7 @@ function VirtualRows({ moving, sentView, emails, accounts, stale, selectedId, pr
                 sentView={sentView}
                 account={accounts?.find((account) => account.id === email.accountId) ?? null}
                 selected={!email.senderGroup && email.id === selectedId}
+                listDensity={listDensity}
                 previewLines={previewLines}
                 mailboxLabel={mailboxLabel}
                 onFlag={onFlag}
@@ -639,6 +668,7 @@ function VirtualRows({ moving, sentView, emails, accounts, stale, selectedId, pr
                 verification={verification}
                 selectionMode={selection?.active ?? false}
                 picked={selection?.isSelected(email.id) ?? false}
+                swipes={swipeEnabled ? { left: swipeAction(email, 'left'), right: swipeAction(email, 'right') } : undefined}
                 menuOpen={email.id === menuOpenId}
                 onSelect={(intent) => clickRow(email, intent)}
               />

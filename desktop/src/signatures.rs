@@ -52,7 +52,7 @@ impl StagedSignaturePreviews {
         }
     }
 
-    fn get(&self, id: &str) -> Option<Vec<u8>> {
+    pub(crate) fn get(&self, id: &str) -> Option<Vec<u8>> {
         self.inner
             .lock()
             .ok()
@@ -191,7 +191,7 @@ pub(crate) async fn signatures_set_account_default(
     Ok(respond(result))
 }
 
-fn read_bounded(path: &Path, max_bytes: u64) -> Result<(String, Vec<u8>), AppError> {
+pub(crate) fn read_bounded(path: &Path, max_bytes: u64) -> Result<(String, Vec<u8>), AppError> {
     let name = path
         .file_name()
         .and_then(|n| n.to_str())

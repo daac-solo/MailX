@@ -24,7 +24,9 @@
     "addAttachment": "添加附件",
     "sendAnyway": "仍要发送",
     "foldersSkipped_other": "文件夹不能作为附件，已跳过 {{count}} 个",
-    "imagesAttachedInstead_other": "{{count}} 张图片无法放进正文，已作为附件添加"
+    "imagesAttachedInstead_other": "{{count}} 张图片无法放进正文，已作为附件添加",
+    "pendingVariables_other": "还有 {{count}} 处没填",
+    "fillNow": "去填写"
   },
   "draft": {
     "createdViaMcp": "由 MCP 创建",
@@ -40,10 +42,12 @@
     "deleteDescription": "草稿会从这台电脑上删除，无法恢复。"
   },
   "validation": {
+    "wildcardLocal": "请输入有效的 @ 前地址。",
     "recipientsRequired": "请至少填写一个收件人。",
     "invalidRecipients": "有收件人地址无效，请修改或移除标红的地址。",
     "senderUnavailable": "发件账号不可用，请重新选择。",
     "credentials": "该账号的发信凭证需要重新确认，请先在主窗口的账号设置中处理。",
+    "aliasCredentials": "请在主窗口的「账号 → 发件地址」中检查这个别名的发信服务器密码。",
     "unsaved": "草稿尚未保存成功，暂时不能发送。",
     "alreadyQueued": "这封邮件已经在发送队列中。",
     "invalidAddress": "有收件人地址无效"
@@ -57,6 +61,10 @@
     "subject": "主题",
     "body": "正文",
     "chooseSender": "选择发件账号",
+    "wildcardLocal": "@ 前的地址",
+    "autoBccAddress": "将自动密送给 {{address}}",
+    "wildcardOption": "任意地址@{{domain}}",
+    "autoBccCount": "将自动密送给 {{count}} 个地址",
     "fromAccount": "发件人：{{name}}",
     "ccShortcut": "抄送（{{mod}}+Alt+C）",
     "bccShortcut": "密送（{{mod}}+Alt+B）"
@@ -215,6 +223,34 @@
     "unknown": "需要确认",
     "canceled": "已撤销"
   },
+  "sentCopy": {
+    "label": "已发送副本",
+    "notNeeded": "MailX 未保存到服务器",
+    "pending": "正在保存",
+    "written": "已保存",
+    "failed": "保存失败",
+    "retry": "重试",
+    "reason": {
+      "noFolder": "没有找到已发送文件夹。",
+      "folderUnavailable": "目标文件夹已删除或无法存入邮件。",
+      "sourceChanged": "账号的收信来源已更换。",
+      "connectionChanged": "账号的连接设置已更改。",
+      "credentialMissing": "缺少收信凭证，请检查账号设置。",
+      "credentialUntrusted": "请在账号设置中重新确认收信凭证。",
+      "authentication": "收信服务器拒绝登录，请检查账号设置。",
+      "certificate": "无法验证收信服务器的证书。",
+      "tlsVerification": "无法与收信服务器建立安全连接。",
+      "network": "无法连接收信服务器。",
+      "proxy": "无法连接代理服务器。",
+      "timeout": "收信服务器响应超时。",
+      "serverRejected": "收信服务器拒绝保存副本。",
+      "protocol": "收信服务器返回了无法识别的回复。",
+      "messageTooLarge": "邮件超过收信服务器允许的大小。",
+      "snapshotMissing": "无法读取本机保存的邮件副本。",
+      "storageUnavailable": "本机存储暂不可用。",
+      "unknown": "原因不明。"
+    }
+  },
   "reason": {
     "connect": "无法连接发信服务器",
     "proxy": "代理暂时不可用",
@@ -228,6 +264,7 @@
     "authUnavailable": "发信服务器不支持 MailX 可用的登录方式",
     "authRejected": "发信服务器拒绝了账号登录，请检查密码或授权码",
     "messageTooLarge": "邮件超过发信服务器允许的大小",
+    "senderRejected": "发信服务器不接受这个发件地址，请确认已在邮箱服务商那里开通",
     "credentialUntrusted": "发信凭证需要重新确认，请在账号设置中处理",
     "credentialMissing": "没有找到发信密码，请在账号设置中重新输入",
     "secretStore": "系统凭据库暂时不可用",
@@ -273,7 +310,8 @@
     "overCount_other": "最多只能添加 {{count}} 个附件，请移除部分后再发送。",
     "serverHint": "发信服务器可能拒收超过约 {{limit}} MB 的邮件。",
     "dropHere": "松开以添加附件",
-    "dropInline": "松开以插入到正文"
+    "dropInline": "松开以插入到正文",
+    "fromTemplate": "模板"
   },
   "signature": {
     "button": "签名",
@@ -281,6 +319,34 @@
     "manage": "管理签名…",
     "choose": "选择签名",
     "current": "当前签名：{{name}}"
+  },
+  "template": {
+    "button": "模板",
+    "choose": "选择模板",
+    "current": "当前模板：{{name}}",
+    "none": "不使用模板",
+    "empty": "还没有模板",
+    "saveAs": "存为模板…",
+    "manage": "管理模板…",
+    "replaceTitle": "替换已写的内容？",
+    "replaceDescription": "套用“{{name}}”会替换你写的正文，签名和引用的原文不变。",
+    "clearTitle": "清除已写的内容？",
+    "clearDescription": "你写的正文会被清除，签名和引用的原文不变。",
+    "replace": "替换",
+    "clear": "清除",
+    "saveTitle": "存为模板",
+    "saveDescriptionNew": "保存主题和签名以上的正文，图片一起保存。",
+    "saveDescriptionReply": "保存签名和引用原文以上的正文，图片一起保存。",
+    "nameLabel": "模板名称",
+    "namePlaceholder": "例如：周报",
+    "save": "保存",
+    "saving": "正在保存…",
+    "cancel": "取消",
+    "saved": "已存为模板“{{name}}”",
+    "nameRequired": "请输入模板名称。",
+    "replaceDescriptionWithFiles": "套用“{{name}}”会替换你写的正文和模板带来的附件，签名和引用的原文不变。",
+    "clearDescriptionWithFiles": "你写的正文和模板带来的附件会被清除，签名和引用的原文不变。",
+    "includeAttachments_other": "包括附件（{{count}} 个）"
   },
   "ai": {
     "button": "AI 写作",
@@ -334,7 +400,51 @@
     "consent": "AI 写作需要把这份草稿和它回复的邮件发送给 {{service}}。",
     "failed": "没能完成",
     "blockedImage": "选中的内容里有图片，图片不会送去改写。请只选中文字。",
+    "blockedVariable": "选中的内容里有待填的变量，改写会丢掉它们。先填好变量，或只选中其余文字。",
     "blockedQuote": "引用的原邮件不会送去改写。请只选中你自己写的部分。",
     "blockedEmpty": "还没有可以改写的内容。"
+  },
+  "variable": {
+    "insert": "插入变量",
+    "menu": "变量",
+    "pending": "待填",
+    "pendingLabel": "{{name}}，待填",
+    "label": "变量：{{name}}",
+    "labelWithFallback": "变量：{{name}}，拿不到时用“{{fallback}}”",
+    "fallbackHint": "拿不到时用：{{fallback}}",
+    "fallbackTitle": "{{name}}的默认文字",
+    "fillTitle": "填写{{name}}",
+    "fallbackLabel": "拿不到时用",
+    "fallbackPlaceholder": "例如：您好",
+    "fallbackHelp": "比如还没填收件人时，先用这段文字。不填则留空。",
+    "fillLabel": "填写{{name}}",
+    "fill": "填入",
+    "name": {
+      "recipientName": "收件人姓名",
+      "recipientEmail": "收件人邮箱",
+      "myName": "我的名字",
+      "myEmail": "我的邮箱",
+      "today": "今天日期",
+      "originalSender": "原发件人",
+      "originalSubject": "原邮件主题",
+      "originalDate": "原邮件日期"
+    },
+    "group": {
+      "recipient": "收件人",
+      "me": "我",
+      "original": "原邮件",
+      "date": "日期"
+    },
+    "example": {
+      "recipientName": "张三",
+      "recipientEmail": "zhang@example.com",
+      "myName": "李四",
+      "myEmail": "li@example.com",
+      "originalSender": "王五",
+      "originalSubject": "项目进展",
+      "originalDate": "2026-12-01 09:30"
+    },
+    "followsRecipient": "随收件人更新，改过之后不再自动更新",
+    "followsSender": "随发件人更新，改过之后不再自动更新"
   }
 }

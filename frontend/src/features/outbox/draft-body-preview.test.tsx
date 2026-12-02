@@ -14,10 +14,10 @@ const bodyTitle = '邮件 HTML 正文'
 
 function exampleDraft(overrides: Partial<Draft> = {}): Draft {
   return {
-    id: 'draft-one', accountId: account.id, kind: 'new', origin: 'user', sourceEmailId: null,
+    id: 'draft-one', accountId: account.id, senderAddress: null, kind: 'new', origin: 'user', sourceEmailId: null,
     to: [{ name: 'Lin', address: 'lin@example.com' }], cc: [], bcc: [], subject: 'Saved draft',
     bodyHtml: '<p><strong>Rich draft content</strong></p>', bodyText: 'Rich draft content',
-    inReplyTo: null, references: null, createdAt: '2026-11-07T00:00:00Z', updatedAt: '2026-11-07T00:00:00Z',
+    inReplyTo: null, references: null, templateId: null, untouchedFingerprint: null, createdAt: '2026-11-07T00:00:00Z', updatedAt: '2026-11-07T00:00:00Z',
     revision: 2, attachments: [], ...overrides,
   }
 }
@@ -50,8 +50,8 @@ afterEach(() => {
 describe('saved draft rich body preview', () => {
   it('uses an isolated draft document and lists regular attachments separately from inline images', async () => {
     const { client, saved } = setup({ attachments: [
-      { id: 'pdf', fileName: 'proposal.pdf', mediaType: 'application/pdf', size: 2048, origin: 'user', inline: false, contentId: null },
-      { id: 'image', fileName: 'inline-chart.png', mediaType: 'image/png', size: 4096, origin: 'user', inline: true, contentId: 'chart' },
+      { id: 'pdf', fileName: 'proposal.pdf', mediaType: 'application/pdf', size: 2048, origin: 'user', inline: false, contentId: null, fromTemplate: false },
+      { id: 'image', fileName: 'inline-chart.png', mediaType: 'image/png', size: 4096, origin: 'user', inline: true, contentId: 'chart', fromTemplate: false },
     ] })
     const initial = await client.getSettings()
     client.getSettings.mockResolvedValue({ ...initial, settings: { ...initial.settings, security: { ...initial.settings.security, remoteImages: 'automatic' } } })
@@ -136,7 +136,7 @@ describe('saved draft rich body preview', () => {
   it('renders an inline-image-only draft even when its plain text is empty', async () => {
     const { client, saved } = setup({
       bodyText: '', bodyHtml: '<p><img src="cid:chart" alt="Chart"></p>',
-      attachments: [{ id: 'chart', fileName: 'chart.png', mediaType: 'image/png', size: 100, origin: 'user', inline: true, contentId: 'chart' }],
+      attachments: [{ id: 'chart', fileName: 'chart.png', mediaType: 'image/png', size: 100, origin: 'user', inline: true, contentId: 'chart', fromTemplate: false }],
     })
     render(<DraftDetail client={client} draftId={saved.current.id} accounts={[account]} onEdit={vi.fn()} onGone={vi.fn()} />)
     expect(await screen.findByTitle(bodyTitle)).toBeInTheDocument()

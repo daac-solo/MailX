@@ -175,6 +175,7 @@ async fn both_audiences_list_their_tools_with_schemas_and_limits() {
             "draft_update",
             "draft_delete",
             "signatures_list",
+            "templates_list",
             "mail_flags",
             "mail_archive",
             "accounts_refresh_sync",
@@ -184,6 +185,7 @@ async fn both_audiences_list_their_tools_with_schemas_and_limits() {
             "draft_attachments",
         ];
         if audience == Audience::Mcp {
+            expected.insert(14, "mail_move");
             expected.push("show_in_app");
         }
         expected.extend(["mail_conversation", "mail_contacts"]);
@@ -260,6 +262,7 @@ async fn list_for_hides_tools_the_grant_cannot_use() {
             "draft_list",
             "draft_read",
             "signatures_list",
+            "templates_list",
             "show_in_app",
             "mail_conversation",
             "mail_contacts",
@@ -374,10 +377,12 @@ async fn list_accounts_reports_only_scoped_accounts_without_secrets() {
         assert_eq!(
             keys,
             [
+                "defaultSenderAddress",
                 "displayName",
                 "emailAddress",
                 "id",
                 "isDefault",
+                "senderAddresses",
                 "syncStatus"
             ]
         );
@@ -1128,6 +1133,154 @@ fn file_into_trash_and_junk(f: &Fx) {
     }
 }
 
+#[tokio::test]
+async fn mcp_move_checks_scope_and_source_before_queuing_and_reports_pending() {
+    let f = fx_real(3);
+    file_into_trash_and_junk(&f);
+    let folders = f.call(&mcp(), "mail_folders", json!({})).unwrap();
+    let folder_id = |role: &str| {
+        folders["folders"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|folder| folder["role"] == role)
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let inbox = folder_id("inbox");
+    let trash = folder_id("trash");
+    let archive = folder_id("junk");
+    f.db.execute(
+        "UPDATE folders SET role = 'archive' WHERE id = ?1",
+        [&archive],
+    )
+    .unwrap();
+    let intent = |source: &str, target: &str| {
+        json!({"emailIds": [&f.emails[0]], "accountId": f.account,
+               "sourceFolderId": source, "targetFolderId": target})
+    };
+    let denied = with_grant(
+        mcp(),
+        Grant::new(AccountScope::Only(vec![]), [Action::MailMove]),
+    );
+    assert_eq!(
+        code(f.call(&denied, "mail_move", intent(&inbox, &archive))),
+        ToolErrorCode::NotFound
+    );
+    let read_only = with_grant(mcp(), Grant::new(AccountScope::All, [Action::MailRead]));
+    assert_eq!(
+        code(f.call(&read_only, "mail_move", intent(&inbox, &archive))),
+        ToolErrorCode::NotPermitted
+    );
+    assert_eq!(
+        code(f.call(&mcp(), "mail_move", intent(&trash, &archive))),
+        ToolErrorCode::InvalidInput
+    );
+    assert_eq!(
+        code(f.call(&mcp(), "mail_move", intent(&inbox, &trash))),
+        ToolErrorCode::InvalidInput
+    );
+    f.db.execute(
+        "UPDATE folders SET attributes = ?2 WHERE id = ?1",
+        params![archive, r#"["\\All"]"#],
+    )
+    .unwrap();
+    assert_eq!(
+        code(f.call(&mcp(), "mail_move", intent(&inbox, &archive))),
+        ToolErrorCode::InvalidInput
+    );
+    f.db.execute(
+        "UPDATE folders SET attributes = '[]' WHERE id = ?1",
+        [&archive],
+    )
+    .unwrap();
+    let queued = f
+        .call(&mcp(), "mail_move", intent(&inbox, &archive))
+        .unwrap();
+    assert!(queued["batchId"].is_string());
+    assert!(queued["undoUntil"].is_string());
+    let moved = f
+        .call(&mcp(), "mail_search", json!({"folderId": archive}))
+        .unwrap();
+    let email = moved["emails"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|email| email["id"] == f.emails[0])
+        .unwrap();
+    assert_eq!(email["pendingChanges"], true);
+    // The desktop only treats queued read/star writes as pending, so opening
+    // a moved message there still marks it read.
+    let detail = f.core.get_email(&f.emails[0]).unwrap().summary;
+    assert!(detail.pending_move && !detail.pending_changes);
+    let listed = f
+        .core
+        .list_emails(&crate::mail::EmailListQuery {
+            folder_id: Some(archive.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+    let listed = listed
+        .items
+        .iter()
+        .find(|item| item.id == f.emails[0])
+        .unwrap();
+    assert!(listed.pending_move && !listed.pending_changes);
+    let wire = serde_json::to_value(&detail).unwrap();
+    assert_eq!(wire["pendingChanges"], false);
+    assert!(wire.get("pendingMove").is_none());
+    f.core
+        .undo_move(queued["batchId"].as_str().unwrap())
+        .unwrap();
+    let restored = f
+        .call(&mcp(), "mail_search", json!({"folderId": inbox}))
+        .unwrap();
+    let restored = &restored["emails"][0];
+    assert_eq!(restored["folderId"], inbox);
+    assert_eq!(restored["pendingChanges"], false);
+}
+
+#[tokio::test]
+async fn queued_move_is_pending_for_mcp_but_not_for_the_desktop() {
+    let f = fx();
+    f.db.execute(
+        "INSERT INTO message_moves (message_id, batch_id, account_id, mailbox_source_id, folder_id,
+             uid_validity, uid, target_folder_id, due_at, created_at)
+         SELECT m.id, 'batch-1', m.account_id, m.mailbox_source_id, m.folder_id,
+             m.uid_validity, m.uid, m.folder_id, '2999-01-01T00:00:00.000Z', '2030-01-01T00:00:00.000Z'
+         FROM messages m WHERE m.id = ?1",
+        [&f.emails[0]],
+    )
+    .unwrap();
+    let read = f.read(&mcp(), 0, json!({})).unwrap();
+    assert_eq!(read["pendingChanges"], true);
+    let found = f.call(&mcp(), "mail_search", json!({})).unwrap();
+    let hit = found["emails"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|email| email["id"] == f.emails[0])
+        .unwrap();
+    assert_eq!(hit["pendingChanges"], true);
+    let detail = f.core.get_email(&f.emails[0]).unwrap().summary;
+    assert!(detail.pending_move && !detail.pending_changes);
+    let listed = f
+        .core
+        .list_emails(&crate::mail::EmailListQuery::default())
+        .unwrap();
+    let listed = listed
+        .items
+        .iter()
+        .find(|item| item.id == f.emails[0])
+        .unwrap();
+    assert!(listed.pending_move && !listed.pending_changes);
+    let wire = serde_json::to_value(&detail).unwrap();
+    assert_eq!(wire["pendingChanges"], false);
+    assert!(wire.get("pendingMove").is_none());
+}
+
 fn hit_ids(out: &Value) -> Vec<String> {
     let mut ids: Vec<String> = out["emails"]
         .as_array()
@@ -1598,10 +1751,12 @@ async fn reply_draft_origin_follows_the_principal_and_the_text_goes_above_the_qu
         .core
         .create_draft_from_localized(
             CreateDraftFromRequest {
+                sender_address: None,
                 email_id: f.emails[0].clone(),
                 kind: crate::DraftKind::Reply,
                 client_mutation_id: Uuid::new_v4().to_string(),
                 signature: None,
+                template: None,
             },
             crate::SupportedLocale::default(),
         )
@@ -1838,6 +1993,7 @@ fn user_draft(f: &Fx, account: &str, subject: &str) -> Draft {
     f.core
         .draft_create(
             CreateDraftRequest {
+                sender_address: None,
                 account_id: Some(account.to_string()),
                 to: vec![MailAddress {
                     name: None,
@@ -1849,6 +2005,7 @@ fn user_draft(f: &Fx, account: &str, subject: &str) -> Draft {
                 body_html: "<p>mine</p>".into(),
                 client_mutation_id: Uuid::new_v4().to_string(),
                 signature: None,
+                template: None,
             },
             account,
         )
@@ -2567,3 +2724,209 @@ async fn refresh_sync_is_scoped_and_reports_an_idle_worker_without_claiming_comp
 
 #[path = "enhancement_tests.rs"]
 mod enhancements;
+
+#[tokio::test]
+async fn alias_smtp_configuration_is_private_to_desktop() {
+    let f = fx_real(0);
+    let identities = f
+        .core
+        .identity_save(
+            serde_json::from_value(json!({
+                "accountId": f.account, "address": "sales@example.invalid"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    let id = identities
+        .iter()
+        .find_map(|identity| identity.id.as_ref())
+        .unwrap();
+    let before = f.call(&mcp(), "accounts_list", json!({})).unwrap();
+    let request = json!({
+        "accountId": f.account, "identityId": id,
+        "smtp": {"host":"private.invalid","port":465,"tls":"implicit","username":"private-login"},
+        "password":{"action":"replace","value":"private-password"}
+    });
+    let identities = f
+        .core
+        .identity_save_smtp(serde_json::from_value(request.clone()).unwrap())
+        .unwrap();
+    let summary = serde_json::to_value(
+        identities
+            .iter()
+            .find(|x| x.id.as_ref() == Some(id))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        summary["smtp"],
+        json!({
+            "host":"private.invalid","port":465,"tls":"implicit","username":"private-login",
+            "passwordConfigured":true,"trust":"trusted"
+        })
+    );
+    assert_eq!(f.call(&mcp(), "accounts_list", json!({})).unwrap(), before);
+    for command in [
+        "identities_save_smtp",
+        "identities_remove_smtp",
+        "identities_verify_smtp",
+    ] {
+        assert_eq!(
+            code(f.call(&mcp(), command, request.clone())),
+            ToolErrorCode::UnknownTool
+        );
+    }
+}
+
+#[tokio::test]
+async fn agents_can_list_and_choose_aliases_only_within_their_grant() {
+    let f = fx();
+    f.core
+        .identity_save_primary(
+            serde_json::from_value(json!({
+                "accountId": f.account, "replyTo": "reply@private.test",
+                "bcc": ["primary@private.test", "archive@private.test"],
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    let other = f.add_account();
+    for (account, address) in [
+        (&f.account, "sales@example.invalid"),
+        (&other, "other-alias@example.com"),
+    ] {
+        f.core
+            .identity_save(
+                serde_json::from_value(json!({"accountId": account, "address": address})).unwrap(),
+            )
+            .unwrap();
+    }
+    for ctx in both() {
+        let mut scoped = ctx.clone();
+        scoped.grant.accounts = AccountScope::Only(vec![f.account.clone()]);
+        let listed = f.call(&scoped, "accounts_list", json!({})).unwrap();
+        let account = &listed["accounts"][0];
+        assert_eq!(
+            account["senderAddresses"],
+            json!(["fixture@example.invalid", "sales@example.invalid"])
+        );
+        assert_eq!(account["defaultSenderAddress"], "fixture@example.invalid");
+
+        // The address alone picks its account.
+        let draft = f
+            .call(
+                &scoped,
+                "draft_create",
+                draft_input(json!({"senderAddress": "SALES@example.invalid"})),
+            )
+            .unwrap();
+        assert_eq!(draft["accountId"], json!(f.account));
+        assert_eq!(draft["senderEmailAddress"], "sales@example.invalid");
+        let read = f
+            .call(&scoped, "draft_read", json!({"draftId": draft["draftId"]}))
+            .unwrap();
+        assert_eq!(read["senderEmailAddress"], "sales@example.invalid");
+        assert_eq!(read["autoBcc"], 0);
+
+        // An alias of an account outside the grant looks like no alias at all.
+        for patch in [
+            json!({"senderAddress": "other-alias@example.com"}),
+            json!({"senderAddress": "other-alias@example.com", "accountId": f.account}),
+        ] {
+            let error = f
+                .call(&scoped, "draft_create", draft_input(patch))
+                .unwrap_err();
+            assert_eq!(error.code, ToolErrorCode::InvalidInput);
+            assert!(error.message.contains("senderAddress"), "{}", error.message);
+        }
+
+        // Switching back to the primary address through draft_update.
+        let updated = f
+            .call(
+                &scoped,
+                "draft_update",
+                json!({
+                    "draftId": draft["draftId"], "expectedRevision": draft["revision"],
+                    "senderAddress": "fixture@example.invalid",
+                }),
+            )
+            .unwrap();
+        let read = f
+            .call(
+                &scoped,
+                "draft_read",
+                json!({"draftId": updated["draftId"]}),
+            )
+            .unwrap();
+        assert_eq!(read["senderEmailAddress"], "fixture@example.invalid");
+        assert_eq!(read["autoBcc"], 2);
+        assert_eq!(read["bcc"], json!([]));
+        for output in [&listed, &read] {
+            assert!(!output.to_string().contains("@private.test"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn wildcard_senders_are_resolved_within_the_grant_and_keep_auto_bcc_private() {
+    let f = fx();
+    let other = f.add_account();
+    for (account, address) in [
+        (&f.account, "*@dept.test"),
+        (&other, "Sales@dept.test"),
+        (&other, "*@outside.test"),
+    ] {
+        f.core
+            .identity_save(
+                serde_json::from_value(json!({
+                    "accountId": account, "address": address, "bcc": ["audit@private.test"]
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+    }
+    for mut scoped in both() {
+        scoped.grant.accounts = AccountScope::Only(vec![f.account.clone()]);
+        let listed = f.call(&scoped, "accounts_list", json!({})).unwrap();
+        assert_eq!(listed["accounts"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            listed["accounts"][0]["senderAddresses"],
+            json!(["fixture@example.invalid", "*@dept.test"])
+        );
+        assert!(!listed.to_string().contains("audit@private.test"));
+        let draft = f
+            .call(
+                &scoped,
+                "draft_create",
+                draft_input(json!({"senderAddress": "Sales@dept.test"})),
+            )
+            .unwrap();
+        assert_eq!(draft["accountId"], f.account);
+        assert_eq!(draft["senderEmailAddress"], "Sales@dept.test");
+        let read = f
+            .call(&scoped, "draft_read", json!({"draftId": draft["draftId"]}))
+            .unwrap();
+        assert_eq!(read["autoBcc"], 1);
+        assert_eq!(read["bcc"], json!([]));
+        assert!(!read.to_string().contains("audit@private.test"));
+        for address in ["other@outside.test", "nobody@unknown.test", "*@dept.test"] {
+            let failed = f.call(&scoped, "draft_update", json!({
+                "draftId": draft["draftId"], "expectedRevision": draft["revision"], "senderAddress": address
+            })).unwrap_err();
+            assert_eq!(failed.code, ToolErrorCode::InvalidInput);
+            assert!(failed.message.contains("senderAddress"));
+        }
+        let updated = f.call(&scoped, "draft_update", json!({
+            "draftId": draft["draftId"], "expectedRevision": draft["revision"], "senderAddress": "support@dept.test"
+        })).unwrap();
+        let read = f
+            .call(
+                &scoped,
+                "draft_read",
+                json!({"draftId": updated["draftId"]}),
+            )
+            .unwrap();
+        assert_eq!(read["senderEmailAddress"], "support@dept.test");
+        assert_eq!(read["autoBcc"], 1);
+    }
+}

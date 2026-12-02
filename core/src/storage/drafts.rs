@@ -13,12 +13,13 @@ use crate::{
 
 const COLUMNS: &str = "id, account_id, kind, source_email_id, to_addresses, cc_addresses,
     bcc_addresses, subject, body_text, in_reply_to, references_header, created_at,
-    updated_at, revision, body_html, origin";
+    updated_at, revision, body_html, origin, template_id, untouched_fingerprint, sender_address";
 
 /// Everything a new row needs besides the content.
 pub(crate) struct NewDraft<'a> {
     pub id: &'a str,
     pub account_id: &'a str,
+    pub sender_address: Option<&'a str>,
     pub kind: DraftKind,
     pub origin: DraftOrigin,
     pub source_email_id: Option<&'a str>,
@@ -28,6 +29,8 @@ pub(crate) struct NewDraft<'a> {
     pub now: &'a str,
     pub client_mutation_id: &'a str,
     pub canonical: &'a str,
+    pub template_id: Option<&'a str>,
+    pub untouched_fingerprint: Option<&'a str>,
 }
 
 fn parse(row: &Row<'_>) -> rusqlite::Result<Result<Draft, AppError>> {
@@ -49,10 +52,14 @@ fn parse(row: &Row<'_>) -> rusqlite::Result<Result<Draft, AppError>> {
         .get::<_, Option<String>>(14)?
         .unwrap_or_else(|| plain_text_to_html(&body));
     let origin: String = row.get(15)?;
+    let template_id: Option<String> = row.get(16)?;
+    let untouched_fingerprint: Option<String> = row.get(17)?;
+    let sender_address: Option<String> = row.get(18)?;
     Ok((|| {
         Ok(Draft {
             id,
             account_id,
+            sender_address,
             kind: DraftKind::parse(&kind)
                 .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?,
             source_email_id: source,
@@ -70,6 +77,8 @@ fn parse(row: &Row<'_>) -> rusqlite::Result<Result<Draft, AppError>> {
             attachments: Vec::new(),
             origin: DraftOrigin::parse(&origin)
                 .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?,
+            template_id,
+            untouched_fingerprint,
         })
     })())
 }
@@ -143,8 +152,10 @@ impl Storage {
             "INSERT INTO drafts (id, account_id, kind, source_email_id, to_addresses,
                 cc_addresses, bcc_addresses, subject, body_text, in_reply_to,
                 references_header, created_at, updated_at, revision, client_mutation_id,
-                create_canonical, body_html, origin)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, 1, ?13, ?14, ?15, ?16)",
+                create_canonical, body_html, origin, template_id, untouched_fingerprint,
+                sender_address)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, 1, ?13, ?14, ?15, ?16,
+                ?17, ?18, ?19)",
             params![
                 draft.id,
                 draft.account_id,
@@ -162,6 +173,9 @@ impl Storage {
                 draft.canonical,
                 draft.content.body_html,
                 draft.origin.as_str(),
+                draft.template_id,
+                draft.untouched_fingerprint,
+                draft.sender_address,
             ],
         )?;
         for attachment in attachments {
@@ -172,8 +186,8 @@ impl Storage {
             tx.execute(
                 "INSERT INTO draft_attachments
                     (draft_id, id, file_name, media_type, size, blob_hash, inline, content_id,
-                     origin, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                     origin, created_at, from_template)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 params![
                     draft.id,
                     attachment.id,
@@ -185,6 +199,7 @@ impl Storage {
                     attachment.content_id,
                     attachment.origin.as_str(),
                     draft.now,
+                    attachment.from_template,
                 ],
             )?;
         }
@@ -205,7 +220,7 @@ impl Storage {
                      WHERE client_mutation_id = ?1 ORDER BY created_at, id LIMIT 1"
                 ),
                 [client_mutation_id],
-                |row| Ok((parse(row)?, row.get::<_, String>(16)?)),
+                |row| Ok((parse(row)?, row.get::<_, String>(19)?)),
             )
             .optional()?;
         found
@@ -246,6 +261,7 @@ impl Storage {
                     preview: preview(&draft.body_text),
                     id: draft.id,
                     account_id: draft.account_id,
+                    sender_address: draft.sender_address,
                     kind: draft.kind,
                     source_email_id: draft.source_email_id,
                     to: draft.to,
@@ -308,6 +324,7 @@ impl Storage {
                         preview: preview(&draft.body_text),
                         id: draft.id,
                         account_id: draft.account_id,
+                        sender_address: draft.sender_address,
                         kind: draft.kind,
                         source_email_id: draft.source_email_id,
                         to: draft.to,
@@ -345,13 +362,18 @@ impl Storage {
     }
 
     /// Compare-and-swap on `revision`, in one transaction.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn draft_update(
         &mut self,
         id: &str,
         expected_revision: u32,
         account_id: Option<&str>,
+        sender_address: Option<Option<&str>>,
         content: &DraftContent,
         now: &str,
+        // Moves the "nothing written yet" mark along with content the app
+        // itself changed (variables filled in), in the same write.
+        untouched_fingerprint: Option<&str>,
     ) -> Result<Draft, AppError> {
         let tx = self.db.transaction()?;
         let current: Option<u32> = tx
@@ -366,10 +388,17 @@ impl Storage {
         let next = current
             .checked_add(1)
             .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+        if let Some(fingerprint) = untouched_fingerprint {
+            tx.execute(
+                "UPDATE drafts SET untouched_fingerprint = ?2 WHERE id = ?1",
+                params![id, fingerprint],
+            )?;
+        }
         tx.execute(
             "UPDATE drafts SET account_id = COALESCE(?2, account_id), to_addresses = ?3,
                 cc_addresses = ?4, bcc_addresses = ?5, subject = ?6, body_text = ?7,
-                updated_at = ?8, revision = ?9, body_html = ?10
+                updated_at = ?8, revision = ?9, body_html = ?10,
+                sender_address = CASE WHEN ?11 THEN ?12 ELSE sender_address END
              WHERE id = ?1",
             params![
                 id,
@@ -382,6 +411,8 @@ impl Storage {
                 now,
                 next,
                 content.body_html,
+                sender_address.is_some(),
+                sender_address.flatten(),
             ],
         )?;
         tx.commit()?;
@@ -398,6 +429,54 @@ impl Storage {
         added_images: &[NewAttachment<'_>],
         policy: crate::AttachmentPolicy,
         now: &str,
+    ) -> Result<Draft, AppError> {
+        self.replace_draft_body(
+            id,
+            expected_revision,
+            content,
+            added_images,
+            policy,
+            now,
+            None,
+        )
+    }
+
+    /// Replaces the subject and body for a template switch, adds the
+    /// template's images and records the new template stamp, in one
+    /// compare-and-swap transaction.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn apply_draft_template(
+        &mut self,
+        id: &str,
+        expected_revision: u32,
+        content: &DraftContent,
+        added_images: &[NewAttachment<'_>],
+        policy: crate::AttachmentPolicy,
+        now: &str,
+        template_id: Option<&str>,
+        untouched_fingerprint: &str,
+    ) -> Result<Draft, AppError> {
+        self.replace_draft_body(
+            id,
+            expected_revision,
+            content,
+            added_images,
+            policy,
+            now,
+            Some((template_id, untouched_fingerprint)),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn replace_draft_body(
+        &mut self,
+        id: &str,
+        expected_revision: u32,
+        content: &DraftContent,
+        added_images: &[NewAttachment<'_>],
+        policy: crate::AttachmentPolicy,
+        now: &str,
+        template: Option<(Option<&str>, &str)>,
     ) -> Result<Draft, AppError> {
         let tx = self.db.transaction()?;
         let current: Option<u32> = tx
@@ -417,6 +496,20 @@ impl Storage {
              WHERE id = ?1",
             params![id, content.body_html, content.body_text, now, next],
         )?;
+        if let Some((template_id, fingerprint)) = template {
+            tx.execute(
+                "UPDATE drafts SET subject = ?2, template_id = ?3, untouched_fingerprint = ?4
+                 WHERE id = ?1",
+                params![id, content.subject, template_id, fingerprint],
+            )?;
+        }
+        if template.is_some() {
+            // The previous template's files make way for the new one's.
+            tx.execute(
+                "DELETE FROM draft_attachments WHERE draft_id = ?1 AND inline = 0 AND from_template = 1",
+                [id],
+            )?;
+        }
         // Drop inline images no longer referenced in the updated HTML.
         let referenced = crate::drafts::body::referenced_cids(&content.body_html);
         let stale: Vec<String> = {
@@ -459,8 +552,8 @@ impl Storage {
                 tx.execute(
                     "INSERT INTO draft_attachments
                         (draft_id, id, file_name, media_type, size, blob_hash, inline, content_id,
-                         origin, created_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                         origin, created_at, from_template)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                     params![
                         id,
                         attachment.id,
@@ -472,6 +565,7 @@ impl Storage {
                         attachment.content_id,
                         attachment.origin.as_str(),
                         now,
+                        attachment.from_template,
                     ],
                 )?;
             }

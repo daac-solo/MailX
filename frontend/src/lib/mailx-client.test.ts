@@ -70,6 +70,18 @@ describe('desktop client boundary', () => {
     await expect(client.listAccounts()).rejects.toThrow('与桌面应用的通信中断')
   })
 
+  it('updates primary settings and dismisses suggestions for a specific account', async () => {
+    vi.mocked(invoke).mockResolvedValue({ ok: true, data: [], requestId: 'request' })
+    const client = createDesktopClient()
+    const request = { accountId: 'work', replyTo: null, bcc: [] }
+    await client.saveIdentityPrimary(request)
+    await client.listIdentitySuggestions()
+    await client.dismissIdentitySuggestion('work', 'sales@example.com')
+    expect(invoke).toHaveBeenCalledWith('identities_save_primary', { request })
+    expect(invoke).toHaveBeenCalledWith('identities_suggestions', undefined)
+    expect(invoke).toHaveBeenCalledWith('identities_dismiss_suggestion', { accountId: 'work', address: 'sales@example.com' })
+  })
+
   it('reads folders and sync states from the host', async () => {
     vi.mocked(invoke).mockResolvedValue({ ok: true, data: [], requestId: 'request' })
     const client = createDesktopClient()
@@ -77,6 +89,30 @@ describe('desktop client boundary', () => {
     await client.listSyncStates()
     expect(invoke).toHaveBeenNthCalledWith(1, 'folders_list', { accountId: 'account' })
     expect(invoke).toHaveBeenNthCalledWith(2, 'sync_states', undefined)
+  })
+
+  it('uses the alias SMTP and sent-copy commands and cancels only the original verification', async () => {
+    let finish!: (value: unknown) => void
+    vi.mocked(invoke).mockImplementation((command) => command === 'identities_verify_smtp'
+      ? new Promise((resolve) => { finish = resolve }) : Promise.resolve({ ok: true, data: [], requestId: 'test' }))
+    const client = createDesktopClient()
+    const target = { accountId: 'work', identityId: 'sales' }
+    const request = { ...target, smtp: { host: 'relay.example', port: 465, tls: 'implicit' as const, username: 'alias' }, password: { action: 'keep' as const } }
+    await client.saveIdentitySmtp(request)
+    await client.removeIdentitySmtp(target)
+    await client.retrySentCopy('copy')
+    expect(invoke).toHaveBeenCalledWith('identities_save_smtp', { request })
+    expect(invoke).toHaveBeenCalledWith('identities_remove_smtp', { request: target })
+    expect(invoke).toHaveBeenCalledWith('outbox_retry_sent_copy', { id: 'copy' })
+    const controller = new AbortController()
+    const pending = client.verifyIdentitySmtp(target, controller.signal)
+    const args = vi.mocked(invoke).mock.lastCall![1] as { request: { verificationId: string } }
+    const verificationId = args.request.verificationId
+    expect(invoke).toHaveBeenLastCalledWith('identities_verify_smtp', { request: { ...target, verificationId } })
+    controller.abort()
+    expect(invoke).toHaveBeenLastCalledWith('accounts_cancel_verification', { request: { accountId: target.accountId, verificationId } })
+    finish({ ok: true, data: { status: 'failed', stage: 'configuration', code: 'canceled' } })
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
   })
 
   it('forwards the complete email query and the selected email identifier', async () => {

@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Toaster } from '@/components/ui/toast'
 import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
-import type { Account, Draft } from '@/generated/accounts'
+import type { Account, Draft, SenderIdentity, Signature } from '@/generated/accounts'
 import { MailxClientError, type FileDragEvent } from '@/lib/mailx-client'
 import { MOD_KEY } from '@/features/mail/shortcuts'
 import { Composer } from './composer'
@@ -31,13 +31,15 @@ const account = exampleAccount({ senderName: '林薇' })
 
 function draft(overrides: Partial<Draft> = {}): Draft {
   return {
-    id: DRAFT_ID, accountId: account.id, kind: 'new', origin: 'user', sourceEmailId: null, to: [], cc: [], bcc: [], subject: '', bodyText: overrides.bodyHtml?.replace(/<[^>]+>/g, '') ?? '', bodyHtml: '',
-    inReplyTo: null, references: null, createdAt: '2026-10-23T00:00:00Z', updatedAt: '2026-10-23T00:00:00Z', revision: 1, attachments: [], ...overrides,
+    id: DRAFT_ID, accountId: account.id, senderAddress: null, kind: 'new', origin: 'user', sourceEmailId: null, to: [], cc: [], bcc: [], subject: '', bodyText: overrides.bodyHtml?.replace(/<[^>]+>/g, '') ?? '', bodyHtml: '',
+    inReplyTo: null, references: null, templateId: null, untouchedFingerprint: null, createdAt: '2026-10-23T00:00:00Z', updatedAt: '2026-10-23T00:00:00Z', revision: 1, attachments: [], ...overrides,
   }
 }
 
-function setup(initial: Draft = draft(), accounts: Account[] = [account], extra: { headerActions?: React.ReactNode; dropAnywhere?: boolean } = {}) {
+function setup(initial: Draft = draft(), accounts: Account[] = [account], { identities, signatures, ...extra }: { headerActions?: React.ReactNode; dropAnywhere?: boolean; identities?: SenderIdentity[]; signatures?: Signature[] } = {}) {
   const client = testClient(accounts)
+  if (identities) client.listIdentities.mockResolvedValue(identities)
+  if (signatures) client.listSignatures.mockResolvedValue({ signatures, accountDefaults: [] })
   let current = initial
   client.getDraft.mockImplementation(async () => structuredClone(current))
   client.updateDraft.mockImplementation(async (request) => {
@@ -370,7 +372,7 @@ describe('save status', () => {
 })
 
 describe('attachments', () => {
-  const file = { id: 'a1', fileName: '报表.pdf', mediaType: 'application/pdf', size: 2048, origin: 'user' as const, inline: false, contentId: null }
+  const file = { id: 'a1', fileName: '报表.pdf', mediaType: 'application/pdf', size: 2048, origin: 'user' as const, inline: false, contentId: null, fromTemplate: false }
 
   it('dispatches the attachment menu action through the draft revision and host picker', async () => {
     const { client } = setup()
@@ -601,6 +603,187 @@ describe('sender picker', () => {
     expect(screen.queryByRole('combobox', { name: '发件人' })).not.toBeInTheDocument()
   })
 
+  const alias = (address: string, extra: Partial<SenderIdentity> = {}): SenderIdentity => ({
+    id: `id-${address}`, accountId: account.id, address, senderName: null, replyTo: null,
+    signature: { mode: 'followAccount' }, smtp: null, sentFolder: null, template: [], bcc: [], isWildcard: false, hidden: false, isPrimary: false, isDefault: false, ...extra,
+  })
+  const primary: SenderIdentity = { ...alias(account.emailAddress), id: null, isPrimary: true, isDefault: true }
+
+  it.each(['untrusted account', 'signed-out account', 'untrusted alias', 'missing alias password'])(
+    'checks the resolved wildcard alias server before sending (%s)', async (scenario) => {
+      const auth = exampleAccount().authentication
+      const oauth = { id: 'grant', generation: 1, trust: 'trusted' as const, credentialConfigured: false }
+      const owner: Account = { ...account, authentication: scenario === 'signed-out account' ? {
+        kind: 'oauth2', state: 'needsReauthorization', imap: oauth, smtp: oauth,
+        configuration: { providerId: 'test', issuer: 'issuer', clientRegistrationId: 'client', authorizationSubject: null, targetMailboxResource: null },
+      } : { ...auth, smtp: { ...auth.smtp, trust: scenario === 'untrusted account' ? 'needsConfirmation' : 'trusted' } } }
+      const identity = alias('*@relay.test', { isWildcard: true, smtp: { ...account.smtp,
+        trust: scenario === 'untrusted alias' ? 'needsConfirmation' : 'trusted', passwordConfigured: scenario !== 'missing alias password' } })
+      setup(draft({ senderAddress: 'desk@relay.test', subject: 'Project', to: [li] }), [owner], { identities: [primary, identity] })
+      await body()
+      await userEvent.click(screen.getByRole('button', { name: '发送' }))
+      if (scenario.endsWith('account')) expect(await screen.findByRole('button', { name: '确认发送' })).toBeVisible()
+      else expect(await screen.findByRole('alert')).toHaveTextContent('这个别名的发信服务器密码')
+    })
+
+  it('lists an account\'s aliases under its name and saves the chosen address', async () => {
+    const { client } = setup(draft(), [account], {
+      identities: [primary, alias('sales@example.com', { senderName: '销售部' }), alias('secret@example.com', { hidden: true })],
+    })
+    await body()
+    const picker = await screen.findByRole('combobox', { name: '发件人' })
+    await userEvent.click(picker)
+    const options = await screen.findAllByRole('option')
+    // The hidden alias is not offered; the others show what recipients will see.
+    expect(options.map((option) => option.textContent)).toEqual(['林薇 <work@example.com>', '销售部 <sales@example.com>'])
+    await userEvent.click(options[1])
+    expect(picker).toHaveTextContent('工作邮箱sales@example.com')
+    await waitFor(() => expect(client.updateDraft).toHaveBeenLastCalledWith(
+      expect.objectContaining({ accountId: account.id, senderAddress: 'sales@example.com' })), { timeout: 3000 })
+
+    await userEvent.click(picker)
+    await userEvent.click((await screen.findAllByRole('option'))[0])
+    await waitFor(() => expect(client.updateDraft).toHaveBeenLastCalledWith(
+      expect.objectContaining({ senderAddress: null })), { timeout: 3000 })
+  })
+
+  it('keeps showing a hidden alias the draft already uses', async () => {
+    setup(draft({ senderAddress: 'secret@example.com' }), [account], { identities: [primary, alias('secret@example.com', { hidden: true })] })
+    await body()
+    const picker = await screen.findByRole('combobox', { name: '发件人' })
+    expect(picker).toHaveTextContent('工作邮箱secret@example.com')
+    await userEvent.click(picker)
+    expect(await screen.findAllByRole('option')).toHaveLength(2)
+  })
+
+  it('asks for a new sender when the draft\'s alias was removed', async () => {
+    setup(draft({ senderAddress: 'gone@example.com' }), [account], { identities: [primary] })
+    await body()
+    const picker = await screen.findByRole('combobox', { name: '发件人' })
+    await waitFor(() => expect(picker).toHaveTextContent('选择发件账号'))
+    expect(picker).not.toHaveTextContent('gone@example.com')
+  })
+
+  it('saves only a confirmed, valid concrete address from a wildcard', async () => {
+    const { client } = setup(draft({ to: [li] }), [account, personal], {
+      identities: [primary, alias('*@team.example', { accountId: personal.id, isWildcard: true, signature: { mode: 'specific', signatureId: 'team-signature' } })],
+    })
+    client.applyDraftSignature.mockResolvedValue(draft({ accountId: personal.id, senderAddress: 'Sales+tag@team.example', revision: 3 }))
+    await body()
+    const picker = await screen.findByRole('combobox', { name: '发件人' })
+    await userEvent.click(picker)
+    await userEvent.click(await screen.findByRole('option', { name: '任意地址@team.example' }))
+    const local = await screen.findByRole('textbox', { name: '@ 前的地址' })
+    await waitFor(() => expect(local).toHaveFocus())
+    await userEvent.type(local, 'bad..name{Enter}')
+    expect(local).toHaveAttribute('aria-invalid', 'true')
+    expect(screen.getByRole('alert')).toHaveTextContent('@ 前地址')
+    expect(screen.getByRole('button', { name: '发送' })).toBeDisabled()
+    expect(client.updateDraft).not.toHaveBeenCalled()
+    await userEvent.clear(local)
+    await userEvent.type(local, 'Sales+tag{Enter}')
+    expect(picker).toHaveTextContent('个人邮箱Sales+tag@team.example')
+    await waitFor(() => expect(client.updateDraft).toHaveBeenLastCalledWith(expect.objectContaining({
+      accountId: personal.id, senderAddress: 'Sales+tag@team.example',
+    })), { timeout: 3000 })
+    expect(client.applyDraftSignature).toHaveBeenCalledWith({ draftId: DRAFT_ID, expectedRevision: 2, signatureId: 'team-signature' })
+  })
+
+  it('marks the current hidden wildcard and resolves an exact alias on blur', async () => {
+    const { client } = setup(draft({ senderAddress: 'Desk@example.com' }), [account], {
+      identities: [primary, alias('*@example.com', { hidden: true, isWildcard: true, bcc: ['archive@a.test'] }),
+        alias('Sales@example.com', { bcc: ['sales@a.test'] })],
+    })
+    await body()
+    const picker = await screen.findByRole('combobox', { name: '发件人' })
+    expect(picker).toHaveTextContent('工作邮箱Desk@example.com')
+    expect(await screen.findByText('将自动密送给 archive@a.test')).toBeInTheDocument()
+    await userEvent.click(picker)
+    expect(await screen.findByRole('option', { name: /Desk@example.com/ })).toHaveAttribute('aria-selected', 'true')
+    await userEvent.click(screen.getByRole('option', { name: '任意地址@example.com' }))
+    const local = await screen.findByRole('textbox', { name: '@ 前的地址' })
+    expect(local).toHaveValue('Desk')
+    await userEvent.clear(local)
+    await userEvent.type(local, 'sales')
+    await userEvent.tab()
+    expect(picker).toHaveTextContent('Sales@example.com')
+    expect(screen.getByText('将自动密送给 sales@a.test')).toBeInTheDocument()
+    await waitFor(() => expect(client.updateDraft).toHaveBeenLastCalledWith(expect.objectContaining({
+      senderAddress: 'Sales@example.com',
+    })), { timeout: 3000 })
+  })
+
+  it.each(['rename', 'hide', 'delete'])('cancels pending wildcard input on %s and never revives it', async (change) => {
+    const wildcard = alias('*@team.test', { isWildcard: true })
+    const { client } = setup(draft({ to: [li] }), [account], { identities: [primary, wildcard] })
+    await body()
+    const open = async () => {
+      await userEvent.click(await screen.findByRole('combobox', { name: '发件人' }))
+      await userEvent.click(await screen.findByRole('option', { name: '任意地址@team.test' }))
+      return screen.findByRole('textbox', { name: '@ 前的地址' })
+    }
+    const local = await open()
+    await userEvent.type(local, 'Unconfirmed')
+    const changed = client.onIdentitiesChanged.mock.calls.at(-1)![0]
+    await act(async () => changed(change === 'delete' ? [primary] : [primary, change === 'hide'
+      ? { ...wildcard, hidden: true } : { ...wildcard, address: '*@other.test' }]))
+    await waitFor(() => expect(screen.queryByRole('textbox', { name: '@ 前的地址' })).toBeNull())
+    await act(async () => changed([primary, wildcard]))
+    await screen.findByRole('combobox', { name: '发件人' })
+    expect(screen.queryByRole('textbox', { name: '@ 前的地址' })).toBeNull()
+    expect(screen.getByRole('button', { name: '发送' })).toBeEnabled()
+    expect(await open()).toHaveValue('')
+    expect(client.updateDraft).not.toHaveBeenCalled()
+  })
+
+  it.each(['sender switch', 'manual selection'])('keeps edits and signature images when a %s response arrives late', async (mode) => {
+    const image = '<img src="cid:stamp@team.test">'
+    const signature = '<div data-mailx-signature="team-signature"><p>Team' + image + '</p></div>'
+    const oldSignature = mode === 'manual selection' ? '<div data-mailx-signature="old"><p>Old signature</p></div>' : ''
+    const initial = draft({ subject: 'Before', bodyHtml: '<p>Original</p>' + oldSignature })
+    const { client } = setup(initial, [account], {
+      identities: [primary, alias('help@team.test', { signature: { mode: 'specific', signatureId: 'team-signature' } })],
+      signatures: [{ id: 'team-signature', name: 'Team', bodyHtml: '<p>Team</p>', bodyText: 'Team', images: [], isDefault: false, createdAt: '', updatedAt: '' }],
+    })
+    const editor = await body()
+    let finish!: (draft: Draft) => void
+    client.applyDraftSignature.mockImplementation(() => new Promise((resolve) => { finish = resolve }))
+    if (mode === 'sender switch') {
+      await userEvent.click(await screen.findByRole('combobox', { name: '发件人' }))
+      await userEvent.click(await screen.findByRole('option', { name: /help@team.test/ }))
+    } else {
+      await userEvent.click(screen.getByRole('button', { name: '选择签名' }))
+      await userEvent.click(await screen.findByRole('menuitem', { name: 'Team' }))
+    }
+    await waitFor(() => expect(client.applyDraftSignature).toHaveBeenCalledTimes(1))
+    const revision = client.applyDraftSignature.mock.calls[0][0].expectedRevision + 1
+    const subject = screen.getByRole('textbox', { name: '主题' })
+    fireEvent.change(subject, { target: { value: 'Latest subject' } })
+    await userEvent.type(screen.getByRole('combobox', { name: '收件人' }), 'someone@example.org{Enter}')
+    fireEvent.change(editor, { target: { value: '<p>New text</p>' + oldSignature } })
+    await act(async () => finish({ ...initial, revision, bodyHtml: '<p>Original</p>' + signature,
+      attachments: [{ id: 'image', fileName: 'stamp.png', mediaType: 'image/png', contentId: 'stamp@team.test', inline: true, size: 64, origin: 'user', fromTemplate: false }] }))
+    expect(subject).toHaveValue('Latest subject')
+    const html = (editor as HTMLTextAreaElement).value
+    expect(html).toContain('<p>New text</p>')
+    expect(html).toContain(signature)
+    expect(html).not.toContain('Old signature')
+    await waitFor(() => expect(client.updateDraft).toHaveBeenLastCalledWith(expect.objectContaining({
+      expectedRevision: revision, subject: 'Latest subject', bodyHtml: html,
+      to: [{ name: null, address: 'someone@example.org' }],
+    })), { timeout: 3000 })
+  })
+
+  it('shows the primary auto-Bcc count and full tooltip only in the expanded header', async () => {
+    setup(draft({ to: [li] }), [account], { identities: [{ ...primary, bcc: ['one@example.net', 'two@example.net'] }] })
+    const hint = await screen.findByRole('button', { name: '将自动密送给 2 个地址' })
+    await userEvent.hover(hint)
+    expect(await screen.findByText('one@example.net, two@example.net', { selector: '[data-slot="tooltip-content"]' })).toBeInTheDocument()
+    fireEvent.focus(await body())
+    await waitFor(() => expect(rowsCollapsed()).toBe(true))
+    expect(screen.queryByText('将自动密送给 2 个地址')).toBeNull()
+  })
+
   it('puts the MCP note and the host controls at the end of the From row', async () => {
     setup(draft({ origin: 'mcp' }), [account], { headerActions: <button type="button">关闭写信</button> })
     await body()
@@ -786,7 +969,7 @@ describe('header collapse', () => {
 })
 
 describe('forgotten attachment reminder', () => {
-  const file = { id: 'a1', fileName: '报表.pdf', mediaType: 'application/pdf', size: 2048, origin: 'user' as const, inline: false, contentId: null }
+  const file = { id: 'a1', fileName: '报表.pdf', mediaType: 'application/pdf', size: 2048, origin: 'user' as const, inline: false, contentId: null, fromTemplate: false }
   const reminder = () => document.querySelector('[data-slot="attachment-reminder"]') as HTMLElement | null
   const sendButton = () => document.querySelector('[data-stage]') as HTMLElement
 
@@ -800,7 +983,7 @@ describe('forgotten attachment reminder', () => {
   })
 
   it('checks a new message’s subject too, in either language, and ignores inline images', async () => {
-    setup(draft({ to: [zhang], subject: 'Contract attached', attachments: [{ ...file, inline: true, contentId: 'c1' }] }))
+    setup(draft({ to: [zhang], subject: 'Contract attached', attachments: [{ ...file, inline: true, contentId: 'c1', fromTemplate: false }] }))
     await body()
     await userEvent.click(screen.getByRole('button', { name: '发送' }))
     expect(await screen.findByText('正文提到了附件，但还没有添加')).toBeInTheDocument()

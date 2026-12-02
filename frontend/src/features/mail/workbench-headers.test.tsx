@@ -1,5 +1,7 @@
+import { DEFAULT_MAIL_SETTINGS } from '@/features/mail/mail-defaults'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
+import { QueryClientProvider } from '@tanstack/react-query'
 import { describe, expect, it } from 'vitest'
 import type { AccountSyncState, EmailDetail, EmailPage, EmailSummary, FlagWriteBack, Folder } from '@/generated/accounts'
 import { exampleAccount, exampleFolderSyncState, exampleSyncState, testClient } from '@/features/accounts/test-fixtures'
@@ -8,12 +10,13 @@ import { DEFAULT_APPEARANCE } from '@/lib/appearance'
 import { DEFAULT_BADGE, DEFAULT_NOTIFICATIONS } from '@/features/notifications/defaults'
 import { DEFAULT_NOW } from '@/features/now/modules/defaults'
 import { MailxClientError } from '@/lib/mailx-client'
+import { createQueryClient, identityKeys, mailKeys } from '@/lib/query-client'
 import { searchFor } from '@/test/search'
 import { withTitleBar } from '@/test/title-bar'
 import { Workbench } from './workbench'
 import { expandAccount } from '@/test/sidebar'
 
-const DEFAULT_SETTINGS = { mail: { autoCopyVerificationCodes: false, trashVerificationMailAfterCopy: false, syncWindow: 'days30' as const, detectActionItems: true }, appearance: DEFAULT_APPEARANCE, security: { remoteImages: 'ask' as const, senderAvatars: false }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window' as const }, mcp: { enabled: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: null, microsoftRegion: '', route: { kind: 'direct' as const }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, consentedProvider: null, consentedAi: null } }
+const DEFAULT_SETTINGS = { mail: DEFAULT_MAIL_SETTINGS, appearance: DEFAULT_APPEARANCE, security: { remoteImages: 'ask' as const, senderAvatars: false }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window' as const }, mcp: { enabled: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: null, microsoftRegion: '', route: { kind: 'direct' as const }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, consentedProvider: null, consentedAi: null } }
 const account = exampleAccount()
 const inbox: Folder = {
   id: 'inbox', accountId: account.id, parentId: null, name: 'INBOX', role: 'inbox',
@@ -31,7 +34,7 @@ function email(id: string, overrides: Partial<EmailSummary> = {}): EmailSummary 
 }
 
 function detail(summary: EmailSummary): EmailDetail {
-  return { summary, to: [], cc: [], replyTo: [], body: null, bodyFailure: null, attachments: [] }
+  return { summary, to: [], cc: [], replyTo: [], body: null, receivedAs: null, bodyFailure: null, attachments: [] }
 }
 
 function page(items: EmailSummary[] = [], nextCursor: string | null = null, headersComplete = true): EmailPage {
@@ -69,6 +72,40 @@ const rows = () => within(screen.getByRole('list', { name: '邮件列表' })).ge
 const listedRows = () => screen.queryAllByRole('listitem').filter((row) => row.closest('[aria-label="邮件列表"]'))
 
 describe('synced inbox headers', () => {
+  it('invalidates cached identity suggestions after Sent data and role changes with settings closed', async () => {
+    const cache = createQueryClient()
+    const { client, emit } = setup([email('first')])
+    render(<QueryClientProvider client={cache}>{withTitleBar(<Workbench client={client} />)}</QueryClientProvider>)
+    await screen.findByRole('list', { name: '邮件列表' })
+    const key = identityKeys.suggestions()
+    cache.setQueryData(key, [])
+    emit(exampleSyncState({ sequence: 2, folders: [exampleFolderSyncState('inbox'), exampleFolderSyncState('sent', { dataRevision: 1 })] }))
+    await waitFor(() => expect(cache.getQueryState(key)?.isInvalidated).toBe(true))
+    cache.setQueryData(key, [])
+    client.listFolders.mockResolvedValue([inbox, { ...inbox, id: 'sent', name: 'Sent', role: 'other' }])
+    emit(exampleSyncState({ sequence: 3, folderRevision: 1, folders: [exampleFolderSyncState('inbox'), exampleFolderSyncState('sent', { dataRevision: 1 })] }))
+    await waitFor(() => expect(cache.getQueryState(key)?.isInvalidated).toBe(true))
+    expect(client.listIdentitySuggestions).not.toHaveBeenCalled()
+  })
+
+  it('refreshes receivedAs in the open reader and stales inactive details when identities change', async () => {
+    const cache = createQueryClient()
+    const item = email('first', { isRead: true, bodyState: 'ready' })
+    const { client } = setup([item])
+    const loaded: EmailDetail = { ...detail(item), body: { text: 'Read this', hasHtml: false, truncated: false, remoteImagesBlocked: 0 } }
+    client.getEmail.mockResolvedValue(loaded)
+    render(<QueryClientProvider client={cache}>{withTitleBar(<Workbench client={client} />)}</QueryClientProvider>)
+    await screen.findByRole('list', { name: '邮件列表' })
+    await userEvent.click(rows()[0])
+    await screen.findByText('Read this')
+    const inactive = [...mailKeys.email('another'), 'other-source']
+    cache.setQueryData(inactive, loaded)
+    client.getEmail.mockResolvedValue({ ...loaded, receivedAs: 'desk@example.net' })
+    act(() => client.onIdentitiesChanged.mock.calls[0][0]([]))
+    expect(await screen.findByText('发给 desk@example.net')).toBeInTheDocument()
+    expect(cache.getQueryState(inactive)?.isInvalidated).toBe(true)
+  })
+
   it('uses the saved owning provider for policy help and waits for an explicit body retry', async () => {
     const item = email('policy', { bodyState: 'failed', from: { name: null, address: 'sender@163.com' } })
     const { client } = setup([item])

@@ -31,7 +31,38 @@ use crate::mail::MailAddress;
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct SmtpEnvelope {
     pub from: String,
+    /// Display name frozen with the From header for local Sent summaries.
+    #[serde(default, rename = "fromName", skip_serializing_if = "Option::is_none")]
+    pub from_name: Option<String>,
+    /// Records how the sender was selected, even after the alias is deleted.
+    #[serde(default, rename = "fromWildcard")]
+    pub from_wildcard: bool,
     pub recipients: Vec<String>,
+    /// Automatic blind copies follow this prefix. Older envelopes contain only explicit recipients.
+    #[serde(
+        default,
+        rename = "explicitRecipientCount",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub explicit_recipient_count: Option<usize>,
+}
+
+impl SmtpEnvelope {
+    pub(crate) fn add_auto_bcc(&mut self, bcc: &[String]) -> Result<(), AppError> {
+        let explicit_count = self.recipients.len();
+        for address in bcc {
+            let address = checked_address(address, "identity.bcc")?;
+            if !self
+                .recipients
+                .iter()
+                .any(|seen| seen.eq_ignore_ascii_case(address.as_ref()))
+            {
+                self.explicit_recipient_count.get_or_insert(explicit_count);
+                self.recipients.push(address.to_string());
+            }
+        }
+        Ok(())
+    }
 }
 
 /// What is persisted at enqueue time and sent unchanged on every attempt.
@@ -46,6 +77,8 @@ pub(crate) struct BuiltMessage {
 pub(crate) struct OutgoingMessage<'a> {
     pub sender_address: &'a str,
     pub sender_name: Option<&'a str>,
+    /// Written as `Reply-To` when set (the sending address's reply address).
+    pub reply_to: Option<&'a str>,
     pub draft: &'a Draft,
     /// With angle brackets; see [`new_message_id`].
     pub message_id: &'a str,
@@ -135,6 +168,10 @@ pub(crate) fn build(message: &OutgoingMessage<'_>) -> Result<BuiltMessage, AppEr
     if sender_name.is_some_and(|name| !plain(name)) {
         return Err(AppError::validation("account.senderName"));
     }
+    let reply_to = message
+        .reply_to
+        .map(|address| checked_address(address.trim(), "identity.replyTo"))
+        .transpose()?;
     if !message_id_token(message.message_id) {
         return Err(AppError::validation("messageId"));
     }
@@ -188,6 +225,9 @@ pub(crate) fn build(message: &OutgoingMessage<'_>) -> Result<BuiltMessage, AppEr
         .subject(draft.subject.clone())
         .message_id(Some(message.message_id.to_owned()))
         .envelope(envelope.clone());
+    if let Some(address) = reply_to {
+        builder = builder.reply_to(Mailbox::new(None, address));
+    }
     for entry in to {
         builder = builder.to(entry);
     }
@@ -246,6 +286,9 @@ pub(crate) fn build(message: &OutgoingMessage<'_>) -> Result<BuiltMessage, AppEr
         mime: built.formatted(),
         envelope: SmtpEnvelope {
             from: sender_address.to_string(),
+            from_name: sender_name.map(str::to_owned),
+            from_wildcard: false,
+            explicit_recipient_count: None,
             recipients: envelope.to().iter().map(ToString::to_string).collect(),
         },
         message_id: message.message_id.to_owned(),
@@ -269,10 +312,13 @@ mod tests {
 
     fn draft() -> Draft {
         Draft {
+            sender_address: None,
             id: "d".into(),
             account_id: "a".into(),
             kind: DraftKind::New,
             origin: DraftOrigin::User,
+            template_id: None,
+            untouched_fingerprint: None,
             source_email_id: None,
             to: vec![who(Some("李四"), "li@example.org")],
             cc: vec![],
@@ -301,6 +347,7 @@ mod tests {
         build(&OutgoingMessage {
             sender_address: "zhang@Mail.Example.com",
             sender_name: name,
+            reply_to: None,
             draft,
             message_id: &id,
             date: date(),
@@ -500,6 +547,7 @@ mod tests {
         let error = build(&OutgoingMessage {
             sender_address: "zhang@example.com",
             sender_name: None,
+            reply_to: None,
             draft: &ok,
             message_id: "<a@b>\r\nBcc: s@c",
             date: date(),
@@ -528,6 +576,7 @@ mod tests {
         build(&OutgoingMessage {
             sender_address: "zhang@Mail.Example.com",
             sender_name: None,
+            reply_to: None,
             draft: &draft(),
             message_id: &id,
             date: date(),
@@ -647,6 +696,7 @@ mod tests {
         let built = build(&OutgoingMessage {
             sender_address: "zhang@Mail.Example.com",
             sender_name: None,
+            reply_to: None,
             draft,
             message_id: &id,
             date: date(),

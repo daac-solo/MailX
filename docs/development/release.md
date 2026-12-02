@@ -43,7 +43,9 @@
 
 `CHANGELOG.md` 采用 Keep a Changelog 格式，是发布说明的唯一来源。
 
-- 面向用户的改动，在 PR 里把一行写到 `## [Unreleased]` 之下，按以下固定顺序分到对应分类（没有内容的分类不写）：`### Feature`（新功能）、`### Optimization`（行为不变的改进）、`### Fixed`（缺陷修复）、`### Security`（HTML 隔离、凭证、权限、代理等加固）、`### Changed`（不兼容的行为、数据格式、配置变化与移除的功能）。每条以 `- ` 开头，脚本只认这个前缀，不校验分类名与顺序。
+- **普通 PR 禁止修改 `CHANGELOG.md`**：由 CI（`scripts/check-changelog-pr.mjs`）自动拦截，避免并发 PR 频繁冲突；确需单独修复历史日志错字时，可为 PR 加上 `changelog-fix` 标签豁免。
+- **发版 PR 统一汇总**：发版时运行 `bun run release:collect`（或使用项目内置的 `.agents/skills/release/SKILL.md`）收集上一个 `v*` 标签以来的提交与 PR，整理面向用户的中英双语条目写入 `## [Unreleased]`，再由 `bun run version:bump` 归并成版本小节。同一功能的多个 PR 可合并为一条精炼条目并列出全部 PR 链接。
+- 按以下固定顺序分到对应分类（没有内容的分类不写）：`### 🚀 Feature`（新功能）、`### ✨ Optimization`（行为不变的改进）、`### 🩹 Fixed`（缺陷修复）、`### 🔐 Security`（HTML 隔离、凭证、权限、代理等加固）、`### 🔄 Changed`（不兼容的行为、数据格式、配置变化与移除的功能）。每条以 `- ` 开头，`bun run version:check --release` 会校验分类标题、顺序、中英 ` / ` 分隔符与末尾完整 PR 链接。
 - 条目写给用户看，一行一句；测试、CI、重构、文档等内部改动不写。结尾带 PR 的完整链接，例如 `([#25](https://github.com/GuqierMcl/MailX/pull/25))`：`#25` 这种简写在 Release 页面里会被 GitHub 自动链接，但在仓库的 `.md` 文件里不会，完整链接两处都可点击。
 - **预发布版**不新增小节，发布说明取自 `[Unreleased]`，并自动加上“预发布版本”提示。
 - **正式版**：`version:bump` / `version:set` 把 `[Unreleased]` 归并为 `## [x.y.z] - 日期`、留下新的空 `[Unreleased]` 并更新底部对比链接。`[Unreleased]` 为空会被拒绝；确需跳过用 `--no-changelog`。
@@ -63,9 +65,9 @@
 
 ## 5. 每次发版的步骤
 
-1. **确认 main 的 CI 是绿的**（合并发版 PR 时 main 最新提交的 `CI result` 已通过，合并后才能只跑轻量检查），并确认 `CHANGELOG.md` 的 `[Unreleased]` 已写全、所有有对应 PR 的条目均已附上完整 PR 链接（如有遗漏，可直接在本次发版 PR 的 `CHANGELOG.md` 中补齐，不影响发版 PR 的轻量 CI 判定）。
+1. **确认 main 的 CI 是绿的**（合并发版 PR 时 main 最新提交的 `CI result` 已通过，合并后才能只跑轻量检查），运行 `bun run release:collect` 收集上一个版本标签以来的提交与 PR（或直接使用 `release` skill）。
 2. **新建发版分支**：`git switch main && git pull --ff-only && git switch -c release/vX.Y.Z`。
-3. **改版本**：先 `bun run version:bump … --dry-run` 看结果，再去掉 `--dry-run` 执行。
+3. **汇总日志并改版本**：将整理好的中英双语条目写入 `CHANGELOG.md` 的 `## [Unreleased]` 下，先 `bun run version:bump … --dry-run` 看结果，再去掉 `--dry-run` 执行。
 4. **检查**：`git diff`（应只有版本文件和 `CHANGELOG.md`）；`bun run version:check --release`、`bun run version:test`。发版 PR 只要保持这种改动，CI 就只跑这两项轻量检查（见下文“发版 PR 的 CI”）。
 5. **提交并开 PR**：`git commit -am "chore(release): vX.Y.Z"`，推送、等 CI 通过、合并。
 6. **等 `main` 的 CI 通过后打标签**（必须是合并后的 main，不是 PR 分支）：合并前 `main` 的 CI 已通过时，合并提交在 `main` 上同样只跑轻量检查，约一分钟即可打标签；否则会跑全量 CI，需要等更久。都以 `CI result` 变绿为准。提前推送的标签会被发版工作流拒绝，CI 通过后在 Actions 页重跑该次运行即可。
@@ -85,7 +87,7 @@
 
 ### 发版 PR 的 CI
 
-CI 的变更检测把 PR 分成四类：只改文档、只改官网（可同时改文档）、发版、其他改动。前两类由 `scripts/check-change-scope.mjs` 判定，同样使用基准提交上的版本；只改官网时只运行 `Website` 检查，前端和三平台 Rust 检查跳过。发版 PR 的判定由 `scripts/check-release-pr.mjs` 完成（使用基准分支上的版本，PR 不能改变自己的判定方式）：改动的文件只能是版本文件和 `CHANGELOG.md`，版本必须升高，且每个版本文件都必须与在基准提交上运行 `version:bump` / `version:set` 写出的内容一字不差；`Cargo.lock` 中只允许 MailX 自身成员的版本变化。满足时只运行 `Release PR checks`（`version:check --release` 与 `version:test`），前端和三平台 Rust 检查跳过；任何其他改动或判定出错都按普通改动跑全量检查。
+CI 的变更检测把 PR 分成四类：只改文档、只改官网（可同时改文档）、发版、其他改动。前两类由 `scripts/check-change-scope.mjs` 判定，同样使用基准提交上的版本；只改官网时只运行 `Website` 检查，前端和三平台 Rust 检查跳过。发版 PR 的判定由 `scripts/check-release-pr.mjs` 完成（使用基准分支上的版本，PR 不能改变自己的判定方式）：改动的文件只能是版本文件和 `CHANGELOG.md`，版本必须升高，且每个版本文件都必须与在基准提交上运行 `version:bump` / `version:set` 写出的内容一字不差；`Cargo.lock` 中只允许 MailX 自身成员的版本变化。满足时只运行 `Release PR checks`（`version:check --release` 与 `version:test`），前端和三平台 Rust 检查跳过；任何其他改动或判定出错都按普通改动跑全量检查。普通改动在 PR 上的 Rust 检查范围见[验证指引](validation.md#持续集成)，推送到 `main` 时四个平台都运行完整测试。
 
 推送到 `main` 时，只有同时满足以下条件才按发版处理、只跑上述轻量检查：推送前的 `main` 提交在 `main` 上的 `CI result` 最近一次全部为成功；从该提交到本次推送的全部改动按同一脚本（取自推送前的提交）判定为发版。这时代码与一个已通过全量检查的提交完全相同，只有版本号和日志不同，重复跑全量检查没有意义；安装包的编译仍由发版工作流在四个平台上完成。推送前的提交 CI 未完成、失败、被取消、查询出错，或推送中含其他改动时，一律跑全量检查。推送前的提交 CI 已通过、且全部改动都属于官网（`website/`、`docs/guides/`、`docs/assets/screenshots/`）时，`main` 也只跑 `Website` 检查。`main` 上其他只改文档的推送仍跑全量检查。发版工作流在构建前核对标签提交的 `CI result` 已通过。
 

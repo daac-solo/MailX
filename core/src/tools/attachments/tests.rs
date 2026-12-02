@@ -39,6 +39,7 @@ fn fixture() -> Fixture {
     let draft = core
         .draft_create(
             CreateDraftRequest {
+                sender_address: None,
                 account_id: Some(account),
                 to: vec![MailAddress {
                     name: None,
@@ -50,6 +51,7 @@ fn fixture() -> Fixture {
                 body_html: "<p>Test</p>".into(),
                 client_mutation_id: uuid::Uuid::new_v4().to_string(),
                 signature: None,
+                template: None,
             },
             "",
         )

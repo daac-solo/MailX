@@ -62,9 +62,24 @@ import type {
   SignaturesState,
   StagedSignatureImage,
   SaveSignatureRequest,
+  SaveIdentityRequest,
+  SaveIdentitySmtpRequest,
+  IdentitySmtpTarget,
+  ProtocolVerification,
+  SavePrimaryIdentityRequest,
+  IdentitySuggestion,
+  SenderIdentity,
+  SetDefaultIdentityRequest,
   SetDefaultSignatureRequest,
   SetAccountSignatureRequest,
   ApplyDraftSignatureRequest,
+  TemplatesState,
+  SaveTemplateRequest,
+  SaveTemplateFromDraftRequest,
+  SetDefaultTemplateRequest,
+  SetAccountTemplateRequest,
+  ApplyDraftTemplateRequest,
+  StagedTemplateAttachment,
   OutboxChanged,
   SentCopiesChanged,
   OutboxItem,
@@ -421,6 +436,22 @@ export interface MailxClient {
   addInlineImageBytes(draftId: string, expectedRevision: number, fileName: string, bytes: Uint8Array): Promise<{ draft: Draft; inserted: InlineImage[] }>
   /** Composer window. A displayable copy of an inline image (PNG / JPEG ...); `notFound` when the attachment is gone. */
   inlineImagePreview(draftId: string, attachmentId: string): Promise<ArrayBuffer>
+  /** Both windows. Every account's sending addresses: the primary, then its aliases. */
+  listIdentities(): Promise<SenderIdentity[]>
+  /** Main window. Adds (no `id`) or changes an alias and returns the full list. */
+  saveIdentity(request: SaveIdentityRequest): Promise<SenderIdentity[]>
+  saveIdentitySmtp(request: SaveIdentitySmtpRequest): Promise<SenderIdentity[]>
+  removeIdentitySmtp(target: IdentitySmtpTarget): Promise<SenderIdentity[]>
+  verifyIdentitySmtp(target: IdentitySmtpTarget, signal?: AbortSignal): Promise<ProtocolVerification>
+  saveIdentityPrimary(request: SavePrimaryIdentityRequest): Promise<SenderIdentity[]>
+  listIdentitySuggestions(): Promise<IdentitySuggestion[]>
+  dismissIdentitySuggestion(accountId: string, address: string): Promise<IdentitySuggestion[]>
+  /** Main window. Removes an alias and returns the full list. */
+  deleteIdentity(id: string): Promise<SenderIdentity[]>
+  /** Main window. Makes an alias (or, with `null`, the primary) the account's default address. */
+  setDefaultIdentity(request: SetDefaultIdentityRequest): Promise<SenderIdentity[]>
+  /** Both windows. Fires with the full list whenever aliases change. */
+  onIdentitiesChanged(listener: (list: SenderIdentity[]) => void): () => void
   /** Both windows. Lists all saved signatures and each account's default signature binding. */
   listSignatures(): Promise<SignaturesState>
   /** Main window. Creates or updates a signature and returns the updated state. */
@@ -441,6 +472,26 @@ export interface MailxClient {
   onSignaturesChanged(listener: (state: SignaturesState) => void): () => void
   /** Both windows (draft-scoped). Replaces or removes a draft's signature block and updates inline images. */
   applyDraftSignature(request: ApplyDraftSignatureRequest): Promise<Draft>
+  /** Both windows. Lists all saved templates, the default per kind and each account's overrides. */
+  listTemplates(): Promise<TemplatesState>
+  /** Main window. Creates or updates a template; images come from `addSignatureImages` / `addSignatureImageBytes`. */
+  saveTemplate(request: SaveTemplateRequest): Promise<TemplatesState>
+  /** Both windows (draft-scoped). Saves what the user wrote in a draft as a new template. */
+  saveTemplateFromDraft(request: SaveTemplateFromDraftRequest): Promise<TemplatesState>
+  /** Main window. Deletes a template and the defaults that pointed to it. */
+  deleteTemplate(id: string): Promise<TemplatesState>
+  /** Main window. Sets or clears the global default template for new mail, replies or forwards. */
+  setDefaultTemplate(request: SetDefaultTemplateRequest): Promise<TemplatesState>
+  /** Main window. Sets an account's template for one kind of draft. */
+  setAccountDefaultTemplate(request: SetAccountTemplateRequest): Promise<TemplatesState>
+  /** Main window. Opens the file picker for the template editor; the files join the template when it is saved. `null` when cancelled. */
+  addTemplateAttachments(): Promise<StagedTemplateAttachment[] | null>
+  /** Main window. Validated preview bytes for a saved template image, or a staged one (`templateId` `null`). */
+  templateImagePreview(templateId: string | null, imageId: string): Promise<ArrayBuffer>
+  /** Both windows. Fires whenever templates or their defaults change. */
+  onTemplatesChanged(listener: (state: TemplatesState) => void): () => void
+  /** Both windows (draft-scoped). Replaces what the user wrote with a template, or clears it. */
+  applyDraftTemplate(request: ApplyDraftTemplateRequest): Promise<Draft>
   /** Composer window, own draft only. `draftLocked` once the draft is queued. */
   removeAttachment(request: RemoveAttachmentRequest): Promise<Draft>
   /** Limits for drafts of this account; `serverLimitMb` is only a hint, the core stays authoritative. */
@@ -456,6 +507,7 @@ export interface MailxClient {
   /** Main window. Deletes a `failed` item and its draft (`draftLocked` once the draft is queued again). */
   deleteFailedOutbox(id: string): Promise<void>
   retryOutboxNow(id: string): Promise<OutboxItem>
+  retrySentCopy(id: string): Promise<OutboxItem>
   /** Main window. Removes a local-only sent copy (`local-sent:` id) from this device; the server is untouched. */
   removeLocalCopy(emailId: string): Promise<void>
   /** Settles an `unknown` item; `resend` is an explicit new attempt and returns the new item. */
@@ -606,6 +658,8 @@ export const HOST_EVENTS = {
   filesDropped: 'composer://files-dropped',
   settingsChanged: 'mailx://settings-changed',
   signaturesChanged: 'mailx://signatures-changed',
+  identitiesChanged: 'mailx://identities-changed',
+  templatesChanged: 'mailx://templates-changed',
   updater: 'mailx://updater-state',
   mcp: 'mailx://mcp-status-changed',
   assistant: 'mailx://assistant',
@@ -668,6 +722,20 @@ export function createDesktopClient(): MailxClient {
     return () => { disposed = true; unlisten?.() }
   }
 
+  async function verifySaved<T>(command: string, request: IdentitySmtpTarget | { accountId: string; expectedRevision: number }, signal?: AbortSignal): Promise<T> {
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
+    const verificationId = crypto.randomUUID()
+    const abort = () => { void call<void>('accounts_cancel_verification', { request: { accountId: request.accountId, verificationId } }).catch(() => undefined) }
+    signal?.addEventListener('abort', abort, { once: true })
+    try {
+      const result = await call<T>(command, { request: { ...request, verificationId } })
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
+      return result
+    } finally {
+      signal?.removeEventListener('abort', abort)
+    }
+  }
+
   return {
     available,
     getStartupStatus: () => call<StartupStatus>('app_get_startup_status'),
@@ -675,19 +743,8 @@ export function createDesktopClient(): MailxClient {
     listAccounts: () => call<Account[]>('accounts_list'),
     getAccount: (accountId) => call<Account>('accounts_get', { accountId }),
     discoverEwsSettings: (request) => call('accounts_discover_ews_settings', { request }),
-    async verifyAccountConnection(accountId, expectedRevision, signal) {
-      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
-      const verificationId = crypto.randomUUID()
-      const abort = () => { void call<void>('accounts_cancel_verification', { request: { accountId, verificationId } }).catch(() => undefined) }
-      signal?.addEventListener('abort', abort, { once: true })
-      try {
-        const result = await call<AccountConnectionVerification>('accounts_verify_connection', { request: { accountId, expectedRevision, verificationId } })
-        if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
-        return result
-      } finally {
-        signal?.removeEventListener('abort', abort)
-      }
-    },
+    verifyAccountConnection: (accountId, expectedRevision, signal) =>
+      verifySaved('accounts_verify_connection', { accountId, expectedRevision }, signal),
     async verifyDraftConnection(connection, signal) {
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
       const verificationId = crypto.randomUUID()
@@ -902,6 +959,17 @@ export function createDesktopClient(): MailxClient {
         throw new MailxClientError(rawFailure(cause))
       }
     },
+    listIdentities: () => call<SenderIdentity[]>('identities_list'),
+    saveIdentity: (request) => call<SenderIdentity[]>('identities_save', { request }),
+    saveIdentitySmtp: (request) => call<SenderIdentity[]>('identities_save_smtp', { request }),
+    removeIdentitySmtp: (request) => call<SenderIdentity[]>('identities_remove_smtp', { request }),
+    verifyIdentitySmtp: (target, signal) => verifySaved('identities_verify_smtp', target, signal),
+    saveIdentityPrimary: (request) => call<SenderIdentity[]>('identities_save_primary', { request }),
+    listIdentitySuggestions: () => call<IdentitySuggestion[]>('identities_suggestions'),
+    dismissIdentitySuggestion: (accountId, address) => call<IdentitySuggestion[]>('identities_dismiss_suggestion', { accountId, address }),
+    deleteIdentity: (id) => call<SenderIdentity[]>('identities_delete', { id }),
+    setDefaultIdentity: (request) => call<SenderIdentity[]>('identities_set_default', { request }),
+    onIdentitiesChanged: (listener) => subscribe<SenderIdentity[]>(HOST_EVENTS.identitiesChanged, listener),
     listSignatures: () => call<SignaturesState>('signatures_list'),
     saveSignature: (request) => call<SignaturesState>('signatures_save', { request }),
     deleteSignature: (id) => call<SignaturesState>('signatures_delete', { id }),
@@ -933,6 +1001,23 @@ export function createDesktopClient(): MailxClient {
     },
     onSignaturesChanged: (listener) => subscribe<SignaturesState>(HOST_EVENTS.signaturesChanged, listener),
     applyDraftSignature: (request) => call<Draft>('drafts_apply_signature', { request }),
+    listTemplates: () => call<TemplatesState>('templates_list'),
+    saveTemplate: (request) => call<TemplatesState>('templates_save', { request }),
+    saveTemplateFromDraft: (request) => call<TemplatesState>('templates_save_from_draft', { request }),
+    addTemplateAttachments: () => call<StagedTemplateAttachment[] | null>('templates_add_attachments'),
+    deleteTemplate: (id) => call<TemplatesState>('templates_delete', { id }),
+    setDefaultTemplate: (request) => call<TemplatesState>('templates_set_default', { request }),
+    setAccountDefaultTemplate: (request) => call<TemplatesState>('templates_set_account_default', { request }),
+    async templateImagePreview(templateId, imageId) {
+      if (!available) throw new MailxClientError({ code: 'hostUnavailable', message: '请在 MailX 桌面应用中管理账号。', field: null })
+      try {
+        return await invoke<ArrayBuffer>('templates_image_preview', { templateId, imageId })
+      } catch (cause) {
+        throw new MailxClientError(rawFailure(cause))
+      }
+    },
+    onTemplatesChanged: (listener) => subscribe<TemplatesState>(HOST_EVENTS.templatesChanged, listener),
+    applyDraftTemplate: (request) => call<Draft>('drafts_apply_template', { request }),
     removeAttachment: (request) => call<Draft>('attachments_remove', { request }),
     attachmentPolicy: (accountId) => call<AttachmentPolicy>('attachments_policy', { accountId }),
     onFilesDropped: (listener) => subscribe<FileDragEvent>(HOST_EVENTS.filesDropped, listener),
@@ -943,6 +1028,7 @@ export function createDesktopClient(): MailxClient {
     cancelOutbox: (id) => call<OutboxItem>('outbox_cancel', { id }),
     deleteFailedOutbox: (id) => call<void>('outbox_delete_failed', { id }),
     retryOutboxNow: (id) => call<OutboxItem>('outbox_retry_now', { id }),
+    retrySentCopy: (id) => call<OutboxItem>('outbox_retry_sent_copy', { id }),
     removeLocalCopy: (emailId) => call<void>('outbox_remove_local_copy', { emailId }),
     resolveUnknown: ({ id, resolution, clientMutationId }) =>
       call<OutboxItem>('outbox_resolve_unknown', { id, choice: resolution, clientMutationId }),

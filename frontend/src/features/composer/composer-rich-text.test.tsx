@@ -12,16 +12,16 @@ beforeAll(() => {
 })
 
 function attachment(id: string, fileName: string, contentId: string | null): DraftAttachmentSummary {
-  return { id, fileName, mediaType: contentId ? 'image/png' : 'application/pdf', size: 4, origin: 'user', inline: contentId !== null, contentId }
+  return { id, fileName, mediaType: contentId ? 'image/png' : 'application/pdf', size: 4, origin: 'user', inline: contentId !== null, contentId, fromTemplate: false }
 }
 
 function setup(bodyHtml = '<p>Hello</p>', attachments: DraftAttachmentSummary[] = []) {
   const account = exampleAccount()
   const client = testClient([account])
   let saved: Draft = {
-    id: 'rich-draft', accountId: account.id, kind: 'new', origin: 'user', sourceEmailId: null,
+    id: 'rich-draft', accountId: account.id, senderAddress: null, kind: 'new', origin: 'user', sourceEmailId: null,
     to: [{ address: 'test@example.org', name: null }], cc: [], bcc: [], subject: 'Rich text',
-    ...mockDraftBody(bodyHtml), inReplyTo: null, references: null,
+    ...mockDraftBody(bodyHtml), inReplyTo: null, references: null, templateId: null, untouchedFingerprint: null,
     createdAt: '2026-10-24T00:00:00Z', updatedAt: '2026-10-24T00:00:00Z', revision: 1, attachments,
   }
   client.getDraft.mockImplementation(async () => structuredClone(saved))

@@ -69,7 +69,7 @@ pub struct OutboxLookup {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ListOutboxInput {
     pub account_id: Option<String>,
-    /// Omit for queued, sending, failed and unresolved unknown items.
+    /// Omit for active items, including accepted mail with pending or failed copy writes.
     pub states: Option<Vec<OutboxState>>,
     /// Defaults to 20, at most 100.
     pub limit: Option<u32>,
@@ -94,11 +94,14 @@ pub struct OutboxInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub draft_id: Option<String>,
     pub subject: String,
-    /// Up to three envelope recipients; recipientCount includes all of them.
+    /// Up to three explicitly addressed recipients. The total excludes automatic blind copies.
     pub recipients: Vec<String>,
     pub recipient_count: u32,
     /// accepted is not delivery confirmation; resolution records user overrides.
     pub state: OutboxState,
+    pub copy_status: crate::SentCopyStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub copy_error: Option<String>,
     pub not_before: String,
     pub attempts: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -139,6 +142,7 @@ fn safe_reason(reason: &str) -> &str {
         | "authUnavailable"
         | "authRejected"
         | "messageTooLarge"
+        | "senderRejected"
         | "credentialUntrusted"
         | "credentialMissing"
         | "secretStore"
@@ -151,7 +155,15 @@ fn safe_reason(reason: &str) -> &str {
         | "unknown"
         | "interrupted"
         | "accountChanged"
-        | "snapshotMissing" => reason,
+        | "snapshotMissing"
+        | "noFolder"
+        | "folderUnavailable"
+        | "sentFolderUnavailable"
+        | "connectionChanged"
+        | "sourceChanged"
+        | "authentication"
+        | "serverRejected"
+        | "storageUnavailable" => reason,
         _ => "other",
     }
 }
@@ -172,6 +184,11 @@ impl From<OutboxItem> for OutboxInfo {
                 .collect(),
             recipient_count: item.recipient_count,
             state: item.state,
+            copy_status: item.copy_status,
+            copy_error: item
+                .copy_error
+                .as_deref()
+                .map(|reason| safe_reason(reason).to_owned()),
             not_before: item.not_before,
             attempts: item.attempts,
             next_attempt_at: item.next_attempt_at,
@@ -461,3 +478,12 @@ fn list_outbox(call: &ToolCall<'_>, input: ListOutboxInput) -> Result<ListOutbox
 #[cfg(test)]
 #[path = "sending_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod reason_tests {
+    #[test]
+    fn a_refused_sending_address_reaches_agents_by_name() {
+        assert_eq!(super::safe_reason("senderRejected"), "senderRejected");
+        assert_eq!(super::safe_reason("free text"), "other");
+    }
+}

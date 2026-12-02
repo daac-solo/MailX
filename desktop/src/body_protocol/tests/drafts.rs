@@ -5,6 +5,7 @@ use super::*;
 fn create(core: &MailxCore, html: &str) -> Draft {
     core.draft_create(
         CreateDraftRequest {
+            sender_address: None,
             account_id: None,
             to: vec![],
             cc: vec![],
@@ -13,6 +14,7 @@ fn create(core: &MailxCore, html: &str) -> Draft {
             body_html: html.into(),
             client_mutation_id: Uuid::new_v4().to_string(),
             signature: None,
+            template: None,
         },
         "",
     )
@@ -21,6 +23,7 @@ fn create(core: &MailxCore, html: &str) -> Draft {
 
 fn update(core: &MailxCore, draft: &Draft, html: &str) -> Draft {
     core.draft_update(UpdateDraftRequest {
+        sender_address: None,
         id: draft.id.clone(),
         expected_revision: draft.revision,
         account_id: None,

@@ -7,6 +7,7 @@ import { Workbench } from '@/features/mail/workbench'
 import type { Draft, DraftChanged, DraftSummary, EmailDetail, EmailSummary, Folder, OutboxChanged, OutboxItem } from '@/generated/accounts'
 import { MailxClientError } from '@/lib/mailx-client'
 import { withTitleBar } from '@/test/title-bar'
+import { OutboxDetail } from './compose-details'
 
 vi.mock('@tauri-apps/api/core', () => ({ isTauri: () => true, convertFileSrc: () => 'mailx-body://localhost/' }))
 
@@ -17,18 +18,18 @@ const mail: EmailSummary = {
   id: 'mail-1', accountId: account.id, folderId: 'inbox', subject: '季度计划', from: { name: '陈晓', address: 'chen@example.com' }, preview: '',
   receivedAt: '2026-10-18T08:00:00.000Z', isRead: true, isStarred: false, hasAttachment: false, bodyState: 'ready', previewState: 'ready', pendingChanges: false, matchSnippet: null, to: { addresses: [], total: 0 }, localOnly: false, archived: false,
 }
-const detail: EmailDetail = { summary: mail, to: [], cc: [], replyTo: [], body: { text: '正文', hasHtml: false, truncated: false, remoteImagesBlocked: 0 }, bodyFailure: null, attachments: [] }
+const detail: EmailDetail = { summary: mail, to: [], cc: [], replyTo: [], body: { text: '正文', hasHtml: false, truncated: false, remoteImagesBlocked: 0 }, receivedAs: null, bodyFailure: null, attachments: [] }
 
 function draft(id = '3f2b8c1e-9a4d-4e6f-8b1a-2c3d4e5f6a7b'): Draft {
-  return { id, accountId: account.id, kind: 'new', origin: 'user', sourceEmailId: null, to: [{ name: null, address: 'li@example.org' }], cc: [], bcc: [], subject: '草稿主题', bodyHtml: '<p>草稿正文</p>', bodyText: '草稿正文', inReplyTo: null, references: null, createdAt: '2026-10-23T00:00:00Z', updatedAt: '2026-10-23T00:00:00Z', revision: 2, attachments: [] }
+  return { id, accountId: account.id, senderAddress: null, kind: 'new', origin: 'user', sourceEmailId: null, to: [{ name: null, address: 'li@example.org' }], cc: [], bcc: [], subject: '草稿主题', bodyHtml: '<p>草稿正文</p>', bodyText: '草稿正文', inReplyTo: null, references: null, templateId: null, untouchedFingerprint: null, createdAt: '2026-10-23T00:00:00Z', updatedAt: '2026-10-23T00:00:00Z', revision: 2, attachments: [] }
 }
-const summary = (d: Draft): DraftSummary => ({ id: d.id, accountId: d.accountId, kind: d.kind, origin: d.origin, sourceEmailId: null, to: d.to, subject: d.subject, preview: d.bodyText, updatedAt: d.updatedAt, revision: d.revision })
+const summary = (d: Draft): DraftSummary => ({ id: d.id, accountId: d.accountId, senderAddress: null, kind: d.kind, origin: d.origin, sourceEmailId: null, to: d.to, subject: d.subject, preview: d.bodyText, updatedAt: d.updatedAt, revision: d.revision })
 
 function item(overrides: Partial<OutboxItem> = {}): OutboxItem {
   return {
     id: 'out-1', draftId: 'draft-1', accountId: account.id, senderEmailAddress: account.emailAddress, messageId: '<m@x>', subject: '外发邮件', recipients: ['li@example.org'], recipientCount: 1,
     state: 'queued', notBefore: '2026-10-23T12:00:10.000Z', dataStartedAt: null, attempts: 0, nextAttemptAt: null, firstQueuedAt: '2026-10-23T12:00:00.000Z',
-    error: null, acceptedAt: null, serverReply: null, serverCopyMessageId: null, resolution: null, supersededBy: null, createdAt: '2026-10-23T12:00:00.000Z', updatedAt: '2026-10-23T12:00:00.000Z', ...overrides,
+    error: null, acceptedAt: null, serverReply: null, serverCopyMessageId: null, copyStatus: 'notNeeded', copyError: null, resolution: null, supersededBy: null, createdAt: '2026-10-23T12:00:00.000Z', updatedAt: '2026-10-23T12:00:00.000Z', ...overrides,
   }
 }
 
@@ -257,6 +258,48 @@ async function openOutbox(entry: OutboxItem) {
 }
 
 describe('outbox items', () => {
+  it.each([
+    ['notNeeded', 'MailX 未保存到服务器'],
+    ['pending', '正在保存'],
+    ['written', '已保存'],
+  ] as const)('accepted: shows the %s copy state', async (copyStatus, label) => {
+    await openOutbox(item({ state: 'accepted', copyStatus }))
+    expect(await row('发件箱列表')).toHaveTextContent('已发送')
+    expect(await row('发件箱列表')).toHaveTextContent(label)
+    expect(screen.getByRole('region', { name: '已发送副本' })).toHaveTextContent(label)
+    expect(screen.queryByRole('button', { name: '重试' })).not.toBeInTheDocument()
+  })
+
+  it('retries a failed copy from the main window and refreshes after a background change', async () => {
+    const entry = item({ state: 'accepted', copyStatus: 'failed', copyError: 'noFolder' })
+    const { client, outbox } = await openOutbox(entry)
+    const copy = screen.getByRole('region', { name: '已发送副本' })
+    expect(copy).toHaveTextContent('保存失败')
+    expect(copy).toHaveTextContent('没有找到已发送文件夹')
+    client.retrySentCopy.mockImplementation(async () => {
+      const pending = item({ state: 'accepted', copyStatus: 'pending' })
+      outbox.current = [pending]
+      return pending
+    })
+    await userEvent.click(within(copy).getByRole('button', { name: '重试' }))
+    expect(client.retrySentCopy).toHaveBeenCalledWith(entry.id)
+    expect(client.retryOutboxNow).not.toHaveBeenCalled()
+    await waitFor(() => expect(copy).toHaveTextContent('正在保存'))
+    expect(within(copy).queryByRole('button')).not.toBeInTheDocument()
+
+    outbox.current = []
+    const onCopies = client.onSentCopiesChanged.mock.lastCall![0]
+    await act(async () => onCopies({ accountId: account.id }))
+    expect(await screen.findByRole('heading', { name: '全部收件箱' })).toBeInTheDocument()
+  })
+
+  it('shows the copy error without a retry button when rendered without the main-window action', () => {
+    const failed = item({ state: 'accepted', copyStatus: 'failed', copyError: 'sourceChanged' })
+    render(<OutboxDetail client={testClient([account])} item={failed} accounts={[account]} onEdit={vi.fn()} />)
+    expect(screen.getByText('账号的收信来源已更换。')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '重试' })).not.toBeInTheDocument()
+  })
+
   it('queued: 撤销 cancels and reopens the composer; 立即重试 only when a retry is scheduled', async () => {
     const { client } = await openOutbox(item())
     client.cancelOutbox.mockResolvedValue(item({ state: 'canceled' }))

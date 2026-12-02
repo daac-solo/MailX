@@ -12,6 +12,7 @@ use crate::accounts::types::ProxyKind;
 use crate::drafts::types::{Draft, DraftKind, DraftOrigin};
 use crate::mail::MailAddress;
 use crate::net::test_support::{TestTls, dead_port, fake_http_connect, fake_socks5, proxy_route};
+use crate::secrets::SecretValue;
 
 const PASSWORD: &str = "hunter2";
 
@@ -29,6 +30,9 @@ fn login(port: u16, tls: TlsMode) -> SmtpLogin {
 fn envelope(recipients: &[&str]) -> SmtpEnvelope {
     SmtpEnvelope {
         from: "zhang@example.com".into(),
+        from_wildcard: false,
+        explicit_recipient_count: None,
+        from_name: None,
         recipients: recipients.iter().map(|r| (*r).to_owned()).collect(),
     }
 }
@@ -335,7 +339,6 @@ mod plan {
             plan.login.credential.secret().unwrap().expose_secret(),
             "mail-secret"
         );
-        assert_eq!(plan.sender_address, "lin@example.com");
         assert!(plan.route.proxy.is_none());
         assert!(!format!("{plan:?}").contains("mail-secret"));
     }
@@ -406,15 +409,36 @@ async fn no_advertised_auth_is_a_distinct_permanent_failure() {
 
 #[test]
 fn server_text_is_sanitized_limited_and_masked() {
-    let secret = SecretValue::new("hunter2".into());
+    let login = login(465, TlsMode::Implicit);
     let long = format!("550 line1\r\nline2\t\u{7}hunter2 {}", "x".repeat(500));
-    let clean = sanitize(&long, &secret);
+    let clean = sanitize(&long, &login);
     assert!(clean.chars().count() <= 200);
     assert!(!clean.contains(['\r', '\n', '\t', '\u{7}']));
     assert!(!clean.contains("hunter2"));
 }
 
 // Pre-data protocol outcomes
+
+#[test]
+fn wrapped_and_short_sasl_credentials_are_redacted_before_truncation() {
+    let mut login = login(465, TlsMode::Implicit);
+    login.username = "x".into();
+    login.credential = ProtocolCredential::Password(SecretValue::new("y".into()));
+    for bytes in [
+        "y",
+        "\0x\0y",
+        "x\0x\0y",
+        "user=x\x01auth=Bearer y\x01\x01",
+        "metadata:password=y:end",
+        "metadata:login=x:end",
+    ] {
+        let payload = STANDARD.encode(bytes);
+        let reply = format!("code mode=[{payload}] preserved");
+        assert_eq!(sanitize(&reply, &login), "code mode=[[redacted]] preserved");
+    }
+    let unchanged = STANDARD.encode("abcdefghijkl");
+    assert_eq!(sanitize(&unchanged, &login), unchanged);
+}
 
 #[tokio::test]
 async fn size_over_the_advertised_limit_stops_before_mail_from() {
@@ -623,10 +647,13 @@ fn data_payload_is_stuffed_crlf_and_terminated() {
 #[tokio::test]
 async fn a_built_message_survives_the_session_and_parses_back() {
     let draft = Draft {
+        sender_address: None,
         id: "d".into(),
         account_id: "a".into(),
         kind: DraftKind::New,
         origin: DraftOrigin::User,
+        template_id: None,
+        untouched_fingerprint: None,
         source_email_id: None,
         to: vec![MailAddress {
             name: Some("李四".into()),
@@ -649,6 +676,7 @@ async fn a_built_message_survives_the_session_and_parses_back() {
     };
     let id = super::message::new_message_id("zhang@example.com").unwrap();
     let built = build(&OutgoingMessage {
+        reply_to: None,
         sender_address: "zhang@example.com",
         sender_name: Some("张三"),
         draft: &draft,
@@ -761,6 +789,19 @@ async fn mail_from_523_is_message_too_large_and_bare_552_is_not() {
         plain_via_starttls(|s| *s = s.clone().reply(Stage::Mail, "552 insufficient storage")).await;
     let outcome = run.go(hook(&seen)).await;
     assert_eq!(reason_of(&outcome), (false, FailureReason::Server));
+}
+
+#[tokio::test]
+async fn a_refused_sending_address_is_sender_rejected() {
+    let (run, seen, _tls) = plain_via_starttls(|s| {
+        *s = s
+            .clone()
+            .reply(Stage::Mail, "553 Mail from must equal authorized user")
+    })
+    .await;
+    let outcome = run.go(hook(&seen)).await;
+    assert_eq!(reason_of(&outcome), (false, FailureReason::SenderRejected));
+    assert!(!saw(&seen, "BODY"));
 }
 
 #[tokio::test]
@@ -935,13 +976,7 @@ async fn xoauth2_masks_encoded_credentials_in_all_later_replies() {
     ] {
         let reply = conn.command(command, Duration::from_secs(1)).await.unwrap();
         assert_eq!(reply.text(), "Server response");
-        assert!(
-            !format!(
-                "{:?}",
-                unexpected(&reply, login.credential.secret().unwrap())
-            )
-            .contains("oauth-test-token")
-        );
+        assert!(!format!("{:?}", unexpected(&reply, &login)).contains("oauth-test-token"));
     }
     peer.await.unwrap();
 }

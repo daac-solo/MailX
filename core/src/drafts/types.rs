@@ -2,6 +2,7 @@
 use super::attachments::DraftAttachmentSummary;
 use super::body::{body_text_without_signature, referenced_cids_outside_signature};
 use super::signatures::DraftSignatureSelection;
+use super::templates::DraftTemplateSelection;
 use crate::mail::MailAddress;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -75,6 +76,9 @@ impl DraftOrigin {
 pub struct Draft {
     pub id: String,
     pub account_id: String,
+    /// The address it is sent from; `null` is the account's primary address
+    /// (identities.md section 3).
+    pub sender_address: Option<String>,
     pub kind: DraftKind,
     /// The message this draft answers or forwards. Cleared if that message
     /// disappears; the quoted text and headers were copied at creation.
@@ -98,27 +102,65 @@ pub struct Draft {
     pub revision: u32,
     pub attachments: Vec<DraftAttachmentSummary>,
     pub origin: DraftOrigin,
+    /// The template last applied to this draft, if it still exists.
+    pub template_id: Option<String>,
+    /// Fingerprint of the content the app produced (at creation or when a
+    /// template was applied). While the draft still matches it, the user has
+    /// not written anything: a new draft counts as blank, and switching
+    /// templates needs no confirmation. `null` once nothing app-made is left
+    /// to compare with, e.g. drafts created with text by MCP.
+    pub untouched_fingerprint: Option<String>,
 }
 
 impl Draft {
-    /// No recipients, no subject, no non-signature body text, and no user
-    /// attachments (inline images referenced only inside a signature block do
-    /// not make an untouched draft non-blank).
+    /// Regular attachments a template brought in.
+    pub fn template_files(&self) -> usize {
+        self.attachments
+            .iter()
+            .filter(|item| item.from_template && !item.inline)
+            .count()
+    }
+
+    /// Whether the draft still holds only what the app put there.
+    pub fn is_untouched(&self) -> bool {
+        self.untouched_fingerprint.as_deref().is_some_and(|saved| {
+            saved
+                == super::body::untouched_fingerprint(
+                    &self.subject,
+                    &self.body_html,
+                    self.template_files(),
+                )
+        })
+    }
+
+    /// No recipients, no user attachments, and either no subject and no
+    /// non-signature body text (inline images referenced only inside a
+    /// signature block do not count), or content still exactly as the app
+    /// made it, such as an untouched template.
     pub fn is_blank(&self) -> bool {
-        if !self.to.is_empty()
-            || !self.cc.is_empty()
-            || !self.bcc.is_empty()
-            || !self.subject.trim().is_empty()
+        if !self.to.is_empty() || !self.cc.is_empty() || !self.bcc.is_empty() {
+            return false;
+        }
+        // Files the user added always count; a template's own files count
+        // only once the draft has changed (they are in the fingerprint).
+        if self
+            .attachments
+            .iter()
+            .any(|item| !item.inline && !item.from_template)
         {
+            return false;
+        }
+        // Only new mail: a reply or forward keeps its quote even when untouched.
+        if self.kind == DraftKind::New && self.is_untouched() {
+            return true;
+        }
+        if !self.subject.trim().is_empty() || self.template_files() > 0 {
             return false;
         }
         if !body_text_without_signature(&self.body_html)
             .trim()
             .is_empty()
         {
-            return false;
-        }
-        if self.attachments.iter().any(|item| !item.inline) {
             return false;
         }
         referenced_cids_outside_signature(&self.body_html).is_empty()
@@ -131,6 +173,8 @@ impl Draft {
 pub struct DraftSummary {
     pub id: String,
     pub account_id: String,
+    /// `null` is the account's primary address.
+    pub sender_address: Option<String>,
     pub kind: DraftKind,
     pub source_email_id: Option<String>,
     pub to: Vec<MailAddress>,
@@ -150,6 +194,12 @@ pub struct DraftSummary {
 pub struct CreateDraftRequest {
     /// `null` picks the default sender account, else the first account.
     pub account_id: Option<String>,
+    /// One of the account's sending addresses; omitted picks the account's
+    /// default address. With `accountId` null, the account that
+    /// has this address sends it.
+    #[serde(default)]
+    #[ts(optional)]
+    pub sender_address: Option<String>,
     pub to: Vec<MailAddress>,
     pub cc: Vec<MailAddress>,
     pub bcc: Vec<MailAddress>,
@@ -160,6 +210,11 @@ pub struct CreateDraftRequest {
     #[serde(default)]
     #[ts(optional)]
     pub signature: Option<DraftSignatureSelection>,
+    /// Optional template override; omitted uses the sending account's default
+    /// for this kind of draft.
+    #[serde(default)]
+    #[ts(optional)]
+    pub template: Option<DraftTemplateSelection>,
 }
 
 /// Creates a reply, reply-all or forward draft from a cached message. The
@@ -171,10 +226,21 @@ pub struct CreateDraftFromRequest {
     /// `reply`, `replyAll` or `forward`.
     pub kind: DraftKind,
     pub client_mutation_id: String,
+    /// One of the account's sending addresses; omitted picks the account's
+    /// default address, or the one the message was sent to
+    /// (identities.md section 5).
+    #[serde(default)]
+    #[ts(optional)]
+    pub sender_address: Option<String>,
     /// Optional signature override; omitted uses the sending account's default.
     #[serde(default)]
     #[ts(optional)]
     pub signature: Option<DraftSignatureSelection>,
+    /// Optional template override; omitted uses the sending account's default
+    /// for this kind of draft.
+    #[serde(default)]
+    #[ts(optional)]
+    pub template: Option<DraftTemplateSelection>,
 }
 
 /// Replaces the draft's content. Fails with `conflict` unless
@@ -187,9 +253,22 @@ pub struct UpdateDraftRequest {
     pub expected_revision: u32,
     /// `null` keeps the current sender account.
     pub account_id: Option<String>,
+    /// One of the account's sending addresses; `null` is its primary
+    /// address. Omitted keeps the current one, or uses the new account's
+    /// default address when `accountId` changes the account.
+    #[serde(default, deserialize_with = "present")]
+    #[ts(optional)]
+    pub sender_address: Option<Option<String>>,
     pub to: Vec<MailAddress>,
     pub cc: Vec<MailAddress>,
     pub bcc: Vec<MailAddress>,
     pub subject: String,
     pub body_html: String,
+}
+
+/// Tells an explicit `null` (`Some(None)`) from a missing field (`None`).
+pub(crate) fn present<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(deserializer).map(Some)
 }

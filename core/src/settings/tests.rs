@@ -327,8 +327,66 @@ fn hand_edited_files_keep_valid_fields_and_reset_invalid_strings() {
     assert_eq!(appearance.interface_font, "Noto Sans SC, serif");
     assert_eq!(appearance.font_size, FontSize::Default);
     // Settings saved before the option existed get the one-line default.
+    assert_eq!(appearance.list_density, ListDensity::Default);
     assert_eq!(appearance.preview_lines, PreviewLines::One);
     assert_eq!(appearance.mailbox_label, MailboxLabel::Name);
+}
+
+#[test]
+fn list_density_persists_and_a_document_without_it_loads_as_default() {
+    let directory = TempDir::new().unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+    store
+        .patch(SettingsPatch {
+            appearance: Some(AppearanceSettings {
+                list_density: ListDensity::Compact,
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let text = file_text(&directory, SETTINGS_FILE_NAME);
+    assert!(text.contains("\"listDensity\": \"compact\""));
+    let restored = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert_eq!(
+        restored.settings.appearance.list_density,
+        ListDensity::Compact
+    );
+
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"appearance":{"theme":"dark"}}}"#,
+    )
+    .unwrap();
+    let legacy = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(!legacy.recovered);
+    assert_eq!(legacy.settings.appearance.theme, ThemeMode::Dark);
+    assert_eq!(
+        legacy.settings.appearance.list_density,
+        ListDensity::Default
+    );
+
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"appearance":{"theme":"dark","listDensity":"invalid"}}}"#,
+    )
+    .unwrap();
+    let repaired = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(!repaired.recovered);
+    assert_eq!(repaired.settings.appearance.theme, ThemeMode::Dark);
+    assert_eq!(
+        repaired.settings.appearance.list_density,
+        ListDensity::Default
+    );
 }
 
 #[test]
@@ -423,7 +481,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
             "settings": {
                 "ai": { "connections": [], "defaultModel": null, "translationModel": null, "route": { "kind": "direct" } },
                 "general": { "language": "system", "autoUpdate": true, "closeBehavior": "ask", "releaseUiInBackground": false, "showMenuBarIcon": true, "silentStart": false, "singleKeyShortcuts": true, "startupView": "now" },
-                "mail": { "autoCopyVerificationCodes": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "detectActionItems": true },
+                "mail": { "autoCopyVerificationCodes": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "detectActionItems": true, "swipeLeft": "archive", "swipeRight": "read" },
                 "appearance": {
                     "theme": "system",
                     "accentColor": "",
@@ -431,8 +489,10 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                     "mailFont": "",
                     "mailTheme": "follow",
                     "fontSize": "default",
+                    "listDensity": "default",
                     "previewLines": "one",
                     "mailboxLabel": "name",
+                    "threadOrder": "oldestFirst",
                     "groupByDate": true,
                     "weekStartsOn": "monday"
                 },
@@ -443,7 +503,8 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                     "showPreview": true,
                     "whenFocused": false,
                     "sound": "system",
-                    "mutedAccounts": []
+                    "mutedAccounts": [],
+                    "trayFlash": false
                 },
                 "badge": { "enabled": true, "excludedAccounts": [] },
                 "now": { "arrangement": "auto", "order": [], "hidden": [] },
@@ -540,6 +601,8 @@ fn mail_body_css_uses_defaults_user_fonts_and_font_size() {
     let default = mail_body_css(&AppearanceSettings::default());
     assert!(default.contains("font-family:-apple-system"), "{default}");
     assert!(default.contains("font-size:14px"));
+    assert!(default.contains("-webkit-font-smoothing:antialiased"));
+    assert!(default.contains("-moz-osx-font-smoothing:grayscale"));
     assert!(default.contains("overflow-wrap:break-word"));
     assert!(!default.contains("anywhere"));
 
@@ -641,6 +704,8 @@ fn notifications_default_on_and_muted_accounts_are_cleaned_or_rejected() {
     let store = SettingsStore::open(directory.path()).unwrap();
     let loaded = store.get().unwrap().settings.notifications;
     assert!(loaded.enabled && loaded.show_preview && !loaded.when_focused);
+    // Older files have no tray flash: it stays off until asked for.
+    assert!(!loaded.tray_flash);
     assert_eq!(loaded.sound, NotificationSound::Chime);
     // A hand-edited list with a blank entry is unusable as a whole: nothing muted.
     assert!(loaded.muted_accounts.is_empty());
@@ -650,6 +715,7 @@ fn notifications_default_on_and_muted_accounts_are_cleaned_or_rejected() {
             notifications: Some(NotificationSettings {
                 muted_accounts: vec!["b".into(), " a ".into(), "b".into()],
                 when_focused: true,
+                tray_flash: true,
                 ..NotificationSettings::default()
             }),
             ..SettingsPatch::default()
@@ -657,6 +723,7 @@ fn notifications_default_on_and_muted_accounts_are_cleaned_or_rejected() {
         .unwrap();
     assert_eq!(saved.settings.notifications.muted_accounts, ["a", "b"]);
     assert!(saved.settings.notifications.when_focused);
+    assert!(saved.settings.notifications.tray_flash);
 
     let error = store
         .patch(SettingsPatch {
@@ -883,6 +950,81 @@ fn invalid_reading_mode_is_rejected_on_update_and_repaired_on_load() {
         let error = store.patch(patch).unwrap_err();
         assert_eq!(error.code, ErrorCode::Validation);
         assert_eq!(error.field.as_deref(), Some("layout.readingMode"));
+        assert_eq!(store.get().unwrap(), before);
+    }
+}
+
+#[test]
+fn thread_order_persists_and_a_document_without_it_loads_oldest_first() {
+    let directory = TempDir::new().unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+    assert_eq!(
+        store.get().unwrap().settings.appearance.thread_order,
+        ThreadOrder::OldestFirst
+    );
+    store
+        .patch(SettingsPatch {
+            appearance: Some(AppearanceSettings {
+                thread_order: ThreadOrder::NewestFirst,
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let text = file_text(&directory, SETTINGS_FILE_NAME);
+    assert!(text.contains("\"threadOrder\": \"newestFirst\""));
+    let restored = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert_eq!(
+        restored.settings.appearance.thread_order,
+        ThreadOrder::NewestFirst
+    );
+
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"appearance":{"theme":"dark"}}}"#,
+    )
+    .unwrap();
+    let legacy = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(!legacy.recovered);
+    assert_eq!(legacy.settings.appearance.theme, ThemeMode::Dark);
+    assert_eq!(
+        legacy.settings.appearance.thread_order,
+        ThreadOrder::OldestFirst
+    );
+}
+
+#[test]
+fn invalid_thread_order_is_rejected_on_update_and_repaired_on_load() {
+    let directory = TempDir::new().unwrap();
+    let path = directory.path().join(SETTINGS_FILE_NAME);
+    fs::write(
+        &path,
+        r#"{"version":1,"settings":{"appearance":{"threadOrder":"newest","theme":"dark"}}}"#,
+    )
+    .unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+    let before = store.get().unwrap();
+    assert!(!before.recovered);
+    assert_eq!(
+        before.settings.appearance.thread_order,
+        ThreadOrder::OldestFirst
+    );
+    assert_eq!(before.settings.appearance.theme, ThemeMode::Dark);
+
+    for value in [serde_json::json!("sideways"), serde_json::json!(null)] {
+        let patch = serde_json::from_value(serde_json::json!({
+            "appearance": { "threadOrder": value, "theme": "dark" }
+        }))
+        .unwrap();
+        let error = store.patch(patch).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Validation);
+        assert_eq!(error.field.as_deref(), Some("appearance.threadOrder"));
         assert_eq!(store.get().unwrap(), before);
     }
 }
@@ -1648,6 +1790,43 @@ fn startup_view_defaults_to_now_recovers_and_persists() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn inbox_swipe_settings_recover_each_direction_independently() {
+    for left in [None, Some(serde_json::json!("unknown"))] {
+        let directory = TempDir::new().unwrap();
+        let mut mail = serde_json::json!({"swipeRight": "none", "autoCopyVerificationCodes": true});
+        if let Some(left) = left {
+            mail["swipeLeft"] = left;
+        }
+        fs::write(
+            directory.path().join(SETTINGS_FILE_NAME),
+            serde_json::json!({"version":1, "settings":{"mail":mail}}).to_string(),
+        )
+        .unwrap();
+        let store = SettingsStore::open(directory.path()).unwrap();
+        let mut saved = store.get().unwrap().settings.mail;
+        assert_eq!(saved.swipe_left, SwipeAction::Archive);
+        assert_eq!(saved.swipe_right, SwipeAction::None);
+        assert!(saved.auto_copy_verification_codes);
+        saved.swipe_left = SwipeAction::AiTranslate;
+        store
+            .patch(SettingsPatch {
+                mail: Some(saved.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            SettingsStore::open(directory.path())
+                .unwrap()
+                .get()
+                .unwrap()
+                .settings
+                .mail,
+            saved
+        );
+    }
 }
 
 #[test]

@@ -22,8 +22,8 @@ export function ConnectionVerificationActions({ verification, client, onStart, i
   useTranslation()
   return (
     <>
-      {verification.checking && <Button variant="ghost" onClick={verification.cancel}>{t('accounts:cancelVerification')}</Button>}
-      <Button variant="outline" disabled={!client.available || verification.checking} onClick={() => {
+      {verification.checking && <Button variant="ghost" size="sm" onClick={verification.cancel}>{t('accounts:cancelVerification')}</Button>}
+      <Button variant="outline" size="sm" disabled={!client.available || verification.checking} onClick={() => {
         onStart?.()
         void verification.verify()
       }}>
@@ -115,7 +115,7 @@ export function ConnectionVerificationReport({ report, client, providerId, hosts
   </div>
 }
 
-function ReportRow({ label, result, host, onTrust }: { label: string; result: ProtocolResult; host?: string; onTrust?: (sha256: string) => void }) {
+export function ReportRow({ label, result, host, onTrust }: { label: string; result: ProtocolResult; host?: string; onTrust?: (sha256: string) => Promise<void> | void }) {
   const ok = result.status === 'verified'
   return (
     <div className="flex flex-col gap-0.5">

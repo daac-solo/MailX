@@ -1,3 +1,4 @@
+import { DEFAULT_MAIL_SETTINGS } from '@/features/mail/mail-defaults'
 import { render, screen, waitFor } from '@/test/render'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
@@ -5,6 +6,20 @@ import { testClient } from '@/features/accounts/test-fixtures'
 import { MailEnhancementsPane } from './mail-enhancements-pane'
 
 describe('mail enhancement settings', () => {
+  it('saves each swipe direction independently and restores it when settings reopen', async () => {
+    const client = testClient()
+    const { unmount } = render(<MailEnhancementsPane client={client} />)
+    const left = screen.getByRole('combobox', { name: '左滑' })
+    await waitFor(() => expect(left).toBeEnabled())
+    await userEvent.click(left)
+    await userEvent.click(await screen.findByRole('option', { name: 'AI 翻译' }))
+    await waitFor(() => expect(left).toHaveTextContent('AI 翻译'))
+    unmount()
+    render(<MailEnhancementsPane client={client} />)
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '左滑' })).toHaveTextContent('AI 翻译'))
+    expect(screen.getByRole('combobox', { name: '右滑' })).toHaveTextContent('切换已读 / 未读')
+  })
+
   it('opts into automatic copying independently of notifications and cleanup', async () => {
     const client = testClient()
     const initial = await client.getSettings()
@@ -45,10 +60,10 @@ describe('mail enhancement settings', () => {
     const toggle = await screen.findByRole('switch', { name: '复制验证码后移到已删除' })
     await waitFor(() => expect(toggle).not.toBeDisabled())
     expect(toggle).not.toBeChecked()
-    expect(screen.getByText(/邮件列表、阅读区或系统通知/)).toBeInTheDocument()
+    expect(screen.getByText(/不会永久删除/)).toBeInTheDocument()
     await userEvent.click(toggle)
     await waitFor(() => expect(toggle).toBeChecked())
-    expect(client.updateSettings).toHaveBeenLastCalledWith({ mail: { autoCopyVerificationCodes: false, trashVerificationMailAfterCopy: true, syncWindow: 'days30', detectActionItems: true } })
+    expect(client.updateSettings).toHaveBeenLastCalledWith({ mail: { ...DEFAULT_MAIL_SETTINGS, trashVerificationMailAfterCopy: true } })
     expect((await client.getSettings()).settings.notifications.enabled).toBe(false)
   })
 

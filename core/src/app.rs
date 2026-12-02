@@ -86,7 +86,7 @@ pub use verification::{
     AccountConnectionVerification, CancelConnectionVerification, CancelDraftVerification,
     ConnectionVerificationCode, ConnectionVerificationStage, ConnectionVerificationStatus,
     DraftConnectionVerification, ProtocolVerification, VerifyAccountConnection,
-    VerifyDraftConnection,
+    VerifyDraftConnection, VerifyIdentitySmtp,
 };
 pub use verification_codes::{
     VerificationCodeCleanup, VerificationCodeCopyOutcome, VerificationCodeState,
@@ -139,6 +139,22 @@ struct Closing {
     outbox: Arc<OutboxManager>,
     bodies: Arc<BodyManager>,
     previews: Arc<PreviewManager>,
+    /// Where the background tasks run.
+    runtime: Handle,
+}
+
+impl Closing {
+    /// Whether the background tasks can make progress while this thread
+    /// waits. On a current-thread runtime they only run when its thread
+    /// yields, and the last clone is normally dropped on that thread (an
+    /// async test), so waiting would only use up the whole deadline. The app
+    /// itself runs on a multi-thread runtime.
+    fn can_wait(&self) -> bool {
+        let current_thread = |handle: &Handle| {
+            handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::CurrentThread
+        };
+        !(current_thread(&self.runtime) && Handle::try_current().is_ok_and(|h| current_thread(&h)))
+    }
 }
 
 impl Drop for Closing {
@@ -150,6 +166,9 @@ impl Drop for Closing {
         stopped.extend(self.outbox.shutdown());
         stopped.extend(self.bodies.shutdown());
         stopped.extend(self.previews.shutdown());
+        if !self.can_wait() {
+            return;
+        }
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         let pause = || std::thread::sleep(std::time::Duration::from_millis(5));
         while !stopped.iter().all(|task| task.is_finished()) && std::time::Instant::now() < deadline
@@ -188,7 +207,8 @@ impl MailxCore {
         // Create and lock the profile before touching its shared image cache.
         // On first launch the profile directory may not exist yet.
         let translation = Arc::new(translation::Translations::new(secrets.clone()));
-        let service = AccountService::open(path, secrets)?;
+        let mut service = AccountService::open(path, secrets)?;
+        service.diagnostics = events.diagnostics();
         let images = Arc::new(crate::storage::image_cache::ImageCache::open(path)?);
         let accounts = service.list()?;
         let service = Arc::new(Mutex::new(service));
@@ -254,6 +274,7 @@ impl MailxCore {
                 outbox: outbox.clone(),
                 bodies: bodies.clone(),
                 previews: previews.clone(),
+                runtime: runtime.clone(),
             }),
             service,
             sync,
@@ -304,6 +325,105 @@ impl MailxCore {
 
     pub(crate) fn account_email_address(&self, id: &str) -> Result<String, AppError> {
         self.accounts()?.email_address(id)
+    }
+
+    /// The address a draft is sent from: its alias, else the account's.
+    pub(crate) fn draft_sender_email_address(
+        &self,
+        account_id: &str,
+        sender_address: Option<&str>,
+    ) -> Result<String, AppError> {
+        match sender_address {
+            Some(address) => Ok(address.to_owned()),
+            None => self.account_email_address(account_id),
+        }
+    }
+
+    /// Every account's sending addresses (identities.md).
+    pub fn identities_list(&self) -> Result<Vec<crate::SenderIdentity>, AppError> {
+        self.accounts()?.identities_list()
+    }
+
+    pub fn identities_suggestions(&self) -> Result<Vec<crate::IdentitySuggestion>, AppError> {
+        self.accounts()?.identities_suggestions()
+    }
+
+    pub fn identities_dismiss_suggestion(
+        &self,
+        account_id: &str,
+        address: &str,
+    ) -> Result<Vec<crate::IdentitySuggestion>, AppError> {
+        self.accounts()?
+            .identities_dismiss_suggestion(account_id, address)
+    }
+
+    /// The one account among `account_ids` that has `address`.
+    pub(crate) fn account_of_address(
+        &self,
+        address: &str,
+        account_ids: &[String],
+    ) -> Result<String, AppError> {
+        self.accounts()?
+            .account_of_address(address, Some(account_ids))
+    }
+
+    /// Sending addresses of the given accounts only.
+    pub(crate) fn identities_of(
+        &self,
+        account_ids: &[String],
+    ) -> Result<Vec<crate::SenderIdentity>, AppError> {
+        self.accounts()?.identities_of(account_ids)
+    }
+
+    pub fn identity_save(
+        &self,
+        request: crate::SaveIdentityRequest,
+    ) -> Result<Vec<crate::SenderIdentity>, AppError> {
+        self.accounts()?.identity_save(request)
+    }
+
+    pub fn identity_save_primary(
+        &self,
+        request: crate::SavePrimaryIdentityRequest,
+    ) -> Result<Vec<crate::SenderIdentity>, AppError> {
+        self.accounts()?.identity_save_primary(request)
+    }
+
+    pub fn identity_delete(&self, id: &str) -> Result<Vec<crate::SenderIdentity>, AppError> {
+        let identities = self.accounts()?.identity_delete(id)?;
+        self.verification.invalidate_identity(id);
+        Ok(identities)
+    }
+
+    pub fn identity_save_smtp(
+        &self,
+        request: crate::SaveIdentitySmtpRequest,
+    ) -> Result<Vec<crate::SenderIdentity>, AppError> {
+        let account_id = request.account_id.clone();
+        let identity_id = request.identity_id.clone();
+        let identities = self.accounts()?.identity_save_smtp(request)?;
+        self.verification.invalidate_identity(&identity_id);
+        self.outbox.wake(&account_id);
+        Ok(identities)
+    }
+
+    pub fn identity_remove_smtp(
+        &self,
+        target: crate::IdentitySmtpTarget,
+    ) -> Result<Vec<crate::SenderIdentity>, AppError> {
+        let account_id = target.account_id.clone();
+        let identity_id = target.identity_id.clone();
+        let identities = self.accounts()?.identity_remove_smtp(target)?;
+        self.verification.invalidate_identity(&identity_id);
+        self.outbox.wake(&account_id);
+        Ok(identities)
+    }
+
+    pub fn identity_set_default(
+        &self,
+        request: crate::SetDefaultIdentityRequest,
+    ) -> Result<Vec<crate::SenderIdentity>, AppError> {
+        self.accounts()?.identity_set_default(request)
     }
 
     pub fn get_account(&self, id: &str) -> Result<Account, AppError> {
@@ -464,8 +584,13 @@ impl MailxCore {
             .and_then(|body| body.rendered.sanitized_html))
     }
 
+    pub(crate) fn email_summary(&self, email_id: &str) -> Result<crate::EmailSummary, AppError> {
+        self.accounts()?.email_summary(email_id)
+    }
+
     pub fn get_email(&self, email_id: &str) -> Result<EmailDetail, AppError> {
-        self.accounts()?.get_email(email_id)
+        let read = self.accounts()?.prepare_email_read(email_id)?;
+        Ok(read.finish())
     }
 
     /// The locally known messages of the email's conversation, oldest first.
@@ -612,10 +737,24 @@ impl MailxCore {
         target_folder_id: &str,
         partial: bool,
     ) -> Result<EmailMove, AppError> {
+        let mode = if partial {
+            crate::storage::moves::MoveMode::Partial
+        } else {
+            crate::storage::moves::MoveMode::All
+        };
+        self.move_emails_with_mode(email_ids, target_folder_id, mode)
+    }
+
+    pub(crate) fn move_emails_with_mode(
+        &self,
+        email_ids: &[String],
+        target_folder_id: &str,
+        mode: crate::storage::moves::MoveMode<'_>,
+    ) -> Result<EmailMove, AppError> {
         let scheduled = self.accounts()?.schedule_move(
             email_ids,
             target_folder_id,
-            partial,
+            mode,
             chrono::Utc::now(),
             DELETE_UNDO_WINDOW,
         )?;
@@ -777,7 +916,6 @@ impl MailxCore {
             &request,
             &crate::accounts::SourceMessage {
                 detail: &detail,
-                account_address: &account_address,
                 headers: &headers,
                 forwarded: &forwarded,
             },
@@ -856,6 +994,70 @@ impl MailxCore {
         request: crate::ApplyDraftSignatureRequest,
     ) -> Result<Draft, AppError> {
         let draft = self.accounts()?.draft_apply_signature(request)?;
+        self.announce_draft(&draft, DraftChange::Updated);
+        Ok(draft)
+    }
+
+    pub fn templates_state(&self) -> Result<crate::TemplatesState, AppError> {
+        self.accounts()?.templates_state()
+    }
+
+    pub fn save_template(
+        &self,
+        request: crate::SaveTemplateRequest,
+    ) -> Result<crate::TemplatesState, AppError> {
+        self.accounts()?.save_template(request)
+    }
+
+    pub fn save_template_from_draft(
+        &self,
+        request: crate::SaveTemplateFromDraftRequest,
+    ) -> Result<crate::TemplatesState, AppError> {
+        self.accounts()?.save_template_from_draft(request)
+    }
+
+    pub fn delete_template(&self, id: &str) -> Result<crate::TemplatesState, AppError> {
+        self.accounts()?.delete_template(id)
+    }
+
+    pub fn set_default_template(
+        &self,
+        request: crate::SetDefaultTemplateRequest,
+    ) -> Result<crate::TemplatesState, AppError> {
+        self.accounts()?.set_default_template(request)
+    }
+
+    pub fn set_account_default_template(
+        &self,
+        request: crate::SetAccountTemplateRequest,
+    ) -> Result<crate::TemplatesState, AppError> {
+        self.accounts()?.set_account_default_template(request)
+    }
+
+    /// Stores a file picked for a template (read by the host).
+    pub fn prepare_template_attachment(
+        &self,
+        file_name: &str,
+        bytes: &[u8],
+    ) -> Result<crate::StagedTemplateAttachment, AppError> {
+        self.accounts()?
+            .prepare_template_attachment(file_name, bytes)
+    }
+
+    pub fn template_image_preview(
+        &self,
+        template_id: &str,
+        image_id: &str,
+    ) -> Result<(String, Vec<u8>), AppError> {
+        self.accounts()?
+            .template_image_preview(template_id, image_id)
+    }
+
+    pub fn draft_apply_template(
+        &self,
+        request: crate::ApplyDraftTemplateRequest,
+    ) -> Result<Draft, AppError> {
+        let draft = self.accounts()?.draft_apply_template(request)?;
         self.announce_draft(&draft, DraftChange::Updated);
         Ok(draft)
     }
@@ -1102,6 +1304,13 @@ impl MailxCore {
         Ok(item)
     }
 
+    /// Retries filing an accepted message's server copy.
+    pub fn retry_sent_copy(&self, id: &str) -> Result<OutboxItem, AppError> {
+        let item = self.accounts()?.retry_sent_copy(id, self.outbox.now())?;
+        self.outbox.wake(&item.account_id);
+        Ok(item)
+    }
+
     /// Settles an `unknown` item (interactive callers only: the composer or the
     /// main window): `MarkSent` accepts it; `Resend` queues a new
     /// attempt with the same Message-ID and bytes and returns that new item.
@@ -1336,6 +1545,7 @@ mod tests {
         let draft = core
             .draft_create(
                 CreateDraftRequest {
+                    sender_address: None,
                     account_id: Some(account.id.clone()),
                     to: vec![],
                     cc: vec![],
@@ -1344,6 +1554,7 @@ mod tests {
                     body_html: "<p>text</p>".into(),
                     client_mutation_id: Uuid::new_v4().to_string(),
                     signature: None,
+                    template: None,
                 },
                 "",
             )

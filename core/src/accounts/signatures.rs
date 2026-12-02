@@ -38,7 +38,7 @@ pub(crate) struct PreparedSignatureImage {
     pub blob: StoredBlob,
 }
 
-fn sniff_image_type(bytes: &[u8]) -> Result<&'static str, AppError> {
+pub(super) fn sniff_image_type(bytes: &[u8]) -> Result<&'static str, AppError> {
     let media_type = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         "image/png"
     } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
@@ -243,15 +243,18 @@ impl AccountService {
 
     /// Resolves which signature should be inserted for `account_id` and prepares
     /// the signature block HTML plus any inline image copies for the draft.
+    /// `sender` is the draft's sending address (`None`: the primary), whose
+    /// own signature setting comes before the account's.
     pub(crate) fn prepare_signature_for_draft(
         &self,
         account_id: &str,
+        sender: Option<&str>,
         selection: Option<&DraftSignatureSelection>,
     ) -> Result<Option<(String, Vec<PreparedSignatureImage>)>, AppError> {
         let sig_id = match selection.unwrap_or(&DraftSignatureSelection::Default) {
             DraftSignatureSelection::None => return Ok(None),
             DraftSignatureSelection::Default => {
-                match self.storage.account_default_signature_id(account_id)? {
+                match self.sender_signature_id(account_id, sender)? {
                     Some(id) => id,
                     None => return Ok(None),
                 }
@@ -338,6 +341,7 @@ impl AccountService {
                 media_type: &img.media_type,
                 blob: &img.blob,
                 origin: AttachmentOrigin::User,
+                from_template: false,
             })
             .collect();
         self.storage.apply_draft_signature(

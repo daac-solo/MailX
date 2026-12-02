@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use mailx_core::Activity;
+use mailx_core::diagnostics::{DiagnosticEvent, WindowLoadStage};
 use serde::{Deserialize, Serialize};
 use tauri::plugin::TauriPlugin;
 use tauri::webview::PageLoadEvent;
@@ -90,8 +91,17 @@ pub(crate) fn focus_existing_main_window<R: Runtime>(app: &AppHandle<R>) -> bool
 /// background (or skipped during a silent login launch). Before the window
 /// exists on initial startup, the activation is remembered for its creation.
 pub(crate) fn focus_main_window(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || focus_main_on_ui_thread(&handle));
+}
+
+fn focus_main_on_ui_thread(app: &AppHandle) {
+    if crate::lifecycle::reopen_after_queued_destroy(app) {
+        return;
+    }
     crate::lifecycle::cancel_releasing(app);
     if focus_existing_main_window(app) {
+        main_window_shown(app);
         return;
     }
     if crate::compose::is_quitting(app) || !crate::lifecycle::can_recreate_main_window(app) {
@@ -111,6 +121,7 @@ pub(crate) fn focus_main_window(app: &AppHandle) {
                 return;
             }
             if focus_existing_main_window(&main) {
+                main_window_shown(&main);
                 return;
             }
             if create_main_window(&main, true).is_ok() {
@@ -119,6 +130,14 @@ pub(crate) fn focus_main_window(app: &AppHandle) {
             }
         });
     });
+}
+
+/// The main window was just shown or brought forward, possibly without a
+/// focus event (one created already focused gets none): a tray flash has
+/// been seen, and on Windows the new taskbar button needs the unread overlay.
+fn main_window_shown(app: &AppHandle) {
+    crate::tray::stop_flashing(app);
+    crate::badge::reapply(app);
 }
 
 /// Traffic light inset for the 40px title bar. wry treats `y` as the height of
@@ -215,16 +234,39 @@ pub(crate) fn create_main_window(app: &AppHandle, visible: bool) -> tauri::Resul
             .focused(visible)
             .on_navigation(move |url| crate::body_protocol::navigation(&navigation_app, url))
             .on_page_load(move |window, payload| {
-                if payload.event() == PageLoadEvent::Finished
+                let finished = payload.event() == PageLoadEvent::Finished;
+                // A blank window after an update has to be told apart from a
+                // page that ran and failed: record how far the document got.
+                crate::diagnostics::record(
+                    window.app_handle(),
+                    DiagnosticEvent::WindowLoad {
+                        stage: if finished {
+                            WindowLoadStage::Finished
+                        } else {
+                            WindowLoadStage::Started
+                        },
+                    },
+                );
+                if finished
                     && load_show_flag.load(Ordering::SeqCst)
                     && !load_shown.swap(true, Ordering::SeqCst)
                 {
                     let _ = window.show();
                     let _ = window.set_focus();
+                    main_window_shown(window.app_handle());
                 }
             }),
     );
-    let window = builder.build()?;
+    let window = builder.build().inspect_err(|_| {
+        crate::diagnostics::record(
+            app,
+            DiagnosticEvent::WindowBuildFailed {
+                code: mailx_core::ErrorCode::Internal,
+            },
+        );
+    })?;
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    crate::trackpad::attach(&window);
     watch_state(&window);
     crate::compose::watch_close(&window);
     crate::lifecycle::mark_main_created(app);
@@ -243,6 +285,7 @@ pub(crate) fn create_main_window(app: &AppHandle, visible: bool) -> tauri::Resul
             {
                 let _ = window.show();
                 let _ = window.set_focus();
+                main_window_shown(&fallback_app);
             }
         });
     }
@@ -405,6 +448,11 @@ pub(crate) fn watch_state(window: &WebviewWindow) {
         // ignores repeats, so reporting on every one of them is cheap.
         if let Some(state) = app.try_state::<crate::state::DesktopState>() {
             state.set_activity(app_activity(&app, &label, focused));
+        }
+        // The main window in front: a tray flash has been seen, and on
+        // Windows a taskbar button that came back needs its overlay again.
+        if label == MAIN_WINDOW && focused == Some(true) {
+            main_window_shown(&app);
         }
         let state = read_state(&window, focused);
         let Ok(mut last) = last.lock() else {

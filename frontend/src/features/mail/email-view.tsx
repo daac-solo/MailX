@@ -30,6 +30,7 @@ import { IconButton } from '@/components/icon-button'
 import { ErrorNotice } from '@/components/error-notice'
 import { FailureBoundary } from '@/components/failure-boundary'
 import { reportFailureTo } from '@/lib/report-failure'
+import { ReceivedAs } from './received-as'
 import { Button } from '@/components/ui/button'
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { ScrollArea } from '@/components/ui/scroll-area'
@@ -140,7 +141,7 @@ export function EmailView({ email, providerId, loading, error, client, downloadi
   useCloseOnEscape(open && !hidden, onClose)
   const content = loading || showSkeleton ? (
     showSkeleton ? (
-      <div className="flex animate-in flex-col gap-3 p-4 duration-150 fade-in-0" role="status" aria-label={t('mail:loadingMail')}>
+      <div className="flex flex-col gap-3 p-4" role="status" aria-label={t('mail:loadingMail')}>
         <Skeleton className="h-6 w-2/3" />
         <Skeleton className="h-4 w-1/3" />
         <Skeleton className="h-40 w-full" />
@@ -294,7 +295,7 @@ function EmailContent({ email, aiSummary, actionItems, onAskAi, onOpenAiSettings
   const { summary, attachments } = email
   const report = reportFailureTo(props.client)
   return (
-    <article className="flex min-h-0 flex-1 animate-in flex-col overflow-hidden duration-150 fade-in-0">
+    <article className="flex min-h-0 flex-1 flex-col overflow-hidden">
       <ScrollArea className="max-h-[35%] shrink-0">
         <header className="flex flex-col gap-4 p-4">
           <h2 className="text-lg font-semibold" title={props.translation?.subject ? summary.subject : undefined}>{props.translation?.subject ?? (summary.subject || t('mail:noSubject'))}</h2>
@@ -307,6 +308,7 @@ function EmailContent({ email, aiSummary, actionItems, onAskAi, onOpenAiSettings
               </div>
               {email.to.length > 0 && <div className="truncate text-xs text-muted-foreground">{t('mail:toLabel')}{addressList(email.to)}</div>}
               {email.cc.length > 0 && <div className="truncate text-xs text-muted-foreground">{t('mail:ccLabel')}{addressList(email.cc)}</div>}
+              <ReceivedAs email={email} client={props.client} />
             </div>
             {summary.localOnly && <LocalOnlyMarker />}
             <span ref={setImageDetailsSlot} className="shrink-0 empty:hidden" />

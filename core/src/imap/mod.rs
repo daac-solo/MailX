@@ -1,5 +1,8 @@
-//! Read-only IMAP operations for folder/header synchronization and body loading.
+//! IMAP sessions for synchronization, message reads and mailbox writes.
 
+mod append;
+mod esearch;
+pub(crate) use append::SentCopySearch;
 mod body;
 mod idle;
 #[cfg(test)]
@@ -1158,8 +1161,8 @@ impl Session {
         requested: Option<&[u32]>,
         kind: ImapSearchKind,
     ) -> Result<Vec<u32>, ImapError> {
-        // A bare OK is usable only when the selected mailbox was independently
-        // confirmed empty and no update since then invalidated that evidence.
+        // A selection confirmed empty marks a bare OK as an expected empty
+        // result in diagnostics; other bare OKs are accepted below.
         let selected_empty = mailbox
             .as_ref()
             .and_then(|mailbox| mailbox.exists)
@@ -1219,13 +1222,25 @@ impl Session {
         {
             mailbox.exists = None;
         }
-        if batches.is_empty() && !confirmed_empty {
+        // RFC 3501 requires an untagged SEARCH even for no matches, but some
+        // servers (iCloud) send only the tagged OK then. Read that as no
+        // matches unless the folder was replaced during the command, when
+        // the reply may describe a different generation.
+        if kind == ImapSearchKind::SentCopy
+            && (uid_validity_changed || (batches.is_empty() && !confirmed_empty))
+        {
+            emit(ImapDiagnosticOutcome::MissingEnumeration, 0);
+            return Err(ImapError::Protocol(
+                "inconclusive APPEND identity search".into(),
+            ));
+        }
+        if batches.is_empty() && !confirmed_empty && uid_validity_changed {
             emit(ImapDiagnosticOutcome::MissingEnumeration, 0);
             return Err(ImapError::Mailbox(
                 "SEARCH did not return enumeration data".into(),
             ));
         }
-        let empty_from_selection = batches.is_empty();
+        let empty_without_data = batches.is_empty();
         let mut uids: Vec<_> = batches.into_iter().flatten().collect();
         validate_uids(&uids)
             .inspect_err(|_| emit(ImapDiagnosticOutcome::InvalidEnumeration, uids.len()))?;
@@ -1237,8 +1252,10 @@ impl Session {
                 "SEARCH returned unrequested UIDs".into(),
             ));
         }
-        let outcome = if empty_from_selection {
+        let outcome = if empty_without_data && confirmed_empty {
             ImapDiagnosticOutcome::EmptyFromSelection
+        } else if empty_without_data {
+            ImapDiagnosticOutcome::EmptyWithoutData
         } else {
             ImapDiagnosticOutcome::Complete
         };
@@ -1404,20 +1421,38 @@ impl Session {
             let tag = self.inner.run_command(command).await?;
             let mut results = Vec::new();
             let mut collection_failed = false;
+            let mut budget = body::Budget::default();
             loop {
-                let response = self
-                    .inner
-                    .read_response()
-                    .await
-                    .map_err(|error| read_failure(command, &error))?
-                    .ok_or_else(|| {
-                        ImapError::Protocol("IMAP connection closed before completion".into())
-                    })?;
-                let raw = response.borrow_owner();
-                if policy::response(response.parsed()) {
+                let (frame, parsed, library);
+                let (raw, response): (&[u8], &Response<'_>) = if command == "CAPABILITY"
+                    || (self.body_guard.is_some() && command.starts_with("UID SEARCH "))
+                {
+                    // At login and on a dedicated copy session the receive gate stops
+                    // at frame boundaries. Decode rev2-only CAPABILITY and ESEARCH
+                    // here, since imap-proto only understands rev1.
+                    frame = body::read_response(
+                        &mut tokio::io::BufReader::new(self.inner.get_mut()),
+                        &mut budget,
+                        body::Limits::default(),
+                    )
+                    .await?;
+                    parsed = esearch::parse_response(&frame, &tag)?;
+                    (&frame, &parsed)
+                } else {
+                    library = self
+                        .inner
+                        .read_response()
+                        .await
+                        .map_err(|error| read_failure(command, &error))?
+                        .ok_or_else(|| {
+                            ImapError::Protocol("IMAP connection closed before completion".into())
+                        })?;
+                    (library.borrow_owner(), library.parsed())
+                };
+                if policy::response(response) {
                     return Err(ImapError::ProviderPolicy);
                 }
-                match response.parsed() {
+                match response {
                     Response::Done {
                         tag: response_tag,
                         status,
@@ -2340,14 +2375,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn search_requires_explicit_enumeration_when_mailbox_count_is_unknown() {
+    async fn search_reads_a_bare_ok_as_no_matches() {
+        // iCloud omits the untagged SEARCH for no matches, even in a folder
+        // with mail; both shapes mean an empty result.
         let date = NaiveDate::from_ymd_opt(2026, 9, 18).unwrap();
+        let nonempty = MailboxInfo {
+            exists: Some(547),
+            ..UNKNOWN_MAILBOX
+        };
         let (mut session, server) = header_session(vec![
             ("UID SEARCH".into(), "{tag} OK\r\n".into()),
             ("UID SEARCH".into(), "* SEARCH\r\n{tag} OK\r\n".into()),
+            (
+                "UID SEARCH FLAGGED".into(),
+                "{tag} OK SEARCH completed\r\n".into(),
+            ),
+            ("UID SEARCH UID 7".into(), "{tag} OK\r\n".into()),
         ])
         .await;
-        assert!(session.search_since(date, UNKNOWN_MAILBOX).await.is_err());
         assert!(
             session
                 .search_since(date, UNKNOWN_MAILBOX)
@@ -2355,6 +2400,39 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+        assert!(
+            session
+                .search_since(date, UNKNOWN_MAILBOX)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(session.search_flagged(nonempty).await.unwrap().is_empty());
+        assert!(session.search_uids(&[7]).await.unwrap().is_empty());
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn bare_search_ok_is_refused_when_the_folder_was_replaced() {
+        let date = NaiveDate::from_ymd_opt(2026, 9, 18).unwrap();
+        let mailbox = MailboxInfo {
+            uid_validity: 9,
+            exists: Some(3),
+            ..UNKNOWN_MAILBOX
+        };
+        let (mut session, server) = header_session(vec![
+            (
+                "UID SEARCH".into(),
+                "* OK [UIDVALIDITY 10] new\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                "UID SEARCH".into(),
+                "{tag} OK [UIDVALIDITY 10] new\r\n".into(),
+            ),
+        ])
+        .await;
+        assert!(session.search_since(date, mailbox).await.is_err());
+        assert!(session.search_since(date, mailbox).await.is_err());
         server.await.unwrap();
     }
 
@@ -2435,8 +2513,14 @@ mod tests {
             exists: Some(1),
             ..mailbox
         };
-        assert!(session.search_since(date, nonempty).await.is_err());
-        assert!(session.search_uids(&[19]).await.is_err());
+        assert!(
+            session
+                .search_since(date, nonempty)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(session.search_uids(&[19]).await.unwrap().is_empty());
         assert_eq!(session.search_uids(&[19, 20]).await.unwrap(), [20]);
         assert_eq!(session.fetch_flags(&[19, 20]).await.unwrap().len(), 1);
         assert_eq!(session.retry_flags(&[19]).await.unwrap().len(), 1);
@@ -2459,7 +2543,7 @@ mod tests {
                 DiagnosticEvent::ImapSearch {
                     context: CONTEXT,
                     kind: ImapSearchKind::Since,
-                    outcome: ImapDiagnosticOutcome::MissingEnumeration,
+                    outcome: ImapDiagnosticOutcome::EmptyWithoutData,
                     selected_empty: Some(false),
                     requested: None,
                     matches: 0,
@@ -2468,7 +2552,7 @@ mod tests {
                 DiagnosticEvent::ImapSearch {
                     context: CONTEXT,
                     kind: ImapSearchKind::Uids,
-                    outcome: ImapDiagnosticOutcome::MissingEnumeration,
+                    outcome: ImapDiagnosticOutcome::EmptyWithoutData,
                     selected_empty: None,
                     requested: Some(1),
                     matches: 0,
@@ -2649,6 +2733,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn status_fallback_counts_a_bare_unread_ok_as_zero() {
+        let (mut session, server) = header_session(vec![
+            ("STATUS".into(), "{tag} OK\r\n".into()),
+            (
+                "EXAMINE".into(),
+                "* 4 EXISTS\r\n* OK [UIDVALIDITY 9] valid\r\n{tag} OK\r\n".into(),
+            ),
+            ("UID SEARCH UNSEEN".into(), "{tag} OK\r\n".into()),
+        ])
+        .await;
+        let (status, _) = session.status_or_examine("INBOX").await.unwrap();
+        assert_eq!((status.messages, status.unseen), (4, 0));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn rejected_or_interrupted_status_never_attempts_the_fallback() {
         for reply in [
             "{tag} NO private\r\n",
@@ -2675,7 +2775,6 @@ mod tests {
                 None,
             ),
             ("* 3 EXISTS\r\n* OK [UIDVALIDITY 9] valid\r\n", None),
-            (valid_examine, Some("{tag} OK\r\n")),
             (valid_examine, Some("* SEARCH 7\r\n{tag} NO private\r\n")),
             (valid_examine, Some("* SEARCH 7\r\n")),
             (valid_examine, Some("* SEARCH 0\r\n{tag} OK\r\n")),
@@ -2693,27 +2792,6 @@ mod tests {
             assert!(session.status_or_examine("INBOX").await.is_err());
             server.await.unwrap();
         }
-    }
-
-    #[tokio::test]
-    async fn unread_search_invalidates_empty_evidence_for_the_next_search() {
-        let (mut session, server) = header_session(vec![
-            ("STATUS".into(), "{tag} OK\r\n".into()),
-            (
-                "EXAMINE".into(),
-                "* 0 EXISTS\r\n* OK [UIDVALIDITY 9] valid\r\n{tag} OK\r\n".into(),
-            ),
-            (
-                "UID SEARCH UNSEEN".into(),
-                "* 1 EXISTS\r\n* SEARCH\r\n{tag} OK\r\n".into(),
-            ),
-            ("UID SEARCH SINCE".into(), "{tag} OK\r\n".into()),
-        ])
-        .await;
-        let (_, mailbox) = session.status_or_examine("INBOX").await.unwrap();
-        let date = NaiveDate::from_ymd_opt(2026, 9, 18).unwrap();
-        assert!(session.search_since(date, mailbox.unwrap()).await.is_err());
-        server.await.unwrap();
     }
 
     #[tokio::test]

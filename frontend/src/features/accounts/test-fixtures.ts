@@ -1,3 +1,4 @@
+import { DEFAULT_MAIL_SETTINGS } from '@/features/mail/mail-defaults'
 import { vi } from 'vitest'
 import type { Account, AccountSyncState, FolderSyncState } from '@/generated/accounts'
 import type { StartupStatus } from '@/generated/startup'
@@ -34,7 +35,7 @@ export function exampleSyncState(overrides: Partial<AccountSyncState> = {}): Acc
 }
 
 export function testClient(rows: Account[] = [], startup: StartupStatus = { state: 'ready', revision: 1 }) {
-  let preferences: import('@/generated/accounts').AppSettings = { general: { language: 'zh-CN', autoUpdate: true, closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox' }, mail: { autoCopyVerificationCodes: false, trashVerificationMailAfterCopy: false, syncWindow: 'days30', detectActionItems: true }, appearance: DEFAULT_APPEARANCE, security: { remoteImages: 'ask', senderAvatars: false }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window' }, mcp: { enabled: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: null, microsoftRegion: '', route: { kind: 'direct' }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, consentedProvider: null, consentedAi: null } }
+  let preferences: import('@/generated/accounts').AppSettings = { general: { language: 'zh-CN', autoUpdate: true, closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox' }, mail: DEFAULT_MAIL_SETTINGS, appearance: DEFAULT_APPEARANCE, security: { remoteImages: 'ask', senderAvatars: false }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window' }, mcp: { enabled: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: null, microsoftRegion: '', route: { kind: 'direct' }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, consentedProvider: null, consentedAi: null } }
   let settingsRevision = 0
   let autostart = { enabled: false, available: true }
   const settingsSnapshot = () => ({ settings: preferences, effectiveLocale: preferences.general.language === 'en' ? 'en' as const : 'zh-CN' as const, revision: settingsRevision, stored: true, recovered: false })
@@ -173,6 +174,17 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     addInlineImages: vi.fn<MailxClient['addInlineImages']>().mockResolvedValue(null),
     addInlineImageBytes: vi.fn<MailxClient['addInlineImageBytes']>().mockRejectedValue(new Error('unused')),
     inlineImagePreview: vi.fn<MailxClient['inlineImagePreview']>().mockRejectedValue(new Error('unused')),
+    listIdentities: vi.fn<MailxClient['listIdentities']>().mockResolvedValue([]),
+    saveIdentity: vi.fn<MailxClient['saveIdentity']>().mockResolvedValue([]),
+    saveIdentitySmtp: vi.fn<MailxClient['saveIdentitySmtp']>().mockResolvedValue([]),
+    removeIdentitySmtp: vi.fn<MailxClient['removeIdentitySmtp']>().mockResolvedValue([]),
+    verifyIdentitySmtp: vi.fn<MailxClient['verifyIdentitySmtp']>().mockResolvedValue({ status: 'verified', stage: 'complete', code: null }),
+    saveIdentityPrimary: vi.fn<MailxClient['saveIdentityPrimary']>().mockResolvedValue([]),
+    listIdentitySuggestions: vi.fn<MailxClient['listIdentitySuggestions']>().mockResolvedValue([]),
+    dismissIdentitySuggestion: vi.fn<MailxClient['dismissIdentitySuggestion']>().mockResolvedValue([]),
+    deleteIdentity: vi.fn<MailxClient['deleteIdentity']>().mockResolvedValue([]),
+    setDefaultIdentity: vi.fn<MailxClient['setDefaultIdentity']>().mockResolvedValue([]),
+    onIdentitiesChanged: vi.fn<MailxClient['onIdentitiesChanged']>().mockReturnValue(() => undefined),
     listSignatures: vi.fn<MailxClient['listSignatures']>().mockResolvedValue({ signatures: [], accountDefaults: [] }),
     saveSignature: vi.fn<MailxClient['saveSignature']>().mockResolvedValue({ signatures: [], accountDefaults: [] }),
     deleteSignature: vi.fn<MailxClient['deleteSignature']>().mockResolvedValue({ signatures: [], accountDefaults: [] }),
@@ -183,6 +195,16 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     signatureImagePreview: vi.fn<MailxClient['signatureImagePreview']>().mockRejectedValue(new Error('unused')),
     onSignaturesChanged: vi.fn<MailxClient['onSignaturesChanged']>().mockReturnValue(() => undefined),
     applyDraftSignature: vi.fn<MailxClient['applyDraftSignature']>().mockRejectedValue(new Error('unused')),
+    listTemplates: vi.fn<MailxClient['listTemplates']>().mockResolvedValue({ templates: [], defaults: [], accountDefaults: [] }),
+    saveTemplate: vi.fn<MailxClient['saveTemplate']>().mockResolvedValue({ templates: [], defaults: [], accountDefaults: [] }),
+    saveTemplateFromDraft: vi.fn<MailxClient['saveTemplateFromDraft']>().mockResolvedValue({ templates: [], defaults: [], accountDefaults: [] }),
+    deleteTemplate: vi.fn<MailxClient['deleteTemplate']>().mockResolvedValue({ templates: [], defaults: [], accountDefaults: [] }),
+    setDefaultTemplate: vi.fn<MailxClient['setDefaultTemplate']>().mockResolvedValue({ templates: [], defaults: [], accountDefaults: [] }),
+    setAccountDefaultTemplate: vi.fn<MailxClient['setAccountDefaultTemplate']>().mockResolvedValue({ templates: [], defaults: [], accountDefaults: [] }),
+    templateImagePreview: vi.fn<MailxClient['templateImagePreview']>().mockRejectedValue(new Error('unused')),
+    addTemplateAttachments: vi.fn<MailxClient['addTemplateAttachments']>().mockResolvedValue(null),
+    onTemplatesChanged: vi.fn<MailxClient['onTemplatesChanged']>().mockReturnValue(() => undefined),
+    applyDraftTemplate: vi.fn<MailxClient['applyDraftTemplate']>().mockRejectedValue(new Error('unused')),
     removeAttachment: vi.fn<MailxClient['removeAttachment']>().mockRejectedValue(new Error('unused')),
     attachmentPolicy: vi.fn<MailxClient['attachmentPolicy']>().mockResolvedValue({ maxTotalBytes: 20 * 1024 * 1024, maxCount: 20, serverLimitMb: null }),
     onFilesDropped: vi.fn<MailxClient['onFilesDropped']>().mockReturnValue(() => undefined),
@@ -192,6 +214,7 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     cancelOutbox: vi.fn<MailxClient['cancelOutbox']>().mockRejectedValue(new Error('unused')),
     deleteFailedOutbox: vi.fn<MailxClient['deleteFailedOutbox']>().mockRejectedValue(new Error('unused')),
     retryOutboxNow: vi.fn<MailxClient['retryOutboxNow']>().mockRejectedValue(new Error('unused')),
+    retrySentCopy: vi.fn<MailxClient['retrySentCopy']>().mockRejectedValue(new Error('unused')),
     removeLocalCopy: vi.fn<MailxClient['removeLocalCopy']>().mockRejectedValue(new Error('unused')),
     resolveUnknown: vi.fn<MailxClient['resolveUnknown']>().mockRejectedValue(new Error('unused')),
     openComposer: vi.fn<MailxClient['openComposer']>().mockResolvedValue(undefined),

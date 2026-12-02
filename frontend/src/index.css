@@ -18,42 +18,51 @@
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   color-scheme: light;
-  --background: oklch(0.98 0.004 80);
-  --foreground: oklch(0.16 0.01 55);
-  --card: oklch(1 0.002 80);
-  --card-foreground: oklch(0.16 0.01 55);
-  --popover: oklch(1 0.002 80);
-  --popover-foreground: oklch(0.16 0.01 55);
-  --primary: oklch(0.22 0.01 55);
-  --primary-foreground: oklch(0.98 0.004 80);
-  --secondary: oklch(0.965 0.005 80);
-  --secondary-foreground: oklch(0.22 0.01 55);
-  --muted: oklch(0.96 0.005 80);
-  --muted-foreground: oklch(0.52 0.01 55);
-  --accent: oklch(0.96 0.005 80);
-  --accent-foreground: oklch(0.22 0.01 55);
-  --mail-selection-accent: oklch(0.75 0.03 70);
-  --mail-selection: oklch(0.94 0.008 75);
-  --mail-selection-muted-foreground: oklch(0.44 0.01 55);
-  --mail-pick: oklch(0.96 0.006 75);
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.145 0 0);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.145 0 0);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.145 0 0);
+  --primary: oklch(0.205 0 0);
+  --primary-foreground: oklch(0.985 0 0);
+  --secondary: oklch(0.97 0 0);
+  --secondary-foreground: oklch(0.205 0 0);
+  --muted: oklch(0.97 0 0);
+  --muted-foreground: oklch(0.556 0 0);
+  /* Opaque equivalent of `bg-muted/40` over `bg-background` so the list panel
+     keeps an opaque backing layer in macOS WKWebView on 1x displays. */
+  --mail-list-background: color-mix(in oklab, var(--muted) 40%, var(--background));
+  --accent: oklch(0.97 0 0);
+  --accent-foreground: oklch(0.205 0 0);
+  --mail-selection-accent: var(--color-blue-500);
+  --mail-selection: color-mix(in oklab, var(--mail-selection-accent) 18%, var(--background));
+  --mail-selection-muted-foreground: oklch(0.43 0 0);
+  /* A picked row in the list's selection mode: a faint wash under the accent border. */
+  --mail-pick: color-mix(in oklab, var(--mail-selection-accent) 8%, var(--background));
   --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.91 0.006 80);
-  --input: oklch(0.91 0.006 80);
-  --ring: oklch(0.7 0.01 55);
+  --border: oklch(0.922 0 0);
+  --input: oklch(0.922 0 0);
+  --ring: oklch(0.708 0 0);
   --chart-1: oklch(0.87 0 0);
   --chart-2: oklch(0.556 0 0);
   --chart-3: oklch(0.439 0 0);
   --chart-4: oklch(0.371 0 0);
   --chart-5: oklch(0.269 0 0);
-  --radius: 0.75rem;
-  --sidebar: oklch(0.975 0.004 80);
-  --sidebar-foreground: oklch(0.16 0.01 55);
-  --sidebar-primary: oklch(0.22 0.01 55);
-  --sidebar-primary-foreground: oklch(0.98 0.004 80);
-  --sidebar-accent: oklch(0.955 0.005 80);
-  --sidebar-accent-foreground: oklch(0.22 0.01 55);
-  --sidebar-border: oklch(0.91 0.006 80);
-  --sidebar-ring: oklch(0.7 0.01 55);
+  --radius: 0.625rem;
+  --sidebar: oklch(0.985 0 0);
+  --sidebar-foreground: oklch(0.145 0 0);
+  --sidebar-primary: oklch(0.205 0 0);
+  --sidebar-primary-foreground: oklch(0.985 0 0);
+  --sidebar-accent: oklch(0.97 0 0);
+  --sidebar-accent-foreground: oklch(0.205 0 0);
+  --sidebar-border: oklch(0.922 0 0);
+  --sidebar-ring: oklch(0.708 0 0);
+  /* Settings & account dialog surfaces: soft tinted canvas with crisp elevated group cards,
+     echoing the main window's canvas-and-island hierarchy. */
+  --settings-canvas: oklch(0.974 0 0);
+  --settings-card: oklch(1 0 0);
+  --settings-divider: oklch(0 0 0 / 6%);
   /* AI identity (ai-chat-ui.md 4.6): cyan-blue, blue-violet, magenta. Not tied to the accent colour.
      Light is calmer so it does not go grey on white; dark can be brighter. Decoration and icons only, never text. */
   --ai-1: oklch(0.7 0.13 215);
@@ -84,24 +93,25 @@ body { margin: 0; min-width: 320px; }
 
 /* The canvas under the title bar and navigation; islands float above it. */
 .app-canvas {
-  --sidebar: oklch(0.955 0.004 75);
-  --sidebar-accent: oklch(0.92 0.005 75);
-  --sidebar-border: oklch(0.89 0.005 75);
+  --sidebar: oklch(0.95 0 0);
+  --sidebar-accent: oklch(0.905 0 0);
+  --sidebar-border: oklch(0.88 0 0);
 }
 .dark .app-canvas {
-  --sidebar: oklch(0.12 0.005 60);
-  --sidebar-accent: oklch(0.2 0.005 60);
-  --sidebar-border: oklch(1 0 0 / 7%);
+  --sidebar: oklch(0.115 0 0);
+  --sidebar-accent: oklch(0.22 0 0);
+  --sidebar-border: oklch(1 0 0 / 8%);
 }
+/* Settings & account dialog navigation: distinct calm tone beside the tinted settings canvas. */
 .settings-sidebar {
-  --sidebar: oklch(0.955 0.004 75);
-  --sidebar-accent: oklch(0.92 0.005 75);
-  --sidebar-border: oklch(0.89 0.005 75);
+  --sidebar: oklch(0.948 0 0);
+  --sidebar-accent: oklch(0.898 0 0);
+  --sidebar-border: oklch(0.88 0 0);
 }
 .dark .settings-sidebar {
-  --sidebar: oklch(0.15 0.005 60);
-  --sidebar-accent: oklch(0.22 0.005 60);
-  --sidebar-border: oklch(1 0 0 / 7%);
+  --sidebar: oklch(0.155 0 0);
+  --sidebar-accent: oklch(0.24 0 0);
+  --sidebar-border: oklch(1 0 0 / 8%);
 }
 /* With a window material behind the webview the canvas lets it show through; islands stay opaque. */
 html[data-translucent],
@@ -109,14 +119,14 @@ html[data-translucent] body {
   background-color: transparent;
 }
 html[data-translucent] .app-canvas {
-  --sidebar: oklch(0.955 0.004 75 / 10%);
-  --sidebar-accent: oklch(0 0 0 / 6%);
-  --sidebar-border: oklch(0 0 0 / 8%);
+  --sidebar: oklch(0.95 0 0 / 10%);
+  --sidebar-accent: oklch(0 0 0 / 7%);
+  --sidebar-border: oklch(0 0 0 / 10%);
 }
 html[data-translucent].dark .app-canvas {
-  --sidebar: oklch(0.12 0.005 60 / 10%);
-  --sidebar-accent: oklch(1 0 0 / 8%);
-  --sidebar-border: oklch(1 0 0 / 7%);
+  --sidebar: oklch(0.115 0 0 / 10%);
+  --sidebar-accent: oklch(1 0 0 / 10%);
+  --sidebar-border: oklch(1 0 0 / 8%);
 }
 
 @theme inline {
@@ -142,6 +152,7 @@ html[data-translucent].dark .app-canvas {
   --color-accent-foreground: var(--accent-foreground);
   --color-accent: var(--accent);
   --color-mail-selection: var(--mail-selection);
+  --color-mail-list: var(--mail-list-background);
   --color-muted-foreground: var(--muted-foreground);
   --color-muted: var(--muted);
   --color-secondary-foreground: var(--secondary-foreground);
@@ -165,24 +176,25 @@ html[data-translucent].dark .app-canvas {
 
 .dark {
   color-scheme: dark;
-  --background: oklch(0.14 0.005 60);
-  --foreground: oklch(0.95 0.005 70);
-  --card: oklch(0.19 0.005 60);
-  --card-foreground: oklch(0.95 0.005 70);
-  --popover: oklch(0.19 0.005 60);
-  --popover-foreground: oklch(0.95 0.005 70);
-  --primary: oklch(0.92 0.005 70);
-  --primary-foreground: oklch(0.19 0.005 60);
-  --secondary: oklch(0.24 0.005 60);
-  --secondary-foreground: oklch(0.95 0.005 70);
-  --muted: oklch(0.24 0.005 60);
-  --muted-foreground: oklch(0.65 0.008 60);
-  --accent: oklch(0.24 0.005 60);
-  --accent-foreground: oklch(0.95 0.005 70);
-  --mail-selection-accent: oklch(0.55 0.02 60);
-  --mail-selection: oklch(0.22 0.008 60);
-  --mail-selection-muted-foreground: oklch(0.68 0.008 60);
-  --mail-pick: oklch(0.18 0.006 60);
+  --background: oklch(0.145 0 0);
+  --foreground: oklch(0.985 0 0);
+  --card: oklch(0.205 0 0);
+  --card-foreground: oklch(0.985 0 0);
+  --popover: oklch(0.205 0 0);
+  --popover-foreground: oklch(0.985 0 0);
+  --primary: oklch(0.922 0 0);
+  --primary-foreground: oklch(0.205 0 0);
+  --secondary: oklch(0.269 0 0);
+  --secondary-foreground: oklch(0.985 0 0);
+  --muted: oklch(0.269 0 0);
+  --muted-foreground: oklch(0.708 0 0);
+  --mail-list-background: color-mix(in oklab, var(--muted) 40%, var(--background));
+  --accent: oklch(0.269 0 0);
+  --accent-foreground: oklch(0.985 0 0);
+  --mail-selection-accent: var(--color-blue-300);
+  --mail-selection: color-mix(in oklab, var(--mail-selection-accent) 22%, var(--background));
+  --mail-selection-muted-foreground: oklch(0.708 0 0);
+  --mail-pick: color-mix(in oklab, var(--mail-selection-accent) 10%, var(--background));
   --ai-1: oklch(0.8 0.13 210);
   --ai-2: oklch(0.7 0.18 275);
   --ai-3: oklch(0.74 0.2 340);
@@ -193,22 +205,51 @@ html[data-translucent].dark .app-canvas {
   --now-icon-evening: oklch(0.78 0.1 25);
   --now-icon-night: oklch(0.78 0.09 275);
   --destructive: oklch(0.704 0.191 22.216);
-  --border: oklch(1 0 0 / 8%);
-  --input: oklch(1 0 0 / 12%);
-  --ring: oklch(0.5 0.008 60);
+  --border: oklch(1 0 0 / 10%);
+  --input: oklch(1 0 0 / 15%);
+  --ring: oklch(0.556 0 0);
   --chart-1: oklch(0.87 0 0);
   --chart-2: oklch(0.556 0 0);
   --chart-3: oklch(0.439 0 0);
   --chart-4: oklch(0.371 0 0);
   --chart-5: oklch(0.269 0 0);
-  --sidebar: oklch(0.19 0.005 60);
-  --sidebar-foreground: oklch(0.95 0.005 70);
-  --sidebar-primary: oklch(0.92 0.005 70);
-  --sidebar-primary-foreground: oklch(0.19 0.005 60);
-  --sidebar-accent: oklch(0.24 0.005 60);
-  --sidebar-accent-foreground: oklch(0.95 0.005 70);
-  --sidebar-border: oklch(1 0 0 / 8%);
-  --sidebar-ring: oklch(0.5 0.008 60);
+  --sidebar: oklch(0.205 0 0);
+  --sidebar-foreground: oklch(0.985 0 0);
+  --sidebar-primary: oklch(0.922 0 0);
+  --sidebar-primary-foreground: oklch(0.205 0 0);
+  --sidebar-accent: oklch(0.269 0 0);
+  --sidebar-accent-foreground: oklch(0.985 0 0);
+  --sidebar-border: oklch(1 0 0 / 10%);
+  --sidebar-ring: oklch(0.556 0 0);
+  --settings-canvas: oklch(0.13 0 0);
+  --settings-card: oklch(0.185 0 0);
+  --settings-divider: oklch(1 0 0 / 7%);
+}
+
+/* Grouped settings card rhythm: balanced row padding, subtle hairlines between
+   SettingsRow items, and tucked inline notices without stray borders. */
+.settings-group-body > [data-settings-row] {
+  padding-block: 0.875rem;
+}
+.settings-group-body > [data-settings-row]:not(:first-child) {
+  border-top: 1px solid var(--settings-divider);
+}
+.settings-group-body > :not([data-settings-row]) {
+  padding-block: 0.875rem;
+}
+.settings-group-body > :not([data-settings-row]) + :not([data-settings-row]) {
+  padding-top: 0.25rem;
+}
+.settings-group-body > [role="alert"],
+.settings-group-body > [role="status"],
+.settings-group-body > [data-settings-notice] {
+  padding-top: 0;
+  padding-bottom: 0.75rem;
+}
+.settings-group-body > [role="alert"]:first-child,
+.settings-group-body > [role="status"]:first-child,
+.settings-group-body > [data-settings-notice]:first-child {
+  padding-top: 0.875rem;
 }
 
 /* The opened row stays distinct from hover, including while focus is in the
@@ -219,30 +260,50 @@ html[data-translucent].dark .app-canvas {
 }
 
 /* What a message row looks like right now, as an opaque backing the quick-action
-   toolbar and the mailbox badge can reuse: the island background, the list
-   panel's `bg-muted/40` tint, then the row's own translucent wash, layered exactly
-   as the page paints them. Keep `--mail-list-tint` in step with that panel. */
+   toolbar and the mailbox badge can reuse: the opaque list panel surface, then
+   the row's own translucent wash, layered exactly as the page paints them. */
 .mail-row {
-  --mail-list-tint: color-mix(in oklab, var(--muted) 40%, transparent);
-  --row-base: var(--background);
+  --row-base: var(--mail-list-background);
   --row-wash: transparent;
-  --row-backing: linear-gradient(var(--row-wash), var(--row-wash)), linear-gradient(var(--mail-list-tint), var(--mail-list-tint)), var(--row-base);
+  --row-backing: linear-gradient(var(--row-wash), var(--row-wash)), var(--row-base);
 }
 .mail-row:hover,
 .mail-row:focus-within,
 .mail-row[data-menu-open] {
-  --row-wash: color-mix(in oklab, var(--foreground) 3.5%, transparent);
+  --row-wash: color-mix(in oklab, var(--foreground) 5%, transparent);
 }
 .mail-row.mail-selected {
   --row-base: var(--mail-selection);
-  --mail-list-tint: transparent;
   --row-wash: transparent;
 }
 .mail-row.mail-pick[data-picked] {
   --row-base: var(--mail-pick);
-  --mail-list-tint: transparent;
   --row-wash: transparent;
 }
+/* Keep the virtualized hit target fixed. Sender, title, time and background
+   ride one composited surface; finger movement never interpolates. */
+.mail-row[data-swipe-id] { overflow: clip; }
+.mail-row[data-swipe-id] > .mail-row-surface {
+  background: var(--row-backing);
+  transform: translate3d(var(--swipe-offset, 0px), 0, 0);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .mail-row[data-swipe-side]:not([data-swiping]) > .mail-row-surface {
+    transition: transform 140ms ease-out;
+  }
+}
+.mail-swipe-hint {
+  display: none;
+  color: var(--foreground);
+  background: var(--muted);
+}
+[data-swipe-side="left"] > [data-swipe-hint="left"] { display: flex; justify-content: flex-end; }
+[data-swipe-side="right"] > [data-swipe-hint="right"] { display: flex; }
+.mail-swipe-hint:not([inert]) { cursor: pointer; }
+.mail-swipe-hint:focus-visible > span { outline: 2px solid currentColor; outline-offset: -2px; }
+[data-swipe-armed] > .mail-swipe-hint { background: var(--primary); color: var(--primary-foreground); }
+.mail-swipe-hint[data-destructive] { color: var(--destructive); }
+[data-swipe-armed] > .mail-swipe-hint[data-destructive] { background: var(--destructive); color: white; }
 .row-backing {
   background: var(--row-backing);
 }
@@ -310,43 +371,13 @@ html[data-translucent].dark .app-canvas {
   .settings-nav { --settings-nav-scroll-easing: step-end; }
 }
 
-@keyframes account-slide-in {
-  from { opacity: 0; transform: translateX(calc(var(--dir, 1) * 8px)); }
-}
-@keyframes paper-fly {
-  0% { opacity: 1; transform: translate(0, 0) rotate(0deg) scale(1); }
-  60% { opacity: 0.9; transform: translate(min(40vw, 280px), -min(30vh, 200px)) rotate(-20deg) scale(0.6); }
-  100% { opacity: 0; transform: translate(min(50vw, 360px), -min(40vh, 260px)) rotate(-25deg) scale(0.3); }
-}
-@keyframes flash-fade {
-  0% { opacity: 1; }
-  60% { opacity: 1; }
-  100% { opacity: 0; }
-}
-@keyframes pill-enter {
-  from { opacity: 0; transform: translateX(-50%) translateY(-12px); }
-  to { opacity: 1; transform: translateX(-50%) translateY(0); }
-}
-@keyframes plane-bob {
-  0%, 100% { transform: translateY(0) rotate(-5deg); }
-  50% { transform: translateY(-2px) rotate(5deg); }
-}
-@media (prefers-reduced-motion: reduce) {
-  @keyframes account-slide-in { from { opacity: 1; transform: none; } }
-  @keyframes paper-fly { from, to { opacity: 0; transform: none; } }
-  @keyframes flash-fade { from, to { opacity: 0; } }
-  @keyframes pill-enter { from, to { opacity: 1; transform: translateX(-50%); } }
-  @keyframes plane-bob { from, to { transform: none; } }
-}
-
 @layer base {
   * {
     @apply border-border outline-ring/50;}
   body {
     @apply bg-background text-foreground;}
   html {
-    @apply font-sans;
-    letter-spacing: 0.01em;}
+    @apply font-sans;}
   /* The app lays out its own scroll areas inside a fixed-height shell, so the
      document itself never scrolls. Without this, the WebView rubber-bands the
      whole window on trackpad overscroll, including when an inner list reaches
