@@ -1,5 +1,5 @@
 //! Persistence for global email signatures, their inline images, and per-account defaults.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -7,8 +7,8 @@ use super::{Storage, bodies::StoredBlob};
 use crate::{
     AppError, ErrorCode,
     drafts::signatures::{
-        AccountSignatureDefault, AccountSignatureMode, MAX_SIGNATURES, Signature, SignatureImage,
-        SignaturesState,
+        AccountSignatureDefault, AccountSignatureMode, MAX_SIGNATURES, Signature,
+        SignatureEditorMode, SignatureImage, SignaturesState,
     },
 };
 
@@ -31,8 +31,17 @@ pub(crate) struct SaveSignatureRow<'a> {
     pub name: &'a str,
     pub body_html: &'a str,
     pub body_text: &'a str,
+    pub editor_mode: SignatureEditorMode,
     pub images: &'a [NewSignatureImage<'a>],
     pub now: &'a str,
+}
+
+fn parse_editor_mode(value: &str) -> rusqlite::Result<SignatureEditorMode> {
+    match value {
+        "visual" => Ok(SignatureEditorMode::Visual),
+        "source" => Ok(SignatureEditorMode::Source),
+        _ => Err(rusqlite::Error::InvalidQuery),
+    }
 }
 
 fn parse_image(row: &Row<'_>) -> rusqlite::Result<SignatureImageRow> {
@@ -93,10 +102,23 @@ fn all_images(db: &Connection) -> Result<HashMap<String, Vec<SignatureImage>>, A
 }
 
 impl Storage {
+    /// Ids of signatures written with the HTML source editor. Saving a draft
+    /// uses this so a source signature keeps its layout even if its block's
+    /// mode attribute went missing.
+    pub(crate) fn source_signature_ids(&self) -> Result<HashSet<String>, AppError> {
+        let mut statement = self
+            .db
+            .prepare("SELECT id FROM signatures WHERE editor_mode = 'source'")?;
+        let ids = statement
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<HashSet<_>>>()?;
+        Ok(ids)
+    }
+
     pub(crate) fn signatures_state(&self) -> Result<SignaturesState, AppError> {
         let mut images = all_images(&self.db)?;
         let mut statement = self.db.prepare(
-            "SELECT id, name, body_html, body_text, is_default, created_at, updated_at
+            "SELECT id, name, body_html, body_text, is_default, created_at, updated_at, editor_mode
              FROM signatures ORDER BY sort_order ASC, created_at ASC, id ASC",
         )?;
         let signatures = statement
@@ -110,6 +132,7 @@ impl Storage {
                     is_default: row.get::<_, i64>(4)? != 0,
                     created_at: row.get(5)?,
                     updated_at: row.get(6)?,
+                    editor_mode: parse_editor_mode(&row.get::<_, String>(7)?)?,
                     id,
                 })
             })?
@@ -157,7 +180,7 @@ impl Storage {
         let mut sig = self
             .db
             .query_row(
-                "SELECT id, name, body_html, body_text, is_default, created_at, updated_at
+                "SELECT id, name, body_html, body_text, is_default, created_at, updated_at, editor_mode
                  FROM signatures WHERE id = ?1",
                 [id],
                 |row| {
@@ -170,6 +193,7 @@ impl Storage {
                         is_default: row.get::<_, i64>(4)? != 0,
                         created_at: row.get(5)?,
                         updated_at: row.get(6)?,
+                        editor_mode: parse_editor_mode(&row.get::<_, String>(7)?)?,
                     })
                 },
             )
@@ -226,19 +250,48 @@ impl Storage {
                 |r| r.get(0),
             )?;
             tx.execute(
-                "INSERT INTO signatures (id, name, body_html, body_text, sort_order, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
-                params![row.id, row.name, row.body_html, row.body_text, next_order, row.now],
+                "INSERT INTO signatures
+                    (id, name, body_html, body_text, editor_mode, sort_order, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+                params![
+                    row.id,
+                    row.name,
+                    row.body_html,
+                    row.body_text,
+                    row.editor_mode.as_str(),
+                    next_order,
+                    row.now,
+                ],
             )?;
         } else {
             let updated = tx.execute(
-                "UPDATE signatures SET name = ?2, body_html = ?3, body_text = ?4, updated_at = ?5
+                "UPDATE signatures
+                 SET name = ?2, body_html = ?3, body_text = ?4, editor_mode = ?5, updated_at = ?6
                  WHERE id = ?1",
-                params![row.id, row.name, row.body_html, row.body_text, row.now],
+                params![
+                    row.id,
+                    row.name,
+                    row.body_html,
+                    row.body_text,
+                    row.editor_mode.as_str(),
+                    row.now,
+                ],
             )?;
             if updated == 0 {
                 return Err(AppError::new(ErrorCode::NotFound));
             }
+            let hashes: Vec<String> = {
+                let mut stmt =
+                    tx.prepare("SELECT blob_hash FROM signature_images WHERE signature_id = ?1")?;
+                stmt.query_map([row.id], |r| r.get(0))?
+                    .collect::<Result<_, _>>()?
+            };
+            super::bodies::retire_blob_hashes(
+                &tx,
+                hashes.iter().map(String::as_str),
+                "update_signature",
+                row.now,
+            )?;
             tx.execute(
                 "DELETE FROM signature_images WHERE signature_id = ?1",
                 [row.id],
@@ -268,12 +321,25 @@ impl Storage {
     }
 
     pub(crate) fn delete_signature(&mut self, id: &str) -> Result<(), AppError> {
-        let deleted = self
-            .db
-            .execute("DELETE FROM signatures WHERE id = ?1", [id])?;
+        let tx = self.db.transaction()?;
+        let hashes: Vec<String> = {
+            let mut stmt =
+                tx.prepare("SELECT blob_hash FROM signature_images WHERE signature_id = ?1")?;
+            stmt.query_map([id], |r| r.get(0))?
+                .collect::<Result<_, _>>()?
+        };
+        let deleted = tx.execute("DELETE FROM signatures WHERE id = ?1", [id])?;
         if deleted == 0 {
             return Err(AppError::new(ErrorCode::NotFound));
         }
+        let retired_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        super::bodies::retire_blob_hashes(
+            &tx,
+            hashes.iter().map(String::as_str),
+            "delete_signature",
+            &retired_at,
+        )?;
+        tx.commit()?;
         Ok(())
     }
 

@@ -8,7 +8,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Add01Icon, Mail01Icon } from '@hugeicons/core-free-icons'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
-import type { AccountSyncState, EmailListQuery, EmailSummary, FolderRole, OutboxItem } from '@/generated/accounts'
+import type { Account, AccountSyncState, EmailListQuery, EmailSummary, FolderRole, OutboxItem } from '@/generated/accounts'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { toast } from '@/components/ui/toast'
@@ -40,7 +40,7 @@ import { SettingsDialog, type SettingsTarget } from '@/features/settings/setting
 import { AccountsDialog, type AccountsTarget } from '@/features/accounts/accounts-dialog'
 import { AddAccountDialog } from '@/features/accounts/add-account-dialog'
 import { sortAccountsForDisplay } from '@/features/accounts/account-order'
-import { useDebouncedLayoutSave, useSettings } from '@/features/settings/settings-queries'
+import { useDebouncedLayoutSave, useSettings, useUpdateAppearance } from '@/features/settings/settings-queries'
 import { AvatarSourceProvider } from './sender-avatar'
 import { MailRail } from './mail-rail'
 import { MailSidebar } from './mail-sidebar'
@@ -189,6 +189,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     },
   })
   const settingsQuery = useSettings(client)
+  const updateAppearance = useUpdateAppearance(client)
   // The startup view applies once, when the settings first arrive, and never over a
   // view the user already picked (any pick is a new object) or a message already opened.
   const [startupApplied, setStartupApplied] = useState(false)
@@ -1168,6 +1169,25 @@ export function Workbench({ client }: { client: MailxClient }) {
     if (next !== listWidth) saveLayout({ listWidth: next })
   }
 
+  const changeAccountColor = async (account: Account, color: string | null) => {
+    if (account.color === color) return
+    try {
+      await client.updateProfile({
+        accountId: account.id,
+        profile: {
+          displayName: account.displayName,
+          color,
+          senderName: account.senderName,
+          useProviderIcon: account.useProviderIcon,
+          syncWindow: account.syncWindow,
+        },
+      })
+      refreshAccounts()
+    } catch (cause) {
+      toast.error(t('mail:accountMenu.colorUpdateFailed'), { description: errorText(cause) })
+    }
+  }
+
   // What the full sidebar and its icon rail both show.
   const sidebarProps = {
     accounts: displayAccounts,
@@ -1175,11 +1195,13 @@ export function Workbench({ client }: { client: MailxClient }) {
     syncStates: currentSyncStates,
     mailbox: activeMailbox,
     onSelect: selectMailbox,
-    onOpenAccounts: () => setAccountsTarget({}),
+    onOpenAccounts: (accountId?: string) => setAccountsTarget(accountId ? { accountId } : {}),
     onOpenSettings: () => setSettings({ section: 'general' }),
     onCompose: (intent?: OpenIntent) => void compose.compose(intent),
     draftCount,
     outboxCount,
+    onRefresh: (accountId: string) => client.refreshSync(accountId),
+    onChangeAccountColor: changeAccountColor,
   }
 
   return (
@@ -1194,7 +1216,7 @@ export function Workbench({ client }: { client: MailxClient }) {
         menuBlocked={menuBlocked}
         navActions={<RefreshAllButton accounts={accounts} syncStates={currentSyncStates} onRefresh={(accountId) => client.refreshSync(accountId)} menuBlocked={menuBlocked} />}
         onNavChange={saveLayout}
-        nav={<MailSidebar {...sidebarProps} loading={treeLoading} onRefresh={(accountId) => client.refreshSync(accountId)} />}
+        nav={<MailSidebar {...sidebarProps} loading={treeLoading} />}
         rail={<MailRail {...sidebarProps} />}
         asideRoom={assistantShown ? { aside: assistantWidth, content: mailView ? READER_MIN : LIST_MIN + READER_MIN } : undefined}
         aside={assistantShown ? (overlay) => (
@@ -1320,6 +1342,7 @@ export function Workbench({ client }: { client: MailxClient }) {
                 accounts={accounts.length > 1 ? accounts : null}
                 selectedId={selectedDraft}
                 listDensity={listDensity}
+                mailboxLabel={mailboxLabel}
                 onSelect={(id) => { leaveInlineFor(); setDraftChoice(id); setReaderCollapsed(false) }}
               />
             ) : activeMailbox.kind === 'outbox' ? (
@@ -1330,6 +1353,7 @@ export function Workbench({ client }: { client: MailxClient }) {
                 accounts={accounts.length > 1 ? accounts : null}
                 selectedId={selectedOutbox?.id ?? null}
                 listDensity={listDensity}
+                mailboxLabel={mailboxLabel}
                 onSelect={(id) => { leaveInlineFor(); setOutboxChoice(id); setReaderCollapsed(false) }}
               />
             ) : (
@@ -1345,6 +1369,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               verification={verification ?? undefined}
               onRequestPreviews={requestPreviews}
               title={contactView ? contactView.name ?? contactView.address : baseTitle}
+              account={accounts.find((account) => account.id === selectedAccountId) ?? null}
               accountName={accounts.find((account) => account.id === selectedAccountId)?.displayName}
               contact={contactView ? { name: contactView.name, address: contactView.address, backTitle: baseTitle, onBack: leaveContact } : undefined}
               initialScrollTop={contactView ? undefined : restoreScroll}
@@ -1481,6 +1506,7 @@ export function Workbench({ client }: { client: MailxClient }) {
             >
             <ReaderAddons slots={addons}>{({ translation, summary, verification }) => (
             <ConversationView
+              attachmentDisplay={settingsQuery.data?.settings.appearance.attachmentDisplay}
               key={`thread:${threadSession.sessionId}`}
               page={threadPage}
               entryId={threadSession.entryId}
@@ -1500,6 +1526,13 @@ export function Workbench({ client }: { client: MailxClient }) {
               client={client}
               downloadQueue={bodyDownloadQueue}
               threadOrder={threadOrder}
+              onThreadOrderChange={(nextOrder) => {
+                updateAppearance.mutate({ threadOrder: nextOrder }, {
+                  onError: (error) => {
+                    toast.error(t('settings:saveFailed'), { description: errorText(error) })
+                  },
+                })
+              }}
               hidden={readerHidden}
               backButton={singlePane ? backButton : undefined}
               savedState={savedThreadStates.current.get(threadSession.sessionId)}
@@ -1532,6 +1565,7 @@ export function Workbench({ client }: { client: MailxClient }) {
             >
             <ReaderAddons slots={addons}>{({ translation, summary, verification }) => (
             <EmailView
+              attachmentDisplay={settingsQuery.data?.settings.appearance.attachmentDisplay}
               verification={verification ?? undefined}
               hidden={readerHidden}
               backButton={singlePane ? backButton : undefined}

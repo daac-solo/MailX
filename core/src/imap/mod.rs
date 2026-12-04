@@ -90,9 +90,13 @@ pub(crate) enum ImapError {
     Net(NetError),
     /// The server rejected the username or password.
     Authentication(String),
-    /// An OAuth mailbox sign-in is no longer usable: the grant needs
-    /// reauthorization, or the server refused a freshly refreshed token.
+    /// An OAuth mailbox grant can no longer be refreshed silently and needs
+    /// the user to sign in again.
     SignInRequired,
+    /// The mail server refused an OAuth login (`NO` / `BAD`) while the grant
+    /// itself has not reported reauthorization required (can happen transiently
+    /// on backend routing glitches).
+    OAuthRejected,
     /// A recognized provider security policy rejected access. Never contains server text.
     ProviderPolicy,
     /// The server does not support a required step, such as STARTTLS.
@@ -115,6 +119,7 @@ impl fmt::Display for ImapError {
             Self::Net(error) => error.fmt(formatter),
             Self::Authentication(reason) => write!(formatter, "login rejected: {reason}"),
             Self::SignInRequired => formatter.write_str("mailbox sign-in needs to be renewed"),
+            Self::OAuthRejected => formatter.write_str("mailbox server rejected OAuth login"),
             Self::ProviderPolicy => formatter.write_str("provider security policy rejected access"),
             Self::Unsupported(reason) => write!(formatter, "unsupported by server: {reason}"),
             Self::Protocol(reason) => write!(formatter, "protocol error: {reason}"),
@@ -135,7 +140,9 @@ impl ImapError {
         match self {
             Self::Net(NetError::Timeout) | Self::Timeout => ImapDiagnosticOutcome::Timeout,
             Self::Net(_) => ImapDiagnosticOutcome::Transport,
-            Self::Authentication(_) | Self::SignInRequired => ImapDiagnosticOutcome::Authentication,
+            Self::Authentication(_) | Self::SignInRequired | Self::OAuthRejected => {
+                ImapDiagnosticOutcome::Authentication
+            }
             Self::ProviderPolicy => ImapDiagnosticOutcome::Policy,
             Self::Unsupported(_) => ImapDiagnosticOutcome::Unsupported,
             Self::Protocol(_) => ImapDiagnosticOutcome::Protocol,
@@ -292,6 +299,14 @@ pub(crate) struct MailboxInfo {
     pub exists: Option<u32>,
 }
 
+/// Selection and `UID SEARCH UNSEEN` results already read when `STATUS` fell
+/// back to `EXAMINE`, so folder sync can reuse both without repeating commands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ExaminedMailbox {
+    pub mailbox: MailboxInfo,
+    pub unseen_uids: Vec<u32>,
+}
+
 /// A folder opened for writing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct WritableMailbox {
@@ -363,7 +378,7 @@ where
     let resolved = resolve_login(route, login).await?;
     let credential = resolved.credential.clone();
     match attempt(resolved).await {
-        Err(ImapError::SignInRequired) if credential.reject() => {
+        Err(ImapError::OAuthRejected) if credential.reject() => {
             attempt(resolve_login(route, login).await?).await
         }
         other => other,
@@ -426,9 +441,10 @@ pub(crate) async fn prove_mailbox_access(
 fn proof_error(error: ImapError) -> crate::auth::OAuthError {
     use crate::auth::OAuthError;
     match error {
-        ImapError::SignInRequired | ImapError::Authentication(_) | ImapError::ProviderPolicy => {
-            OAuthError::MailboxRefused
-        }
+        ImapError::SignInRequired
+        | ImapError::OAuthRejected
+        | ImapError::Authentication(_)
+        | ImapError::ProviderPolicy => OAuthError::MailboxRefused,
         ImapError::Net(NetError::Proxy(_)) => OAuthError::Proxy,
         ImapError::Net(NetError::Tls(_) | NetError::Certificate(_)) => OAuthError::Tls,
         ImapError::Net(NetError::Timeout) | ImapError::Timeout => OAuthError::Timeout,
@@ -626,6 +642,13 @@ fn response_code(text: &str) -> Option<String> {
     (!atom.is_empty() && atom.len() <= 32 && matches!(next, Some(']' | ' '))).then_some(atom)
 }
 
+fn is_transient_auth_code(code: Option<&str>) -> bool {
+    matches!(
+        code,
+        Some("UNAVAILABLE" | "SERVERBUG" | "INUSE" | "LIMIT" | "OVERQUOTA")
+    )
+}
+
 async fn authenticate(
     client: Client<BoxedStream>,
     login: &ImapLogin,
@@ -685,22 +708,25 @@ async fn authenticate(
             // All library error payloads are untrusted, including malformed
             // challenges. Preserve transport/protocol failures as retryable.
             return match error {
-                // A recognized administrator decision is not a verdict on the
-                // grant: it must not refresh, retry or ask to sign in again.
-                ImapProtocolError::No(ref text) | ImapProtocolError::Bad(ref text)
+                ImapProtocolError::No(ref text) | ImapProtocolError::Bad(ref text) => {
+                    let code = response_code(text);
                     if login
                         .credential
                         .classify_rejection(&crate::auth::MailRejection {
                             protocol: crate::auth::MailProtocol::Imap,
                             smtp_code: None,
                             enhanced_status: None,
-                            imap_code: response_code(text).as_deref(),
+                            imap_code: code.as_deref(),
                         })
-                        == Some(crate::auth::RejectionKind::ProtocolDisabledByAdministrator) =>
-                {
-                    ImapError::ProviderPolicy
+                        == Some(crate::auth::RejectionKind::ProtocolDisabledByAdministrator)
+                    {
+                        ImapError::ProviderPolicy
+                    } else if is_transient_auth_code(code.as_deref()) {
+                        ImapError::Protocol("OAuth authentication temporarily unavailable".into())
+                    } else {
+                        ImapError::OAuthRejected
+                    }
                 }
-                ImapProtocolError::No(_) | ImapProtocolError::Bad(_) => ImapError::SignInRequired,
                 _ => ImapError::Protocol("OAuth authentication exchange failed".into()),
             };
         }
@@ -947,11 +973,11 @@ impl Session {
     /// Some servers return lossy names such as `???` in STATUS while LIST and
     /// EXAMINE still accept the original modified UTF-7 name. Never guess which
     /// folder that row belongs to: read counts from the explicitly opened folder.
-    /// Return its selection so a full sync can reuse EXAMINE.
+    /// Return its selection and unread UIDs so a full sync can reuse both.
     pub(crate) async fn status_or_examine(
         &mut self,
         name: &str,
-    ) -> Result<(FolderStatus, Option<MailboxInfo>), ImapError> {
+    ) -> Result<(FolderStatus, Option<ExaminedMailbox>), ImapError> {
         match self.status(name).await {
             Ok(status) => return Ok((status, None)),
             // Only completed OK with unusable data is eligible. Rejections and
@@ -965,17 +991,16 @@ impl Session {
             .ok_or_else(|| ImapError::Mailbox("EXAMINE did not return a message count".into()))?;
         // This is the whole folder, not the fixed header window. EXAMINE's
         // [UNSEEN n] is a sequence number, not an unread count.
-        let unseen = u32::try_from(
-            self.search(
+        let unseen_uids = self
+            .search(
                 "UID SEARCH UNSEEN",
                 Some(&mut mailbox),
                 None,
                 ImapSearchKind::Unseen,
             )
-            .await?
-            .len(),
-        )
-        .map_err(|_| ImapError::Mailbox("unread count exceeds the supported range".into()))?;
+            .await?;
+        let unseen = u32::try_from(unseen_uids.len())
+            .map_err(|_| ImapError::Mailbox("unread count exceeds the supported range".into()))?;
         Ok((
             FolderStatus {
                 messages,
@@ -983,7 +1008,10 @@ impl Session {
                 uid_next: mailbox.uid_next,
                 uid_validity: Some(mailbox.uid_validity),
             },
-            Some(mailbox),
+            Some(ExaminedMailbox {
+                mailbox,
+                unseen_uids,
+            }),
         ))
     }
 
@@ -1126,6 +1154,19 @@ impl Session {
             Some(&mut mailbox),
             None,
             ImapSearchKind::Flagged,
+        )
+        .await
+    }
+
+    pub(crate) async fn search_unseen(
+        &mut self,
+        mut mailbox: MailboxInfo,
+    ) -> Result<Vec<u32>, ImapError> {
+        self.search(
+            "UID SEARCH UNSEEN",
+            Some(&mut mailbox),
+            None,
+            ImapSearchKind::Unseen,
         )
         .await
     }
@@ -1754,6 +1795,7 @@ mod tests {
         use crate::auth::OAuthError;
         for error in [
             ImapError::SignInRequired,
+            ImapError::OAuthRejected,
             ImapError::Authentication("x".into()),
             ImapError::ProviderPolicy,
         ] {
@@ -1870,6 +1912,51 @@ mod tests {
             };
             assert!(matches!(error, ImapError::Protocol(_)), "{error:?}");
             assert!(!format!("{error:?}").contains("oauth-test-token"));
+            peer.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn xoauth2_transient_codes_stay_protocol_and_generic_refusals_become_oauth_rejected() {
+        for (reply, expected_protocol) in [
+            ("{tag} NO [UNAVAILABLE] secret-marker try again\r\n", true),
+            ("{tag} NO [SERVERBUG] secret-marker bug\r\n", true),
+            ("{tag} NO [INUSE] secret-marker busy\r\n", true),
+            (
+                "{tag} BAD User is authenticated but not connected. secret-marker\r\n",
+                false,
+            ),
+            ("{tag} NO AUTHENTICATE failed. secret-marker\r\n", false),
+        ] {
+            let (client, server) = tokio::io::duplex(4096);
+            let mut login = login();
+            login.credential =
+                ProtocolCredential::OAuth2(SecretValue::new("oauth-test-token".into()));
+            let peer = tokio::spawn(async move {
+                let mut server = BufReader::new(server);
+                server.get_mut().write_all(b"* OK ready\r\n").await.unwrap();
+                let mut line = String::new();
+                server.read_line(&mut line).await.unwrap();
+                let tag = line.split_whitespace().next().unwrap().to_owned();
+                server.get_mut().write_all(b"+\r\n").await.unwrap();
+                line.clear();
+                server.read_line(&mut line).await.unwrap();
+                server
+                    .get_mut()
+                    .write_all(reply.replace("{tag}", &tag).as_bytes())
+                    .await
+                    .unwrap();
+            });
+            let error = match test_session(Box::new(client), &login).await {
+                Ok(_) => panic!("unexpected authentication success"),
+                Err(error) => error,
+            };
+            if expected_protocol {
+                assert!(matches!(error, ImapError::Protocol(_)), "{error:?}");
+            } else {
+                assert_eq!(error, ImapError::OAuthRejected);
+            }
+            assert!(!format!("{error:?}").contains("secret-marker"));
             peer.await.unwrap();
         }
     }
@@ -2390,6 +2477,10 @@ mod tests {
                 "UID SEARCH FLAGGED".into(),
                 "{tag} OK SEARCH completed\r\n".into(),
             ),
+            (
+                "UID SEARCH UNSEEN".into(),
+                "{tag} OK SEARCH completed\r\n".into(),
+            ),
             ("UID SEARCH UID 7".into(), "{tag} OK\r\n".into()),
         ])
         .await;
@@ -2408,6 +2499,7 @@ mod tests {
                 .is_empty()
         );
         assert!(session.search_flagged(nonempty).await.unwrap().is_empty());
+        assert!(session.search_unseen(nonempty).await.unwrap().is_empty());
         assert!(session.search_uids(&[7]).await.unwrap().is_empty());
         server.await.unwrap();
     }
@@ -2693,7 +2785,9 @@ mod tests {
                 uid_validity: Some(9),
             }
         );
-        assert_eq!(examined.unwrap().uid_validity, 9);
+        let examined = examined.unwrap();
+        assert_eq!(examined.mailbox.uid_validity, 9);
+        assert_eq!(examined.unseen_uids, vec![7, 19]);
         let (drafts, examined) = session.status_or_examine("&g0l6P3ux-").await.unwrap();
         assert_eq!(
             drafts,
@@ -2704,7 +2798,9 @@ mod tests {
                 uid_validity: Some(10),
             }
         );
-        assert_eq!(examined.unwrap().uid_validity, 10);
+        let examined = examined.unwrap();
+        assert_eq!(examined.mailbox.uid_validity, 10);
+        assert!(examined.unseen_uids.is_empty());
         server.await.unwrap();
     }
 

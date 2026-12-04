@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { MAIL_COLORS, MAIL_HIGHLIGHTS } from '@/features/composer/mail-body-format'
+import { MAIL_COLORS, MAIL_FONT_SIZES, MAIL_FONTS, MAIL_HIGHLIGHTS } from '@/features/composer/mail-body-format'
 import { mockDraftBody } from './mock-draft-body'
 
 describe('mock draft rich formatting', () => {
@@ -20,6 +20,18 @@ describe('mock draft rich formatting', () => {
       const html = `<p><mark data-highlight="${name}">Text</mark></p>`
       expect(mockDraftBody(html)).toEqual({ bodyHtml: html, bodyText: 'Text' })
     }
+    for (const { name } of MAIL_FONTS) {
+      const html = `<p><span data-font="${name}">Text</span></p>`
+      expect(mockDraftBody(html)).toEqual({ bodyHtml: html, bodyText: 'Text' })
+    }
+    for (const { name } of MAIL_FONT_SIZES) {
+      const html = `<p><span data-size="${name}">Text</span></p>`
+      expect(mockDraftBody(html)).toEqual({ bodyHtml: html, bodyText: 'Text' })
+    }
+    expect(mockDraftBody('<p><span data-font="comic" data-size="99">Drop</span><span data-font="serif" data-size="20">Keep</span></p>'))
+      .toEqual({ bodyHtml: '<p>Drop<span data-font="serif" data-size="20">Keep</span></p>', bodyText: 'DropKeep' })
+    expect(mockDraftBody('<p>Run <code class="lang-sh" style="color:red">test</code></p><hr class="bad"><pre class="lang-js"><code>a\nb</code></pre>'))
+      .toEqual({ bodyHtml: '<p>Run <code>test</code></p><hr><pre><code>a\nb</code></pre>', bodyText: 'Run test\n---\na\nb' })
   })
 
   it('unwraps invalid color and highlight marks and strips mis-scoped or arbitrary attributes', () => {
@@ -34,5 +46,47 @@ describe('mock draft rich formatting', () => {
     expect(body.bodyText).toContain('safe <https://example.com>')
     expect(body.bodyText).toContain('-2. Item')
     expect(body.bodyHtml).not.toMatch(/secret|foreign|tracker|javascript|style=/)
+  })
+})
+
+describe('mock signature blocks', () => {
+  const sourceId = '5c0b0a54-4b0a-4f0b-9a9e-5c1a2b3c4d5e'
+
+  it('keeps a source signature’s tables, layout and controlled styles through the preview sanitizer', () => {
+    const block = `<div data-mailx-signature="${sourceId}" data-mailx-signature-mode="source"><div style="text-align:center"><table border="1" cellpadding="4" width="100%"><tbody><tr><td style="color:#2563eb;font-family:Inter" colspan="2" valign="middle"><font color="red" face="Arial">你好</font></td><td style="position:absolute;overflow:hidden" onclick="bad()" class="cell"><span data-mailx-var="myName">林薇</span><img src="https://tracker.invalid/a.png"><img src="cid:logo@x.test" alt="Logo" width="60"></td></tr></tbody></table></div></div>`
+    const body = mockDraftBody(`<p>Hi</p>${block}<p>After</p>`)
+    expect(body.bodyHtml).toContain(`<div data-mailx-signature="${sourceId}" data-mailx-signature-mode="source">`)
+    expect(body.bodyHtml).toContain('<table border="1" cellpadding="4" width="100%">')
+    expect(body.bodyHtml).toContain('<td style="color:#2563eb;font-family:Inter" colspan="2" valign="middle">')
+    expect(body.bodyHtml).toContain('<font color="red" face="Arial">你好</font>')
+    expect(body.bodyHtml).toContain('<div style="text-align:center">')
+    expect(body.bodyHtml).toContain('<img src="cid:logo@x.test" alt="Logo" width="60">')
+    // Active and unknown content never survives: no handler, class, variable chip, positioning,
+    // overflow or remote picture.
+    expect(body.bodyHtml).not.toMatch(/onclick|class=|data-mailx-var|position|overflow|tracker/)
+    expect(body.bodyHtml).toContain('</table></div></div><p>After</p>')
+    expect(body.bodyText).toContain('你好')
+    expect(body.bodyText).toContain('After')
+  })
+
+  it('mirrors the core’s source-signature style rules', () => {
+    const body = mockDraftBody(`<div data-mailx-signature="${sourceId}" data-mailx-signature-mode="source"><p style="unicode-bidi:bidi-override;direction:foo;margin-top:-3000px;color:red !important;letter-spacing:-0.2px">x</p></div>`)
+    expect(body.bodyHtml).toContain('color:red')
+    expect(body.bodyHtml).toContain('letter-spacing:-0.2px')
+    expect(body.bodyHtml).not.toContain('unicode-bidi')
+    expect(body.bodyHtml).not.toContain('direction:foo')
+    expect(body.bodyHtml).not.toContain('margin-top')
+    expect(body.bodyHtml).not.toContain('!important')
+  })
+
+  it('keeps the strict composer profile for a visual signature block', () => {
+    const body = mockDraftBody(`<div data-mailx-signature="${sourceId}" data-mailx-signature-mode="visual"><p style="color:red" onclick="bad()">Plain</p><table><tbody><tr><td>Cell</td></tr></tbody></table></div>`)
+    expect(body.bodyHtml).toBe(`<div data-mailx-signature="${sourceId}" data-mailx-signature-mode="visual"><p>Plain</p>Cell</div>`)
+  })
+
+  it('treats an empty signature id as an ordinary div, without the signature profile', () => {
+    const body = mockDraftBody('<div data-mailx-signature=""><p style="color:red">Plain</p><table><tbody><tr><td>Cell</td></tr></tbody></table></div>')
+    expect(body.bodyHtml).toBe('<p>Plain</p>Cell')
+    expect(body.bodyHtml).not.toContain('data-mailx-signature')
   })
 })

@@ -1,6 +1,7 @@
 import { useTranslation } from 'react-i18next'
 import { t } from '@/i18n'
-import { useEffect, useId, useState, type KeyboardEvent } from 'react'
+import { useEffect, useId, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Tick02Icon } from '@hugeicons/core-free-icons'
 import { Radio } from '@base-ui/react/radio'
@@ -9,23 +10,46 @@ import { cn } from 'cn'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { CustomColorSwatch } from '@/components/custom-color-swatch'
 import { Button } from '@/components/ui/button'
-import { Field, FieldDescription, FieldError, FieldLabel } from '@/components/ui/field'
-import { Input } from '@/components/ui/input'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { Delayed } from '@/components/ui/delayed'
 import { Spinner } from '@/components/ui/spinner'
-import type { AppearanceSettings, FontSize, ListDensity, MailboxLabel, MailTheme, PreviewLines, ReadingMode, ThemeMode, ThreadOrder, WeekStartsOn } from '@/generated/accounts'
-import { ACCENT_PRESETS, DEFAULT_INTERFACE_FONTS, DEFAULT_MAIL_FONTS, fontFamilyCss, parseFontFamilies } from '@/lib/appearance'
+import type { AttachmentDisplay, AppearanceSettings, FontSize, ListDensity, MailboxLabel, MailTheme, PreviewLines, ReadingMode, ThemeMode, ThreadOrder, WeekStartsOn } from '@/generated/accounts'
+import { ACCENT_PRESETS, DEFAULT_INTERFACE_FONTS, DEFAULT_MAIL_FONTS } from '@/lib/appearance'
 import { clientFailure, type MailxClient } from '@/lib/mailx-client'
-import { SettingsDisclosure, SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow, SettingsSaveError, SettingsSegmentedControl } from './settings-layout'
+import { AccountBar, AccountTag } from '@/features/accounts/account-mark'
+import { SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow, SettingsSaveError, SettingsSegmentedControl } from './settings-layout'
 import { useSettings, useUpdateAppearance, useUpdateLayout } from './settings-queries'
+import { FontPicker } from './font-picker'
 
-const FONT_PREVIEW = '敏捷的棕色狐狸跳过了懒狗 · The quick brown fox jumps over the lazy dog 0123456789'
+function AttachmentDisplayPreview({ mode }: { mode: AttachmentDisplay }) {
+  const [open, setOpen] = useState(false)
+  const label = t('mail:showFiles')
+  const files = <div className="flex gap-2">{['report.pdf', 'photo.jpg'].map(name =>
+    <span key={name} className="rounded-md bg-background px-2 py-1 ring-1 ring-border">{name}</span>)}</div>
+  return <div className="mb-3.5 rounded-lg bg-muted p-3 text-xs" aria-label={t('settings:attachmentDisplay')}>
+    <div className="flex flex-wrap items-center gap-2">
+      <span>{t('mail:attachmentCount', { count: 2 })}</span>
+      {mode !== 'full' && <span>· {t('mail:attachmentsTotal', { size: '1.2 MB' })}</span>}
+      {mode === 'compact' && <Button size="xs" variant="ghost" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {open ? t('mail:hideFiles') : label}
+      </Button>}
+      {mode === 'hover' && <Popover>
+        <PopoverTrigger openOnHover render={<Button size="xs" variant="ghost" />}>{label}</PopoverTrigger>
+        <PopoverContent className="w-auto" aria-label={label}>{files}</PopoverContent>
+      </Popover>}
+    </div>
+    {(mode === 'full' || open) && <div className="mt-2">{files}</div>}
+  </div>
+}
 
 export function AppearancePane({ client }: { client: MailxClient }) {
   useTranslation()
-  const [fontsOpen, setFontsOpen] = useState(false)
+  // Keep the value a rejected write tried to apply, so it can be corrected in
+  // the text field instead of being lost with the rolled-back setting.
+  const [interfaceFontAttempt, setInterfaceFontAttempt] = useState('')
+  const [mailFontAttempt, setMailFontAttempt] = useState('')
   const LIST_DENSITY_OPTIONS: { value: ListDensity; label: string }[] = [
     { value: 'compact', label: t('settings:listDensityCompact') },
     { value: 'default', label: t('settings:listDensityDefault') },
@@ -39,6 +63,7 @@ export function AppearancePane({ client }: { client: MailxClient }) {
   ]
   const MAILBOX_LABEL_OPTIONS: { value: MailboxLabel; label: string }[] = [
     { value: 'name', label: t('settings:mailboxLabelName') },
+    { value: 'bar', label: t('settings:mailboxLabelBar') },
     { value: 'icon', label: t('settings:mailboxLabelIcon') },
   ]
   const THREAD_ORDER_OPTIONS: { value: ThreadOrder; label: string }[] = [
@@ -66,6 +91,15 @@ export function AppearancePane({ client }: { client: MailxClient }) {
   const settings = useSettings(client)
   const update = useUpdateAppearance(client)
   const updateLayout = useUpdateLayout(client)
+  // The picker falls back to a text field, so a failed listing is not an error
+  // worth showing: it just means this build cannot read the font catalogue.
+  const systemFonts = useQuery({
+    queryKey: ['system-fonts'],
+    queryFn: () => client.listSystemFonts(),
+    staleTime: Infinity,
+    gcTime: Infinity,
+    retry: false,
+  })
 
   if (settings.isPending) {
     return <Delayed><div className="flex justify-center p-10"><Spinner className="size-5 text-muted-foreground" /></div></Delayed>
@@ -73,12 +107,14 @@ export function AppearancePane({ client }: { client: MailxClient }) {
   if (settings.isError) return <SettingsLoadError error={settings.error} onRetry={() => void settings.refetch()} disabled={settings.isFetching} />
 
   const { appearance, layout } = settings.data.settings
-  const change = (patch: Partial<AppearanceSettings>) => update.mutate(patch)
+  const change = (patch: Partial<AppearanceSettings>) => {
+    if (patch.interfaceFont !== undefined) setInterfaceFontAttempt(patch.interfaceFont)
+    if (patch.mailFont !== undefined) setMailFontAttempt(patch.mailFont)
+    update.mutate(patch)
+  }
   const appearanceFailure = update.error ? clientFailure(update.error) : null
   const fontRejected = appearanceFailure?.field === 'appearance.interfaceFont'
   const mailFontRejected = appearanceFailure?.field === 'appearance.mailFont'
-  const customFontParts = [appearance.interfaceFont, appearance.mailFont].filter(Boolean)
-  const customFontsSummary = customFontParts.length > 0 ? customFontParts.join(' · ') : t('settings:customFontsDefault')
 
   return (
     <SettingsPage>
@@ -155,6 +191,16 @@ export function AppearancePane({ client }: { client: MailxClient }) {
         <SettingsSaveError update={updateLayout} message={t('settings:saveFailed')} />
       </SettingsGroup>
 
+      <SettingsGroup title={t('settings:readingPane')}>
+        <SettingsRow label={t('settings:attachmentDisplay')}>
+          <SettingsSegmentedControl ariaLabel={t('settings:attachmentDisplay')} value={appearance.attachmentDisplay}
+            options={(['full', 'compact', 'hover'] as const).map(value => ({value, label: t(`settings:attachment_${value}`)}))}
+            onChange={attachmentDisplay => change({ attachmentDisplay })} />
+        </SettingsRow>
+        <AttachmentDisplayPreview key={appearance.attachmentDisplay} mode={appearance.attachmentDisplay} />
+        <SettingsSaveError update={update} fields={['attachmentDisplay']} />
+      </SettingsGroup>
+
       <SettingsGroup title={t('settings:conversation')}>
         <SettingsRow label={t('settings:threadOrder')}>
           <SettingsSegmentedControl
@@ -177,33 +223,31 @@ export function AppearancePane({ client }: { client: MailxClient }) {
           />
         </SettingsRow>
         <SettingsSaveError update={update} fields={['fontSize']} message={t('settings:saveFailed')} />
-      </SettingsGroup>
-
-      <SettingsDisclosure
-        title={t('settings:customFonts')}
-        summary={customFontsSummary}
-        open={fontsOpen || fontRejected || mailFontRejected}
-        onOpenChange={setFontsOpen}
-      >
-        <FontField
+        <FontPicker
           id="appearance.interfaceFont"
           label={t('settings:interfaceFont')}
           value={appearance.interfaceFont}
           defaults={DEFAULT_INTERFACE_FONTS}
+          fonts={systemFonts.data}
+          loading={systemFonts.isPending}
           rejected={fontRejected}
+          rejectedValue={fontRejected ? interfaceFontAttempt : undefined}
           onCommit={(interfaceFont) => change({ interfaceFont })}
         />
-        <FontField
+        <FontPicker
           id="appearance.mailFont"
           label={t('settings:mailFont')}
           value={appearance.mailFont}
           defaults={DEFAULT_MAIL_FONTS}
+          fonts={systemFonts.data}
+          loading={systemFonts.isPending}
           rejected={mailFontRejected}
+          rejectedValue={mailFontRejected ? mailFontAttempt : undefined}
           resetLabel={t('settings:resetMailFont')}
           onCommit={(mailFont) => change({ mailFont })}
         />
         {!fontRejected && !mailFontRejected && <SettingsSaveError update={update} fields={['interfaceFont', 'mailFont']} message={t('settings:saveFailed')} />}
-      </SettingsDisclosure>
+      </SettingsGroup>
     </SettingsPage>
   )
 }
@@ -445,11 +489,14 @@ function MailListPreview({ groupByDate, listDensity, previewLines, mailboxLabel,
             <div
               key={index}
               className={cn(
-                'flex items-center gap-2.5 rounded-lg px-2',
+                'relative flex items-center gap-2.5 rounded-lg px-2',
                 density.row,
                 index === 0 && 'bg-(--settings-card) shadow-[0_1px_2px_rgb(0_0_0/0.03)] ring-1 ring-foreground/[0.05] dark:shadow-none',
               )}
             >
+              {mailboxLabel === 'bar' && (
+                <AccountBar color={row.mailboxColor} className="pointer-events-none absolute top-1/2 left-0.5 h-[56%] w-[3px] -translate-y-1/2" />
+              )}
               <span className="flex w-2 shrink-0 justify-center">
                 {row.unread && <span className="size-1.5 rounded-full bg-blue-500 dark:bg-blue-400" />}
               </span>
@@ -457,7 +504,7 @@ function MailListPreview({ groupByDate, listDensity, previewLines, mailboxLabel,
                 {row.initial}
                 {mailboxLabel === 'icon' && (
                   <span
-                    className="absolute -right-0.5 -bottom-0.5 flex size-3 items-center justify-center rounded-full text-[7px] font-semibold text-white ring-2 ring-(--settings-card)"
+                    className="absolute -right-0.5 -bottom-0.5 flex size-[14px] items-center justify-center rounded-full text-[7px] font-semibold text-white ring-2 ring-(--settings-card)"
                     style={{ backgroundColor: row.mailboxColor }}
                   >
                     {row.mailbox.slice(0, 1)}
@@ -465,10 +512,10 @@ function MailListPreview({ groupByDate, listDensity, previewLines, mailboxLabel,
                 )}
               </span>
               <div className={cn('flex min-w-0 flex-1 flex-col', density.contentGap)}>
-                <div className="flex items-baseline gap-1.5">
+                <div className="flex items-center gap-1.5">
                   <span className="truncate font-medium text-foreground">{row.sender}</span>
                   {mailboxLabel === 'name' && (
-                    <span className="truncate text-[11px] text-muted-foreground">· {row.mailbox}</span>
+                    <AccountTag name={row.mailbox} color={row.mailboxColor} variant="inline" className="shrink-0 text-[11px]" />
                   )}
                   <span className="ml-auto shrink-0 text-[11px] text-muted-foreground tabular-nums">{row.time}</span>
                 </div>
@@ -522,49 +569,5 @@ function AccentChoice({ value: saved, onChange }: { value: string; onChange: (ac
       <span className="h-5 w-px bg-border" aria-hidden />
       <CustomColorSwatch value={value} checked={custom} label={t('settings:customAccent')} className={swatch} onChange={setPicking} />
     </div>
-  )
-}
-
-function FontField({ id, label, value, defaults, rejected, resetLabel, onCommit }: {
-  id: string
-  label: string
-  value: string
-  defaults: string[]
-  rejected: boolean
-  resetLabel?: string
-  onCommit: (font: string) => void
-}) {
-  useTranslation()
-  // Only this field edits the font, so the draft is local; a rejected list
-  // stays in the input for correction while the applied font rolls back.
-  const [draft, setDraft] = useState(value)
-  const commit = () => {
-    const normalized = parseFontFamilies(draft).join(', ')
-    setDraft(normalized)
-    if (normalized !== value) onCommit(normalized)
-  }
-  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === 'Enter') commit()
-    if (event.key === 'Escape' && draft !== value) {
-      // Discard the edit instead of letting the dialog close.
-      event.stopPropagation()
-      setDraft(value)
-    }
-  }
-  return (
-    <Field data-invalid={rejected || undefined}>
-      <FieldLabel htmlFor={id} className="text-sm leading-snug font-medium">{label}</FieldLabel>
-      <div className="flex gap-2">
-        <Input id={id} value={draft} placeholder={t('settings:defaultFont', { fonts: defaults.slice(0, 2).join(', ') })}
-          spellCheck={false} autoComplete="off" aria-invalid={rejected || undefined}
-          onChange={(event) => setDraft(event.target.value)} onBlur={commit} onKeyDown={onKeyDown} />
-        <Button variant="outline" aria-label={resetLabel} disabled={!value && !draft} onClick={() => { setDraft(''); if (value) onCommit('') }}>{t('settings:reset')}</Button>
-      </div>
-      <FieldDescription>{t('settings:fontHint')}</FieldDescription>
-      {rejected && <FieldError>{t('settings:fontError')}</FieldError>}
-      <p className="rounded-lg border bg-muted/40 px-3 py-2.5 text-sm text-foreground" style={{ fontFamily: fontFamilyCss(draft, defaults) }}>
-        {FONT_PREVIEW}
-      </p>
-    </Field>
   )
 }

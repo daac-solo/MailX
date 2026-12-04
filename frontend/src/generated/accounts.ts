@@ -1,8 +1,12 @@
 // Generated from Rust by `cargo run -p mailx-core --example export_types`. Do not edit.
 
-export type ErrorCode = "validation" | "notFound" | "conflict" | "idempotencyConflict" | "draftLocked" | "senderUnavailable" | "forbidden" | "alreadySending" | "confirmationRequired" | "alreadyDeleting" | "alreadyMoving" | "bodyNotCached" | "attachmentTooLarge" | "tooManyAttachments" | "unsupportedImage" | "unsupported" | "oauthNetwork" | "oauthProxy" | "oauthTls" | "oauthRateLimited" | "oauthServerUnavailable" | "oauthTimeout" | "oauthAuthorizationDenied" | "oauthSessionExpired" | "oauthInvalidResponse" | "oauthReauthorizationRequired" | "oauthMailboxRefused" | "oauthUsePersonalEntry" | "oauthUseOrganizationEntry" | "translationNotConfigured" | "translationConsentRequired" | "translationKeyRejected" | "translationQuotaExceeded" | "translationRateLimited" | "translationNetwork" | "translationProxy" | "translationTimeout" | "translationUnavailable" | "translationInvalidResponse" | "translationLanguageUnsupported" | "translationTooLarge" | "translationCancelled" | "aiNotConfigured" | "aiKeyRejected" | "aiQuotaExceeded" | "aiModelNotFound" | "aiRateLimited" | "aiRequestRejected" | "aiUnavailable" | "aiNetwork" | "aiProxy" | "aiTimeout" | "aiInvalidResponse" | "assistantDisabled" | "assistantBusy" | "assistantContextFull" | "storageUnavailable" | "storageIncompatible" | "alreadyOpen" | "secretStoreLocked" | "secretStoreUnavailable" | "secretMissing" | "coreNotReady" | "internal";
+export type ErrorCode = "validation" | "notFound" | "conflict" | "idempotencyConflict" | "draftLocked" | "senderUnavailable" | "forbidden" | "alreadySending" | "confirmationRequired" | "authoritativeDestroyConfirmationRequired" | "alreadyDeleting" | "alreadyMoving" | "bodyNotCached" | "attachmentTooLarge" | "tooManyAttachments" | "unsupportedImage" | "unsupported" | "oauthNetwork" | "oauthProxy" | "oauthTls" | "oauthRateLimited" | "oauthServerUnavailable" | "oauthTimeout" | "oauthAuthorizationDenied" | "oauthSessionExpired" | "oauthInvalidResponse" | "oauthReauthorizationRequired" | "oauthMailboxRefused" | "oauthUsePersonalEntry" | "oauthUseOrganizationEntry" | "translationNotConfigured" | "translationConsentRequired" | "translationKeyRejected" | "translationQuotaExceeded" | "translationRateLimited" | "translationNetwork" | "translationProxy" | "translationTimeout" | "translationUnavailable" | "translationInvalidResponse" | "translationLanguageUnsupported" | "translationTooLarge" | "translationCancelled" | "aiNotConfigured" | "aiKeyRejected" | "aiQuotaExceeded" | "aiModelNotFound" | "aiRateLimited" | "aiRequestRejected" | "aiUnavailable" | "aiNetwork" | "aiProxy" | "aiTimeout" | "aiInvalidResponse" | "assistantDisabled" | "assistantBusy" | "assistantContextFull" | "storageUnavailable" | "storageIncompatible" | "alreadyOpen" | "secretStoreLocked" | "secretStoreUnavailable" | "secretMissing" | "coreNotReady" | "internal";
 
-export type AppError = { code: ErrorCode, message: string, field: string | null, };
+export type AppError = { code: ErrorCode, message: string, field: string | null,
+/**
+ * Affected item count for confirmation guards (such as authoritative mail count).
+ */
+affectedCount?: number, };
 
 export type StartupStatus = { "state": "initializing", revision: number, } | { "state": "ready", revision: number, } | { "state": "failed", revision: number, error: AppError, canRetry: boolean, };
 
@@ -118,11 +122,13 @@ syncWindow: SyncWindow | null, emailAddress: string, providerId: string | null, 
 
 export type CreateAccountRequest = { requestId: string, config: AccountConfigInput, };
 
-export type UpdateConnectionRequest = { accountId: string, expectedRevision: number, connection: ConnectionInput, };
+export type LocalFolderSourcePolicy = "reject" | "migrateLocalFolders";
+
+export type UpdateConnectionRequest = { accountId: string, expectedRevision: number, connection: ConnectionInput, confirmAuthoritativeDestroy?: boolean, localFolderSourcePolicy?: LocalFolderSourcePolicy, };
 
 export type UpdateProfileRequest = { accountId: string, profile: AccountProfileInput, };
 
-export type RemoveAccountRequest = { accountId: string, expectedRevision: number, };
+export type RemoveAccountRequest = { accountId: string, expectedRevision: number, confirmAuthoritativeDestroy?: boolean, };
 
 export type AccountRemoval = { accountId: string,
 /**
@@ -274,9 +280,11 @@ addresses: Array<MailAddress>, total: number, };
 
 export type BodyState = "missing" | "fetching" | "ready" | "failed";
 
-export type BodyFailureCode = "tooLarge" | "stale" | "network" | "authentication" | "providerPolicy" | "protocol" | "storage";
+export type BodyFailureCode = "tooLarge" | "corrupt" | "stale" | "network" | "authentication" | "providerPolicy" | "protocol" | "storage";
 
 export type PreviewState = "missing" | "ready" | "failed";
+
+export type OfflineState = "offlineReady" | "headersOnly" | "bodyUnavailable";
 
 export type EmailSummary = { id: string, accountId: string, folderId: string, subject: string, from: MailAddress,
 /**
@@ -291,6 +299,10 @@ preview: string,
  * RFC 3339 timestamp.
  */
 receivedAt: string, isRead: boolean, isStarred: boolean, hasAttachment: boolean, bodyState: BodyState, previewState: PreviewState,
+/**
+ * Derived offline availability (`offlineReady | headersOnly | bodyUnavailable`).
+ */
+offlineState: OfflineState,
 /**
  * Local read or star changes not yet confirmed by the server. A queued
  * folder move is not included, so the desktop still auto-marks a moved
@@ -699,11 +711,13 @@ interfaceFont: string,
 /**
  * `""` or comma-separated font families for message bodies, tried in order.
  */
-mailFont: string, mailTheme: MailTheme, fontSize: FontSize, listDensity: ListDensity, previewLines: PreviewLines, mailboxLabel: MailboxLabel,
+mailFont: string, mailTheme: MailTheme, fontSize: FontSize, attachmentDisplay: AttachmentDisplay, listDensity: ListDensity, previewLines: PreviewLines, mailboxLabel: MailboxLabel,
 /**
  * Which end of a conversation shows the newest message.
  */
 threadOrder: ThreadOrder, groupByDate: boolean, weekStartsOn: WeekStartsOn, };
+
+export type SystemFont = { family: string, label: string, };
 
 export type RemoteImagePolicy = "ask" | "automatic" | "never";
 
@@ -762,11 +776,13 @@ accountOrder: Array<string>, };
 
 export type LayoutSettingsPatch = { navWidth?: number, navCollapsed?: boolean, listWidth?: number, readerCollapsed?: boolean, readingMode?: ReadingMode, assistantWidth?: number, accountOrder?: Array<string>, };
 
+export type AttachmentDisplay = "full" | "compact" | "hover";
+
 export type ListDensity = "compact" | "default" | "comfortable";
 
 export type PreviewLines = "none" | "one" | "two" | "three";
 
-export type MailboxLabel = "name" | "icon";
+export type MailboxLabel = "name" | "bar" | "icon";
 
 export type NotificationSound = "system" | "chime" | "ding" | "droplet" | "bubble" | "marimba" | "sparkle" | "knock" | "chord" | "none";
 
@@ -858,9 +874,9 @@ closeBehavior: CloseBehavior,
  */
 releaseUiInBackground: boolean,
 /**
- * Optional macOS menu bar shortcut; the Dock remains available.
+ * Optional macOS menu bar shortcut.
  */
-showMenuBarIcon: boolean,
+showMenuBarIcon: boolean, hideDockInBackground: boolean,
 /**
  * Hide the main window only on a registered desktop login launch. The
  * desktop host still requires an available Dock/tray recovery entry.
@@ -876,7 +892,17 @@ singleKeyShortcuts: boolean,
  * also for files written before the setting existed) or the unified inbox
  * (now-page.md section 2).
  */
-startupView: StartupView, };
+startupView: StartupView,
+/**
+ * Host-chosen default folder for saving attachments. Ignored by general
+ * settings patches and only updated through the native folder picker.
+ */
+downloadDirectory: string | null,
+/**
+ * Prompt with the system save dialog before saving an attachment. When
+ * false and `download_directory` is set, attachments save directly there.
+ */
+askDownloadLocation: boolean, };
 
 export type SwipeAction = "none" | "read" | "archive" | "delete" | "star" | "summary" | "aiTranslate";
 
@@ -1181,17 +1207,19 @@ export type StagedSignatureImage = { id: string, fileName: string, mediaType: st
 
 export type Signature = { id: string, name: string,
 /**
- * Sanitized composer-whitelist HTML fragment.
+ * Sanitized HTML fragment; its profile follows `editor_mode`.
  */
 bodyHtml: string,
 /**
  * Read-only plain-text projection generated by the core.
  */
-bodyText: string, images: Array<SignatureImage>,
+bodyText: string, editorMode: SignatureEditorMode, images: Array<SignatureImage>,
 /**
  * Whether this signature is the global default for accounts set to follow default.
  */
 isDefault: boolean, createdAt: string, updatedAt: string, };
+
+export type SignatureEditorMode = "visual" | "source";
 
 export type AccountSignatureMode = { "mode": "followDefault" } | { "mode": "none" } | { "mode": "specific", signatureId: string, };
 
@@ -1199,7 +1227,12 @@ export type AccountSignatureDefault = { accountId: string, selection: AccountSig
 
 export type SignaturesState = { signatures: Array<Signature>, accountDefaults: Array<AccountSignatureDefault>, };
 
-export type SaveSignatureRequest = { id: string | null, name: string, bodyHtml: string, stagedImages: Array<StagedSignatureImage>, };
+export type SaveSignatureRequest = { id: string | null, name: string, bodyHtml: string,
+/**
+ * Omitted keeps the stored mode when updating and uses `visual` when
+ * creating, so an older client cannot downgrade a source signature.
+ */
+editorMode?: SignatureEditorMode, stagedImages: Array<StagedSignatureImage>, };
 
 export type SetDefaultSignatureRequest = { signatureId: string | null, };
 
@@ -1456,7 +1489,7 @@ export type ServiceRoute = { "kind": "direct" } | { "kind": "proxy", proxyKind: 
 
 export type AiConsent = { connectionId: string, baseUrl: string, };
 
-export type TranslationSettings = {
+export type TranslationSettings = { reasoning?: { [key in string]?: ThinkingLevel },
 /**
  * `None` means the user turned translation off; a missing field is the default.
  */
@@ -1538,7 +1571,13 @@ baseUrl: string,
  */
 useProxy: boolean, };
 
-export type AiModelRef = { connectionId: string, modelId: string, name: string, contextLength: number | null, outputLength: number | null,
+export type ThinkingLevel = "default" | "none" | "enabled" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | { "budget": number };
+
+export type ThinkingCapabilities = { toggle: boolean, efforts: Array<ThinkingLevel>, minBudget: number | null, maxBudget: number | null, };
+
+export type ModelThinking = { scope: string, owner: string | null, capabilities: ThinkingCapabilities, };
+
+export type AiModelRef = { reasoning?: ModelThinking, connectionId: string, modelId: string, name: string, contextLength: number | null, outputLength: number | null,
 /**
  * Whether the model supports tool calls, when the catalog knew. `None`
  * (unknown, and every older settings file) is treated as "try".
@@ -1616,7 +1655,7 @@ refreshError: ErrorCode | null, };
 
 export type AiModelSource = "provider" | "catalog";
 
-export type AiModel = { id: string, name: string, contextLength: number | null, outputLength: number | null,
+export type AiModel = { reasoning?: ModelThinking, id: string, name: string, contextLength: number | null, outputLength: number | null,
 /**
  * `None` when nobody says.
  */
@@ -1676,7 +1715,7 @@ autoExtract: boolean,
  */
 promptDismissed: boolean, };
 
-export type AssistantSettings = {
+export type AssistantSettings = { reasoning?: { [key in string]?: ThinkingLevel },
 /**
  * Off: no run starts, whatever asks for it.
  */

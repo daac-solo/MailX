@@ -17,6 +17,7 @@ pub mod drafts;
 pub mod error;
 pub mod events;
 mod ews;
+pub mod fonts;
 pub mod identities;
 mod imap;
 pub mod localization;
@@ -34,10 +35,12 @@ pub mod tools;
 pub mod translate;
 
 pub use accounts::AccountService;
+pub use accounts::backend::{BackendCapabilities, MailBackend, OwnershipMode};
 pub use accounts::types::*;
 pub use ai::{
     AiCatalog, AiCatalogProvider, AiConnection, AiModel, AiModelRef, AiModelSource, AiModelTarget,
-    AiProtocol, AiProviderIcon, AiSettings, AiTestResult,
+    AiProtocol, AiProviderIcon, AiSettings, AiTestResult, ModelThinking, ThinkingCapabilities,
+    ThinkingLevel,
 };
 pub use app::{
     AccountConnectionVerification, AccountMailCount, Activity, AiConnectionState, AiService,
@@ -78,8 +81,8 @@ pub use drafts::signatures::{
     AccountSignatureDefault, AccountSignatureMode, ApplyDraftSignatureRequest,
     DraftSignatureSelection, MAX_SIGNATURE_HTML_BYTES, MAX_SIGNATURE_IMAGE_BYTES,
     MAX_SIGNATURE_IMAGES, MAX_SIGNATURE_NAME_BYTES, MAX_SIGNATURES, SaveSignatureRequest,
-    SetAccountSignatureRequest, SetDefaultSignatureRequest, Signature, SignatureImage,
-    SignaturesState, StagedSignatureImage,
+    SetAccountSignatureRequest, SetDefaultSignatureRequest, Signature, SignatureEditorMode,
+    SignatureImage, SignaturesState, StagedSignatureImage,
 };
 pub use drafts::templates::{
     AccountTemplateDefault, AccountTemplateMode, ApplyDraftTemplateRequest, DraftTemplateSelection,
@@ -99,6 +102,7 @@ pub use events::{
     CoreEvent, EmailPreviewItem, EmailPreviews, EventSink, Events, MailChangeSource,
     MailStateChangeKind, MailStateChanged, NewMail, NewMailMessage, SentCopiesChanged,
 };
+pub use fonts::SystemFont;
 pub use identities::{
     IdentitySignature, IdentitySmtpSummary, IdentitySmtpTarget, IdentitySuggestion,
     IdentityTemplateDefault, MAX_IDENTITIES_PER_ACCOUNT, SaveIdentityRequest,
@@ -114,13 +118,13 @@ pub use net::images::ImageFetchError;
 pub use send::types::*;
 pub use settings::{
     ActionItemSettings, AiConsent, AppSettings, AppearanceSettings, AssistantMode,
-    AssistantSendMode, AssistantSettings, BadgeSettings, CloseBehavior, ComposeOpenMode,
-    ComposeSettings, FontSize, GeneralSettings, LayoutSettings, LayoutSettingsPatch, ListDensity,
-    MailSettings, MailTheme, MailboxLabel, McpSettings, NotificationSettings, NotificationSound,
-    NowArrangement, NowSettings, PreviewLines, ReadingMode, RemoteImagePolicy, SecuritySettings,
-    ServiceRoute, SettingsChanged, SettingsPatch, SettingsSnapshot, SettingsStore, StartupView,
-    SwipeAction, SyncWindow, ThemeMode, ThreadOrder, TranslationProviderId, TranslationSettings,
-    WeekStartsOn, mail_body_css,
+    AssistantSendMode, AssistantSettings, AttachmentDisplay, BadgeSettings, CloseBehavior,
+    ComposeOpenMode, ComposeSettings, FontSize, GeneralSettings, LayoutSettings,
+    LayoutSettingsPatch, ListDensity, MailSettings, MailTheme, MailboxLabel, McpSettings,
+    NotificationSettings, NotificationSound, NowArrangement, NowSettings, PreviewLines,
+    ReadingMode, RemoteImagePolicy, SecuritySettings, ServiceRoute, SettingsChanged, SettingsPatch,
+    SettingsSnapshot, SettingsStore, StartupView, SwipeAction, SyncWindow, ThemeMode, ThreadOrder,
+    TranslationProviderId, TranslationSettings, WeekStartsOn, mail_body_css,
 };
 pub use startup::StartupStatus;
 pub use sync::backfill::{AccountBackfillTask, BackfillControlAction, BackfillPhase};

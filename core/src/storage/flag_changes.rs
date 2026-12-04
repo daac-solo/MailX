@@ -92,31 +92,56 @@ impl Storage {
         flag: Flag,
         wanted: bool,
     ) -> Result<LocalChange, AppError> {
+        let backends = self.account_backend_map()?;
         let tx = self.db.transaction()?;
         // A message the user can no longer see (deleted, or from a replaced
         // server generation) is refused rather than silently edited.
-        let row: Option<(bool, Option<bool>)> = tx
+        let row: Option<(String, bool, Option<bool>, String, String)> = tx
             .query_row(
                 &format!(
-                    "SELECT m.{column}, f.can_flag
+                    "SELECT m.account_id, m.{column}, f.can_flag, f.origin, m.sync_link_state
                      FROM messages m
                      JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
                      JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
                           AND f.mailbox_source_id = m.mailbox_source_id
-                     JOIN folder_sync_cursors c ON c.folder_id = m.folder_id AND c.uid_validity = m.uid_validity
                      WHERE m.id = ?1 AND m.remote_state = 'present' AND f.selectable = 1",
                     column = flag.column()
                 ),
                 [message_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
             )
             .optional()?;
-        let Some((current, folder_can_flag)) = row else {
+        let Some((account_id, current, folder_can_flag, folder_origin, sync_link_state)) = row
+        else {
             return Err(AppError::new(ErrorCode::NotFound));
         };
         if current == wanted {
             return Ok(LocalChange::Unchanged);
         }
+        let folder_origin = crate::mail::FolderOrigin::from_db_str(&folder_origin)
+            .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+        let sync_link = crate::mail::SyncLinkState::from_db_str(&sync_link_state)
+            .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+        let capabilities = backends
+            .get(&account_id)
+            .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?
+            .capabilities;
+        let supports_writeback = folder_origin == crate::mail::FolderOrigin::Remote
+            && sync_link == crate::mail::SyncLinkState::Linked
+            && capabilities.supports_flag_writeback;
+        // A folder owns its unread count when it is local, or when its backend
+        // never writes flags back to a server; such a count has no STATUS
+        // observation to wait for.
+        let owns_count = folder_origin == crate::mail::FolderOrigin::Local
+            || !capabilities.supports_flag_writeback;
         let timestamp = now();
         tx.execute(
             &format!(
@@ -129,15 +154,33 @@ impl Storage {
         // the sidebar and the list never disagree. Only a known count is touched:
         // an unknown one stays unknown instead of being invented.
         if flag == Flag::Seen {
+            // A mirrored folder only moves a count the server has reported.
+            let known_counts = if owns_count {
+                ""
+            } else {
+                "AND synced_at <> ''"
+            };
             tx.execute(
-                "UPDATE folders SET unread_count = MAX(0, unread_count + ?2)
+                &format!(
+                    "UPDATE folders SET unread_count = MAX(0, unread_count + ?2)
                  WHERE id = COALESCE(
                      -- A moving message already counts in its target folder.
                      (SELECT target_folder_id FROM message_moves WHERE message_id = ?1),
                      (SELECT folder_id FROM messages WHERE id = ?1))
-                   AND synced_at <> ''",
+                   {known_counts}"
+                ),
                 params![message_id, if wanted { -1 } else { 1 }],
             )?;
+        }
+        if !supports_writeback {
+            // The local row is the whole truth for this account. Any earlier
+            // queued change is obsolete rather than waiting forever.
+            tx.execute(
+                "DELETE FROM flag_changes WHERE message_id = ?1",
+                [message_id],
+            )?;
+            tx.commit()?;
+            return Ok(LocalChange::LocalOnly);
         }
         // The starred flag on a folder known not to keep it is final right away.
         let local_only = flag == Flag::Flagged && folder_can_flag == Some(false);

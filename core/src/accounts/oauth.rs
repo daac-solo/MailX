@@ -302,6 +302,44 @@ impl AccountService {
         managers.insert(profile.secret_ref.clone(), manager.clone());
         Ok(ProtocolCredential::ManagedOAuth2(manager))
     }
+    /// Whether `account_id` still has an OAuth grant with a refresh token and
+    /// no recorded reauthorization requirement.
+    pub(crate) fn oauth_grant_usable(&self, account_id: &str) -> bool {
+        let Ok(snapshot) = self.storage.load(account_id) else {
+            return false;
+        };
+        if !matches!(
+            snapshot.account.authentication,
+            AccountAuthenticationSummary::OAuth2(_)
+        ) {
+            return false;
+        }
+        let oauth_profiles: Vec<_> = snapshot
+            .profiles
+            .iter()
+            .filter(|profile| profile.oauth.is_some())
+            .collect();
+        if oauth_profiles.is_empty() {
+            return false;
+        }
+        oauth_profiles.iter().all(|profile| {
+            let manager_usable = self.oauth_managers.lock().ok().and_then(|managers| {
+                managers
+                    .get(&profile.secret_ref)
+                    .map(|manager| manager.is_valid() && !manager.needs_reauthorization())
+            });
+            match manager_usable {
+                Some(usable) => usable,
+                None => self
+                    .secrets
+                    .get(&profile.secret_ref)
+                    .ok()
+                    .flatten()
+                    .and_then(|value| TokenSet::decode_secret(&value).ok())
+                    .is_some_and(|tokens| tokens.refresh_token.is_some()),
+            }
+        })
+    }
     pub(crate) fn prepare_oauth_reauthorization(
         &self,
         account_id: &str,
@@ -532,6 +570,8 @@ impl AccountService {
                 account,
                 profiles: vec![auth],
                 proxy_secret,
+                local_folder_source_policy: LocalFolderSourcePolicy::default(),
+                confirm_authoritative_destroy: false,
             }
             .into(),
             create_request: Some((request.request_id, format!("oauth:{}", binding.grant_id))),
@@ -977,6 +1017,7 @@ pub(crate) mod tests {
             .remove(RemoveAccountRequest {
                 account_id: account.id,
                 expected_revision: 1,
+                confirm_authoritative_destroy: false,
             })
             .unwrap();
         assert!(!manager.is_valid());
@@ -1470,6 +1511,7 @@ pub(crate) mod tests {
             .remove(RemoveAccountRequest {
                 account_id: account.id.clone(),
                 expected_revision: 1,
+                confirm_authoritative_destroy: false,
             })
             .unwrap();
         assert!(removal.credentials_pending);

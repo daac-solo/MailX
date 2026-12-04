@@ -96,6 +96,7 @@ import type {
   Folder,
   SettingsSnapshot,
   SettingsPatch,
+  SystemFont,
   UpdateConnectionRequest,
   UpdateProfileRequest,
   RemoveAccountRequest,
@@ -160,6 +161,15 @@ export class MailxClientError extends Error {
     this.failure = failure
   }
 }
+
+export type AttachmentSaveOutcome =
+  | {
+      status: 'saved'
+      revealToken?: string
+      usedDefaultDirectory: boolean
+      fallbackFromMissingDirectory: boolean
+    }
+  | { status: 'cancelled' }
 
 export interface MailxClient {
   readonly available: boolean
@@ -286,11 +296,12 @@ export interface MailxClient {
   onBackfill(listener: (tasks: AccountBackfillTask[]) => void): () => void
   /** `null` unless the user enabled sender avatars and the sender has one. */
   getAvatar(accountId: string, address: string): Promise<AvatarImage | null>
-  /**
-   * Opens the system save dialog and writes the attachment where the user picks.
-   * No path crosses this boundary: the page only names the attachment.
-   */
-  saveAttachment(emailId: string, attachmentId: string): Promise<'saved' | 'cancelled'>
+  /** Saves the selected attachments as a ZIP to the default folder or through the save dialog. */
+  saveAttachmentArchive(emailId: string, attachmentIds: string[], options?: { prompt?: boolean }): Promise<AttachmentSaveOutcome>
+  /** Saves one attachment to the default folder or through the save dialog. */
+  saveAttachment(emailId: string, attachmentId: string, options?: { prompt?: boolean }): Promise<AttachmentSaveOutcome>
+  /** Reveals a recently saved attachment in the system file manager using an opaque token. */
+  revealSavedAttachment(token: string): Promise<void>
   /** Deletes cached avatars, site icons and downloaded message images. */
   clearImageCache(): Promise<void>
   /** Local only: detected language and any cached translation, never the network. */
@@ -389,8 +400,14 @@ export interface MailxClient {
   openCalendarPrivacySettings(kind: 'event' | 'task'): Promise<void>
   /** App preferences from the core's `settings.json`; available even when startup failed. */
   getSettings(): Promise<SettingsSnapshot>
+  /** Installed font families for the appearance picker; the caller falls back to a text field on failure. */
+  listSystemFonts(): Promise<SystemFont[]>
   /** Updates preference sections (layout fields merge individually) and returns the canonical form. */
   updateSettings(settings: SettingsPatch): Promise<SettingsSnapshot>
+  /** Opens the native folder picker to set the default attachment download folder. */
+  pickDownloadDirectory(): Promise<SettingsSnapshot | null>
+  /** Clears the default attachment download folder and restores per-file prompts. */
+  clearDownloadDirectory(): Promise<SettingsSnapshot>
   getAutostart(): Promise<AutostartSnapshot>
   setAutostart(enabled: boolean): Promise<AutostartSnapshot>
   /** Resolves once the host event listener is registered. */
@@ -818,7 +835,11 @@ export function createDesktopClient(): MailxClient {
     controlBackfill: (accountId, action) => call<AccountBackfillTask[]>('sync_control_backfill', { accountId, action }),
     onBackfill: (listener) => subscribe<AccountBackfillTask[]>(HOST_EVENTS.backfill, listener),
     getAvatar: (accountId, address) => call<AvatarImage | null>('avatars_get', { accountId, address }),
-    saveAttachment: (emailId, attachmentId) => call<'saved' | 'cancelled'>('attachments_save', { emailId, attachmentId }),
+    saveAttachmentArchive: (emailId, attachmentIds, options) =>
+      call<AttachmentSaveOutcome>('attachments_save', options?.prompt ? { emailId, attachmentIds, prompt: true } : { emailId, attachmentIds }),
+    saveAttachment: (emailId, attachmentId, options) =>
+      call<AttachmentSaveOutcome>('attachments_save', options?.prompt ? { emailId, attachmentId, prompt: true } : { emailId, attachmentId }),
+    revealSavedAttachment: (token) => call<void>('attachments_reveal', { token }),
     clearImageCache: () => call<void>('image_cache_clear'),
     translationStatus: (emailId) => call<TranslationStatus>('translation_status', { emailId }),
     translateEmail: (emailId, targetLanguage) => call<TranslationStatus>('translation_translate', { emailId, targetLanguage }),
@@ -900,11 +921,14 @@ export function createDesktopClient(): MailxClient {
     addActionItemNative: (input) => call<NativeAddOutcome>('mail_add_action_item_native', { input }),
     openCalendarPrivacySettings: (kind) => call<void>('mail_open_calendar_privacy_settings', { kind }),
     getSettings: () => call<SettingsSnapshot>('settings_get'),
+    listSystemFonts: () => call<SystemFont[]>('settings_list_system_fonts'),
     async onSettingsChanged(listener) {
       if (!available) return () => undefined
       return getCurrentWebviewWindow().listen<{ revision: number }>(HOST_EVENTS.settingsChanged, (event) => listener(event.payload))
     },
     updateSettings: (request) => call<SettingsSnapshot>('settings_update', { request }),
+    pickDownloadDirectory: () => call<SettingsSnapshot | null>('settings_pick_download_directory'),
+    clearDownloadDirectory: () => call<SettingsSnapshot>('settings_clear_download_directory'),
     getAutostart: () => call<AutostartSnapshot>('autostart_get'),
     setAutostart: (enabled) => call<AutostartSnapshot>('autostart_set', { enabled }),
     testNotification: () => call<void>('notifications_test'),

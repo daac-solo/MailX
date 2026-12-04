@@ -10,7 +10,8 @@ Press `Cmd + ,` (macOS) or `Ctrl + ,` (Windows / Linux), or open **Settings** fr
 Under **Settings → Appearance**:
 
 - **Theme and accent color**: follow your system theme or pick light/dark mode, and choose a custom accent color.
-- **Message list**: switch between **Split view** and **Single pane**, toggle **Group by date**, pick the **First day of the week**, adjust **List density** (Compact / Default / Comfortable) and **Message preview lines**, and choose whether multi-account views show a mailbox name or a small account icon.
+- **Message list**: switch between **Split view** and **Single pane**, toggle **Group by date**, pick the **First day of the week**, adjust **List density** (Compact / Default / Comfortable) and **Message preview lines**, and choose whether multi-account views identify each mailbox by name, a leading color bar, or a small account icon.
+- **Fonts**: interface and message text use the system defaults. Open **Interface font** or **Message font** to search and pick any installed family, or go back to **Default font**. If the font list cannot be read, you can still type family names, separated by commas.
 - **Now**: bring back hidden sections, or switch to a fixed order and drag sections where you want them.
 
 ## Notifications and unread badge
@@ -28,7 +29,21 @@ Under **Settings → General**:
 - **When closing the main window**: asks by default whether to keep running in the background or quit, or you can set a fixed choice. Staying in the background keeps new-mail alerts and external AI tool connections working.
 - **Background power saving**: off by default. When enabled, the main window hides immediately and frees its memory once drafts are saved and pending work finishes. Reopening it in the meantime brings back the same window. If saving fails, your edits stay in the window for you to review when you return. A silent start loads the interface on demand.
 - **Launch at login**: off by default. When enabled, you can also turn on **Start silently** so MailX starts quietly in the background.
-- **Menu bar icon (macOS)**: on by default so you can reopen MailX from the top menu bar anytime.
+- **Menu bar icon (macOS)**: click to open the menu. With the menu bar icon enabled, you can also turn on **Hide from Dock while running in the background**. Closing the main window then removes MailX from the Dock and Cmd+Tab. The menu bar shows the configured unread count. Choose **Open MailX** from the menu or launch the app again.
+
+## Email signatures
+
+When you create or edit a signature under **Settings → Sending**, you can pick one of two editing modes:
+
+- **Visual**: the same simple editor you use when writing, good for text, links and ordinary pictures.
+- **HTML source**: write or paste HTML directly, good for layouts from an online signature generator or copied from another mail app. Tables and common inline styles (colors, fonts, spacing, borders and so on) are kept, so the sent message looks the way you wrote it.
+
+A few things to know about source signatures:
+
+- While writing a message, a source signature is one read-only block: you can delete it as a whole or swap it for another signature, but you can't edit inside it. To change it, edit it in Settings.
+- Switching a source signature back to Visual discards its tables and custom styles, and they can't be recovered once saved. MailX asks you to confirm first.
+- Pictures embedded directly in the code are turned into the signature's inline images when you save. Pictures that point to a web address are not kept; download them and add them to the signature instead.
+- Scripts, hidden content and floating positioning, which are unsafe or could cover the message, are removed automatically.
 
 ## Keyboard shortcuts
 

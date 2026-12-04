@@ -400,9 +400,9 @@ IMAP 写入有单独的持久化状态。暂时失败会退避重试，每次重
 
 | 包含 | 暂缓 |
 | --- | --- |
-| 粗体、斜体、下划线、删除线；标题 1–3 | 标题 4–6、代码、字体 / 字号 |
-| 链接（仅 `http`、`https`、`mailto`） | 表格、分隔线、任务列表 |
-| 无序列表、有序列表（可嵌套） | 签名、表情选择、@提及 |
+| 粗体、斜体、下划线、删除线、行内代码；标题 1–3；字体 / 字号 | 标题 4–6 |
+| 链接（仅 `http`、`https`、`mailto`）、分隔线、代码块 | 表格、任务列表 |
+| 无序列表、有序列表（可嵌套，支持 `Tab` / `Shift+Tab` 与工具栏缩进） | 表情选择、@提及 |
 | 引用（可嵌套） | AI 改写与建议修改 |
 | 换行、清除格式、撤销 / 重做 | |
 | 左 / 居中 / 右对齐、8 色文字与 5 色高亮（第 15 节） | 两端对齐、任意颜色、取色器 |
@@ -470,10 +470,10 @@ IMAP 写入有单独的持久化状态。暂时失败会退避重试，每次重
 
 | 包含 | 仍暂缓 |
 | --- | --- |
-| 标题 1、标题 2、标题 3 | 标题 4–6、字体 / 字号 |
+| 标题 1、标题 2、标题 3 | 标题 4–6 |
 | 段落对齐：左、居中、右 | 两端对齐（Firefox 与 `pre-wrap` 冲突，邮件里也少用） |
 | 文字颜色：固定色板 8 色 | 任意颜色、取色器 |
-| 高亮（文字背景色）：固定色板 5 色 | 表格、分隔线、代码 |
+| 高亮（文字背景色）：固定色板 5 色 | 表格 |
 
 ### 核心约束：写信窗口不允许 `style` 属性
 
@@ -544,7 +544,14 @@ IMAP 写入有单独的持久化状态。暂时失败会退避重试，每次重
 - 不需要新迁移：仍存于 `drafts.body_html`。旧草稿和已入队的发送项不受影响。
 - 写信窗口的 CSP 不变，不加 `'unsafe-inline'`。
 
-实现位置：前端 `mail-body-format-extensions.ts`、`mail-body-editor.tsx` 与本地样式表；核心 `core/src/drafts/body.rs`。没有新增依赖、数据库迁移或 DTO 字段。自动测试、浏览器预览与未验证范围见[验证指引](../development/validation.md)。
+实现位置：前端 `mail-body-format-extensions.ts`、`mail-format-toolbar.tsx`、`mail-body-editor.tsx`、`rich-fragment-editor.tsx` 与本地样式表；核心 `core/src/drafts/body.rs`。没有新增依赖、数据库迁移或 DTO 字段。自动测试、浏览器预览与未验证范围见[验证指引](../development/validation.md)。
+
+### 富文本扩展：字体、字号与统一工具栏（已实现）
+
+- **跨平台邮件安全字体与离散字号**：沿用 `style-src 'self'` 约束，不在编辑器里使用内联 `style` 属性，而是用固定枚举 `data-font`（8 组跨平台字体栈：`sans`、`serif`、`kai`、`mono`、`arial`、`georgia`、`times`、`verdana`）和 `data-size`（7 档固定像素：`12`、`14`、`16`、`18`、`20`、`24`、`28`）落在 `<span>` 上；默认字体与默认字号不写属性。
+- **核心白名单与发信投影**：`core/src/drafts/body.rs` 只放行白名单内的 `data-font` / `data-size` 值，其他值与粘贴/引用来源的字体样式一律丢弃；发出邮件（`Mode::Email`）时展开为跨平台 fallback `font-family` 和 `font-size:Npx` 内联样式，同一 `<span>` 叠加文字颜色、字体、字号时按 `;` 拼接所有声明。纯文本生成忽略字体与字号。
+- **统一共享工具栏**：写信区（`MailBodyEditor`）、模板编辑与可视化签名（`RichFragmentEditor`）共用 `MailFormatToolbar`。写信与模板使用完整的格式工具（段落样式、字体、字号、强调、颜色与高亮、链接、图片、对齐、列表与缩进、引用、行内代码 / 代码块、分隔线、清除格式、撤销 / 重做），可视化签名保留精简组合（含字体、字号、强调、文字颜色、链接、图片、对齐、清除格式、撤销 / 重做）。混合选区显示“多种字体 / 多种字号”且菜单内不打勾；空光标切换与“清除格式”均正确维护 `storedMarks`；窄容器下按四档容器宽度依次收起至“更多格式”。
+- **分隔线、代码与列表缩进**：白名单新增无属性 `<hr>`、`<code>`、`<pre>`（`MailCodeBlock` 不输出 `class="language-..."`，也不占用写信区的 `Mod+Alt+C` 抄送快捷键）；行内代码支持 `Mod+E` 与反引号输入规则，代码块支持围栏输入规则与三次回车 / 方向下键退出；`Tab` / `Shift+Tab` 仅在列表项内触发嵌套与提升，不困住普通段落的键盘焦点切换。发信时由核心输出固定内联样式（`<hr>` 细灰横线、行内 `<code>` 与 `<pre>` 浅灰等宽样式，`<pre>` 内的 `<code>` 不重复叠底色），纯文本将 `<hr>` 输出为 `---`、保留 `<pre>` 缩进与换行。
 
 ## 16. 写信附件与内嵌图片
 
@@ -721,7 +728,7 @@ IMAP 写入有单独的持久化状态。暂时失败会退避重试，每次重
 
 - **工具栏**：编辑器工具栏加一个图片 `IconButton`（带 Tooltip）。宿主打开只列图片类型的原生选择框，读字节交给核心，路径不出宿主；成功后返回新插入图片的附件 ID、Content-ID 和文件名，前端把图片节点插在光标处。
 - **粘贴**：剪贴板里的图片文件（截图、从网页复制的图片）走 `inline_images_add_bytes`，请求体是原始字节，草稿 ID、修订号和文件名放在请求头里。一次粘贴多张时逐张调用。粘贴的 HTML 里的 `<img>`（远程地址或 `data:`）照旧去掉。
-- **格式**：先按文件头嗅探，只接受 PNG、JPEG、GIF、WebP，`Content-Type` 以嗅探结果为准，不看扩展名；再用 `mail::render::images::validate` 检查一遍，这一步同时拦下 APNG、超过 8192 像素边长和解码失败的图片。被拒的图片报 `unsupportedImage`，界面提示改用普通附件添加。SVG 可以带脚本，不放行。
+- **格式**：先按文件头嗅探，只接受 PNG、JPEG、GIF、WebP，`Content-Type` 以嗅探结果为准，不看扩展名；再用 `mail::render::images::validate_upload` 检查一遍，这一步同时拦下 APNG、超过 8192 像素边长和解码失败的图片。写信用图不套用阅读端的宽松声明规则：声明类型必须与字节一致，动画 PNG 直接拒绝。被拒的图片报 `unsupportedImage`，界面提示改用普通附件添加。SVG 可以带脚本，不放行。
 - 插入走 `begin_change` 的修订号 CAS 与 `DraftLocked` 规则，与普通附件相同；前端沿用 `mutateAttachments` 的串行与修订号推进方式。
 - 内嵌图片计入 16.4 的合计字节数与数量上限（只算会发出去的，见 16.11.8）。
 - 内嵌图片不在附件栏里列出。`Draft.attachments` 照常返回它们并带 `inline: true`，附件栏过滤掉。
@@ -938,7 +945,12 @@ IMAP 写入有单独的持久化状态。暂时失败会退避重试，每次重
 
 **P1**
 
-- 签名：**已实现**。采用全局签名库（`signatures` / `signature_images`，复用受限富文本白名单与本地 `cid:` 内嵌图片）+ 按账号单默认签名绑定（`account_signatures`，新建与回复 / 转发统一应用，不自动插入 `-- ` 分隔行）；设置弹窗「邮件 → 发信」页下方统一管理签名与各账号默认绑定（列表 + 专注弹窗 + 精简单行工具栏）。草稿内以受控可编辑签名块 `<div data-mailx-signature="...">` 承载（回复 / 转发固定位于引用之前；平时零边框，悬停或聚焦时左侧淡竖线轻提示；发出时剥离内部属性；空白草稿判断与忘带附件提醒排除签名块）；写信区底栏提供「附件」与「签名」图标加文字按钮，支持临时切换、移除或跳转管理，切换发件账号时在未手动改动签名的前提下自动联动新账号默认签名；MCP 与内置 AI 工具提供只读 `signatures_list` 及创建草稿时的 `includeSignature` / `signatureId` 覆盖。
+- 签名：**已实现**。采用全局签名库（`signatures` / `signature_images`，本地 `cid:` 内嵌图片）+ 按账号单默认签名绑定（`account_signatures`，新建与回复 / 转发统一应用，不自动插入 `-- ` 分隔行）。签名有两种编辑方式：可视化（用写信区的白名单）与 HTML 源码（用单独的签名 profile：表格、`font` / `center`、受控内联样式、`cid:` 内嵌图片）；存储的 `editor_mode` 决定保存时用哪套 profile；设置弹窗「邮件 → 发信」页下方统一管理签名与各账号默认绑定（列表 + 专注弹窗 + 编辑器模式切换与确认）。草稿内以受控签名块 `<div data-mailx-signature="UUID" data-mailx-signature-mode="source|visual">` 承载（回复 / 转发固定位于引用之前；可视化签名可编辑，平时零边框，悬停或聚焦时左侧淡竖线轻提示；源码签名只读 atom 节点，整块可删除或替换，不能拆开编辑；发出时剥离全部 `data-mailx-*` 并给源码块包装 `white-space:normal`；空白草稿判断与忘带附件提醒排除签名块）。写信区底栏提供「附件」与「签名」图标加文字按钮，支持临时切换、移除或跳转管理，切换发件账号时在未手动改动签名的前提下自动联动新账号默认签名；MCP 与内置 AI 工具提供只读 `signatures_list` 及创建草稿时的 `includeSignature` / `signatureId` 覆盖。
+  - **源码模式清洗规则**：标签额外放行 `table thead tbody tfoot tr td th caption colgroup col hr small font center big sub sup pre`；`table` / `td` / `th` 额外放行 `border cellpadding cellspacing width height align valign bgcolor colspan rowspan nowrap`，`font` 放行 `color size face`，`img` 只认 `cid:`；`div p h1 h2 h3 span table td th tr` 可用 `style` 属性；属性用 cssparser 单独清洗，只保留被动样式（颜色、字体、间距、边框、表格布局、文字对齐与换行），禁止 `position top right bottom left z-index float visibility opacity content cursor filter transform url() image-set() expression behavior -moz-binding display:none var()`；数值上限防止巨型尺寸，并拒绝布局属性上的负值（`margin` / `padding` / `vertical-align` 等不能取负数，只有字距 / 词距可为负）。禁止所有 `class`、`id`、`name`、`on*` 和 `data-mailx-*`（签名块内不提供变量）。
+  - **草稿保存**：解析后按顶层节点分区：源码签名块（判定：块的 `data-mailx-signature-mode="source"` 或该 UUID 在存储的源码签名 id 集合中）只对其 inner HTML 应用源码 profile、重建包装 div 并保留 mode 标记；其他顶层节点走现有严格 profile；最后拼接。嵌套签名块失去标记与 profile，视为普通内容。签名块删除后 UUID 不在库里时，属性兜底使旧草稿仍保留表格。引用路径继续用严格 profile，不因源码块放宽。
+  - **发信序列化**：源码签名块保留白名单标签、属性和 `style`，剥离全部 `data-mailx-*`，包一层 `<div style="white-space:normal">` 恢复正常空白折叠（邮件外层 `white-space:pre-wrap` 会破坏表格缩进）；`img` 只保留能被已知 `cid:` 解析的，悬空则删除；不注入应用默认样式（`margin:0`、标题字号、空段落 `<br>`、图片 `max-width`）。纯文本：`td` / `th` 之间空格，`tr` 之间换行。
+  - **信任决定**：伪造源码块（MCP / AI 写草稿时自带 `data-mailx-signature-mode="source"` 属性）只影响外观，内容仍经源码 profile 清洗（无脚本、无外链资源、无 `position` / `float` / `display:none`、布局属性不接受负值、无变量 chip），不构成权限提升。
+  - **前端处理**：签名弹窗增加「可视化 / HTML 源码」模式切换。源码模式是 textarea，接受原始 HTML，保存前用 `stageSourceSignatureImages` 把 `data:image/...;base64,...` 转为暂存图片（解析 → 校验类型 / 大小 → 去重 → `addSignatureImageBytes` → 替换 `src` 为 `cid:`）；服务端只接受 `cid:`，远端 `http(s)` 图片保存时剥离。限制沿用：10 张、单张 5 MiB、总量 5 MiB。转换后又被剥离的暂存 blob 成为孤儿，直到下次启动 GC。写信区源码签名渲染为只读 atom（`SourceSignatureBlock`，用 `renderHTML` 直接返回构造的 `div` 元素并设置 `innerHTML`；`cid:` 图片复用 `InlineImageController` 预览，否则裂图；节点属性保存 `signatureId`、`mode`、`html`），整块可选、可删除，不能拆开编辑。可视化签名打开源码签名时默认进源码模式；切到可视化时必须确认“可视化编辑会丢弃表格 / 样式，保存后不可恢复”，取消则不切换。保存请求的 `editorMode` 可选：省略时更新保留库中原值、新建 visual，避免旧前端在编辑源码签名时把它降级。
 - 发信模板：**已实现**，见 17.10。
 - 写信区内切换回复类型：回复、全部回复、转发之间直接切换，收件人和引用随之更新，已写的正文保留。
 - 发送按钮带下拉菜单：为定时发送、“发送并归档”等预留位置。

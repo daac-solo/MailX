@@ -142,7 +142,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
   const sentCopiesListeners = new Set<(change: import('@/generated/accounts').SentCopiesChanged) => void>()
   const folders = accounts.flatMap((account) => buildFolders(account.id, emails, dataset.customFolders))
   // A stored settings file that opens on the inbox (the app default is the Now page): the workbench tests start from the list.
-  let settings: import('@/generated/accounts').SettingsSnapshot = { effectiveLocale: cachedLanguage().effectiveLocale, revision: 1, settings: { general: { language: cachedLanguage().language, autoUpdate: true, closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox' }, mail: DEFAULT_MAIL_SETTINGS, appearance: cachedAppearance(), security: { remoteImages: 'ask' as const, senderAvatars: false }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window' }, mcp: { enabled: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: 'microsoftFree', microsoftRegion: '', route: { kind: 'direct' }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, consentedProvider: null, consentedAi: null } }, stored: true, recovered: false }
+  let settings: import('@/generated/accounts').SettingsSnapshot = { effectiveLocale: cachedLanguage().effectiveLocale, revision: 1, settings: { general: { language: cachedLanguage().language, autoUpdate: true, closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox', downloadDirectory: null, askDownloadLocation: true }, mail: DEFAULT_MAIL_SETTINGS, appearance: cachedAppearance(), security: { remoteImages: 'ask' as const, senderAvatars: false }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window' }, mcp: { enabled: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: 'microsoftFree', microsoftRegion: '', route: { kind: 'direct' }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, consentedProvider: null, consentedAi: null } }, stored: true, recovered: false }
 
   function readStoredSettings() {
     try {
@@ -301,12 +301,20 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     return [...signatures.values()].find((sig) => sig.isDefault) ?? null
   }
   const replaceSignatureBlock = (bodyHtml: string, sig: Signature | null): string => {
-    const stripped = bodyHtml.replace(/<div data-mailx-signature="[^"]*">[\s\S]*?<\/div>/g, '')
-    if (!sig || !sig.bodyHtml.trim()) return stripped
-    const block = `<div data-mailx-signature="${sig.id}">${sig.bodyHtml}</div>`
-    const trimmed = stripped.trim()
+    // DOM, not a regex: a source signature may contain nested divs and tables, which a lazy
+    // `</div>` match would cut in half and leave the rest of the body inside the signature.
+    const template = document.createElement('template')
+    template.innerHTML = bodyHtml
+    template.content.querySelectorAll('div[data-mailx-signature]').forEach((block) => block.remove())
+    if (!sig || !sig.bodyHtml.trim()) return template.innerHTML
+    const wrapper = document.createElement('div')
+    wrapper.setAttribute('data-mailx-signature', sig.id)
+    wrapper.setAttribute('data-mailx-signature-mode', sig.editorMode)
+    wrapper.innerHTML = sig.bodyHtml
+    const block = wrapper.outerHTML
+    const trimmed = template.innerHTML.trim()
     if (!trimmed || trimmed === '<p></p>') return `<p></p><p></p>${block}`
-    return `${stripped}<p></p>${block}`
+    return `${template.innerHTML}<p></p>${block}`
   }
   const templates = new Map<string, Template>()
   const templateDefaults = new Map<DraftKind, string>()
@@ -1093,6 +1101,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         email.summary.bodyState = 'ready'
         email.summary.preview = (email.body?.text ?? '').replace(/\s+/g, ' ').slice(0, 120)
         email.summary.previewState = 'ready'
+        email.summary.offlineState = 'offlineReady'
       }
       return readerDetail(email)
     },
@@ -1280,7 +1289,19 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       return () => { backfillListeners.delete(listener) }
     },
     getAvatar: async () => null,
-    saveAttachment: async () => 'saved' as const,
+    saveAttachmentArchive: async (_emailId, _attachmentIds, options) => ({
+      status: 'saved' as const,
+      revealToken: 'mock-reveal-archive',
+      usedDefaultDirectory: Boolean(!options?.prompt && settings.settings.general.downloadDirectory && !settings.settings.general.askDownloadLocation),
+      fallbackFromMissingDirectory: false,
+    }),
+    saveAttachment: async (_emailId, _attachmentId, options) => ({
+      status: 'saved' as const,
+      revealToken: 'mock-reveal-file',
+      usedDefaultDirectory: Boolean(!options?.prompt && settings.settings.general.downloadDirectory && !settings.settings.general.askDownloadLocation),
+      fallbackFromMissingDirectory: false,
+    }),
+    revealSavedAttachment: async () => undefined,
     clearImageCache: async () => undefined,
     translationStatus: async (emailId) => translationStatusOf(emailId),
     async translateEmail(emailId, targetLanguage) {
@@ -1683,7 +1704,12 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       const id = request.id ?? crypto.randomUUID()
       const existing = request.id ? signatures.get(request.id) : undefined
       if (request.id && !existing) throw notFound()
-      const body = mockDraftBody(request.bodyHtml)
+      // Resolve the mode first: an omitted mode keeps the stored one (or starts visual), and the
+      // same mode must clean the body, otherwise the mock could store HTML the core would never
+      // produce for that editor mode.
+      const editorMode = request.editorMode ?? existing?.editorMode ?? 'visual'
+      // A source signature is saved as a fragment; its tables and inline styles are its own profile.
+      const body = mockDraftBody(request.bodyHtml, { sourceSignature: editorMode === 'source' })
       const images = [
         ...(existing?.images ?? []),
         ...(request.stagedImages ?? []).map((img) => ({
@@ -1699,6 +1725,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         name,
         bodyHtml: body.bodyHtml,
         bodyText: body.bodyText,
+        editorMode,
         images,
         isDefault: existing?.isDefault ?? false,
         createdAt: existing?.createdAt ?? nowIso,
@@ -1997,6 +2024,12 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     onMcpStatus(listener) { mcpListeners.add(listener); return () => { mcpListeners.delete(listener) } },
     // The consent is the assistant's own (granted by `assistantGrantConsent`), never part of a settings write.
     getSettings: async () => { readStoredSettings(); return structuredClone({ ...settings, settings: { ...settings.settings, assistant: { ...settings.settings.assistant, consented: assistant.consent() } } }) },
+    listSystemFonts: async () => [
+      { family: 'Georgia', label: 'Georgia' },
+      { family: 'Menlo', label: 'Menlo' },
+      { family: 'Noto Serif SC', label: 'Noto Serif SC' },
+      { family: 'PingFang SC', label: '苹方-简' },
+    ],
     async onSettingsChanged(listener) {
       const own = (event: Event) => listener({ revision: (event as CustomEvent<number>).detail })
       const storage = (event: StorageEvent) => {
@@ -2030,7 +2063,9 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       const appearance = next.appearance ?? settings.settings.appearance
       const interfaceFont = parseFontFamilies(appearance.interfaceFont).join(', ')
       const mailFont = parseFontFamilies(appearance.mailFont).join(', ')
-      const general = next.general ?? settings.settings.general
+      const general = next.general
+        ? { ...next.general, downloadDirectory: settings.settings.general.downloadDirectory }
+        : settings.settings.general
       const layout = { ...settings.settings.layout, ...next.layout }
       if (layout.readingMode !== 'split' && layout.readingMode !== 'single') {
         throw new MailxClientError({ code: 'validation', field: 'layout.readingMode', message: '配置参数无效。' })
@@ -2040,7 +2075,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       layout.accountOrder = order
       settings = { revision: settings.revision + 1,
         effectiveLocale: general.language === 'system' ? systemLocale() : general.language,
-        settings: { ...settings.settings, ...next, layout, appearance: { ...appearance, interfaceFont, mailFont } }, stored: true, recovered: false }
+        settings: { ...settings.settings, ...next, general, layout, appearance: { ...appearance, interfaceFont, mailFont } }, stored: true, recovered: false }
       settings.settings.assistant = { ...settings.settings.assistant, consented: null }
       try { localStorage.setItem('mailx.mock.settings', JSON.stringify(settings)) } catch { /* Optional preview cache. */ }
       window.dispatchEvent(new CustomEvent('mailx:mock-settings', { detail: settings.revision }))
@@ -2048,6 +2083,47 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       }
       // Browser tabs share a preview store, just as WebViews share the host store.
       return navigator.locks ? navigator.locks.request('mailx.mock.settings', save) : save()
+    },
+    async pickDownloadDirectory() {
+      readStoredSettings()
+      const hadDirectory = Boolean(settings.settings.general.downloadDirectory)
+      settings = {
+        ...settings,
+        revision: settings.revision + 1,
+        settings: {
+          ...settings.settings,
+          general: {
+            ...settings.settings.general,
+            downloadDirectory: '/Users/preview/Downloads/MailX',
+            askDownloadLocation: hadDirectory ? settings.settings.general.askDownloadLocation : false,
+          },
+        },
+        stored: true,
+        recovered: false,
+      }
+      try { localStorage.setItem('mailx.mock.settings', JSON.stringify(settings)) } catch { /* Optional preview cache. */ }
+      window.dispatchEvent(new CustomEvent('mailx:mock-settings', { detail: settings.revision }))
+      return structuredClone(settings)
+    },
+    async clearDownloadDirectory() {
+      readStoredSettings()
+      settings = {
+        ...settings,
+        revision: settings.revision + 1,
+        settings: {
+          ...settings.settings,
+          general: {
+            ...settings.settings.general,
+            downloadDirectory: null,
+            askDownloadLocation: true,
+          },
+        },
+        stored: true,
+        recovered: false,
+      }
+      try { localStorage.setItem('mailx.mock.settings', JSON.stringify(settings)) } catch { /* Optional preview cache. */ }
+      window.dispatchEvent(new CustomEvent('mailx:mock-settings', { detail: settings.revision }))
+      return structuredClone(settings)
     },
   }
   return client
@@ -2676,6 +2752,7 @@ function buildEmails({ seeds, me: addresses, htmlFirst, lazyPreviews }: MockData
       // Lazy rows look like synced headers: no body or preview yet.
       bodyState: lazy || seed.unfetched ? 'missing' : 'ready',
       previewState: lazy || seed.unfetched ? 'missing' : 'ready',
+      offlineState: lazy || seed.unfetched ? 'headersOnly' : 'offlineReady',
       pendingChanges: false,
       matchSnippet: null,
       senderGroup: null,

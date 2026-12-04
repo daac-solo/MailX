@@ -413,6 +413,26 @@ fn mailbox_label_persists_and_a_document_without_it_loads_as_name() {
         MailboxLabel::Icon
     );
 
+    store
+        .patch(SettingsPatch {
+            appearance: Some(AppearanceSettings {
+                mailbox_label: MailboxLabel::Bar,
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let bar_text = file_text(&directory, SETTINGS_FILE_NAME);
+    assert!(bar_text.contains("\"mailboxLabel\": \"bar\""));
+    let restored_bar = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert_eq!(
+        restored_bar.settings.appearance.mailbox_label,
+        MailboxLabel::Bar
+    );
+
     fs::write(
         directory.path().join(SETTINGS_FILE_NAME),
         r#"{ "appearance": { "theme": "dark" } }"#,
@@ -480,7 +500,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
         serde_json::json!({
             "settings": {
                 "ai": { "connections": [], "defaultModel": null, "translationModel": null, "route": { "kind": "direct" } },
-                "general": { "language": "system", "autoUpdate": true, "closeBehavior": "ask", "releaseUiInBackground": false, "showMenuBarIcon": true, "silentStart": false, "singleKeyShortcuts": true, "startupView": "now" },
+                "general": { "language": "system", "autoUpdate": true, "closeBehavior": "ask", "releaseUiInBackground": false, "showMenuBarIcon": true, "hideDockInBackground": false, "silentStart": false, "singleKeyShortcuts": true, "startupView": "now", "downloadDirectory": null, "askDownloadLocation": true },
                 "mail": { "autoCopyVerificationCodes": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "detectActionItems": true, "swipeLeft": "archive", "swipeRight": "read" },
                 "appearance": {
                     "theme": "system",
@@ -489,6 +509,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                     "mailFont": "",
                     "mailTheme": "follow",
                     "fontSize": "default",
+                    "attachmentDisplay": "full",
                     "listDensity": "default",
                     "previewLines": "one",
                     "mailboxLabel": "name",
@@ -1598,9 +1619,12 @@ fn saved_background_preferences_recover_independently() {
                 close_behavior,
                 release_ui_in_background: false,
                 show_menu_bar_icon,
+                hide_dock_in_background: false,
                 silent_start: false,
                 single_key_shortcuts: true,
                 startup_view: StartupView::Now,
+                download_directory: None,
+                ask_download_location: true,
             },
             "{general}"
         );
@@ -1614,9 +1638,12 @@ fn saved_background_preferences_recover_independently() {
             close_behavior: CloseBehavior::Quit,
             release_ui_in_background: true,
             show_menu_bar_icon: true,
+            hide_dock_in_background: false,
             silent_start: true,
             single_key_shortcuts: true,
             startup_view: StartupView::Now,
+            download_directory: None,
+            ask_download_location: true,
         },
         ..Default::default()
     }
@@ -2748,4 +2775,123 @@ fn now_settings_default_for_old_files_patch_normalized_and_repair_per_field() {
         assert_eq!(snapshot.settings.now.order, order, "{text}");
         assert_eq!(snapshot.settings.now.hidden, hidden, "{text}");
     }
+}
+
+#[test]
+fn download_directory_is_host_controlled_and_recovers_safely() {
+    let directory = TempDir::new().unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+    let initial = store.get().unwrap();
+    assert_eq!(initial.settings.general.download_directory, None);
+    assert!(initial.settings.general.ask_download_location);
+
+    let first_dir = directory.path().join("downloads");
+    let first_path = first_dir.to_string_lossy().into_owned();
+    let second_dir = directory.path().join("archive");
+    let second_path = second_dir.to_string_lossy().into_owned();
+
+    // Ordinary patches cannot set or overwrite the download directory.
+    let patched = store
+        .patch(SettingsPatch {
+            general: Some(GeneralSettings {
+                download_directory: Some(first_path.clone()),
+                ask_download_location: false,
+                ..initial.settings.general.clone()
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(patched.settings.general.download_directory, None);
+    assert!(!patched.settings.general.ask_download_location);
+
+    // Validation rejects relative, empty, or NUL-containing paths.
+    assert!(
+        store
+            .set_download_directory(Some("relative/path".into()))
+            .is_err()
+    );
+    assert!(store.set_download_directory(Some("   ".into())).is_err());
+    assert!(
+        store
+            .set_download_directory(Some(format!("{first_path}\0bad")))
+            .is_err()
+    );
+
+    // First host pick stores the folder and turns off per-file prompting.
+    let picked = store
+        .set_download_directory(Some(first_path.clone()))
+        .unwrap();
+    assert_eq!(
+        picked.settings.general.download_directory.as_deref(),
+        Some(first_path.as_str())
+    );
+    assert!(!picked.settings.general.ask_download_location);
+
+    // Users may turn prompting back on while keeping the default folder.
+    let ask_again = store
+        .patch(SettingsPatch {
+            general: Some(GeneralSettings {
+                download_directory: Some(second_path.clone()),
+                ask_download_location: true,
+                ..picked.settings.general.clone()
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(
+        ask_again.settings.general.download_directory.as_deref(),
+        Some(first_path.as_str())
+    );
+    assert!(ask_again.settings.general.ask_download_location);
+
+    // Replacing an existing folder preserves the current prompting preference.
+    let replaced = store
+        .set_download_directory(Some(second_path.clone()))
+        .unwrap();
+    assert_eq!(
+        replaced.settings.general.download_directory.as_deref(),
+        Some(second_path.as_str())
+    );
+    assert!(replaced.settings.general.ask_download_location);
+
+    // Reloading from disk keeps both values.
+    let reopened = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert_eq!(
+        reopened.settings.general.download_directory.as_deref(),
+        Some(second_path.as_str())
+    );
+    assert!(reopened.settings.general.ask_download_location);
+
+    // Clearing resets the folder and restores per-file prompting.
+    let cleared = store.set_download_directory(None).unwrap();
+    assert_eq!(cleared.settings.general.download_directory, None);
+    assert!(cleared.settings.general.ask_download_location);
+
+    // Corrupted JSON fields recover independently without dropping other settings.
+    let corrupt = serde_json::json!({
+        "version": 1,
+        "settings": {
+            "general": {
+                "language": "en",
+                "downloadDirectory": 123,
+                "askDownloadLocation": "no"
+            }
+        }
+    });
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        corrupt.to_string(),
+    )
+    .unwrap();
+    let recovered = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(!recovered.recovered);
+    assert_eq!(recovered.settings.general.language, "en");
+    assert_eq!(recovered.settings.general.download_directory, None);
+    assert!(recovered.settings.general.ask_download_location);
 }

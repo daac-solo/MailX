@@ -29,7 +29,7 @@ function email(id: string, overrides: Partial<EmailSummary> = {}): EmailSummary 
     id, accountId: account.id, folderId: inbox.id, subject: `邮件 ${id}`,
     from: { name: '发件人', address: 'sender@example.com' }, preview: '',
     receivedAt: '2026-10-18T08:00:00.000Z', isRead: false, isStarred: false,
-    hasAttachment: false, bodyState: 'missing', previewState: 'missing', pendingChanges: false, matchSnippet: null, to: { addresses: [], total: 0 }, localOnly: false, archived: false, ...overrides,
+    hasAttachment: false, bodyState: 'missing', previewState: 'missing', offlineState: 'headersOnly', pendingChanges: false, matchSnippet: null, to: { addresses: [], total: 0 }, localOnly: false, archived: false, ...overrides,
   }
 }
 
@@ -763,7 +763,7 @@ describe('the folded reader survives a restart', () => {
   const toggle = () => screen.getByRole('button', { name: /^(收起|展开)邮件内容$/ })
   const savedLayout = (client: ReturnType<typeof setup>['client'], readerCollapsed: boolean) =>
     client.getSettings.mockResolvedValue({
-      settings: { ...DEFAULT_SETTINGS, general: { language: 'zh-CN', autoUpdate: true, closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: false, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox' }, layout: { ...DEFAULT_LAYOUT, readerCollapsed } }, effectiveLocale: 'zh-CN', revision: 0, stored: true, recovered: false,
+      settings: { ...DEFAULT_SETTINGS, general: { language: 'zh-CN', autoUpdate: true, closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: false, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox', downloadDirectory: null, askDownloadLocation: true }, layout: { ...DEFAULT_LAYOUT, readerCollapsed } }, effectiveLocale: 'zh-CN', revision: 0, stored: true, recovered: false,
     })
 
   it('starts folded when it was left folded, and shown by default', async () => {

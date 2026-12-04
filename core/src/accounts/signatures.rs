@@ -18,7 +18,7 @@ use crate::{
         },
         validate::{self, DraftContent},
     },
-    mail::render::validate_image,
+    mail::render::validate_upload,
     smtp::message::new_content_id,
     storage::{
         attachments::NewAttachment,
@@ -82,7 +82,7 @@ impl AccountService {
         let file_name =
             sanitize_file_name(file_name).ok_or_else(|| AppError::validation("fileName"))?;
         let media_type = sniff_image_type(bytes)?;
-        let validated = validate_image(bytes, media_type)
+        let validated = validate_upload(bytes, media_type)
             .map_err(|_| AppError::new(ErrorCode::UnsupportedImage))?;
         let blob = self.storage.blobs.put(bytes)?;
         let staged = StagedSignatureImage {
@@ -110,7 +110,7 @@ impl AccountService {
             .find(|item| item.summary.id == image_id)
             .ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
         let bytes = self.storage.blobs.read(&row.blob)?;
-        let validated = validate_image(&bytes, &row.summary.media_type)
+        let validated = validate_upload(&bytes, &row.summary.media_type)
             .map_err(|_| AppError::new(ErrorCode::UnsupportedImage))?;
         Ok((validated.mime_type, validated.bytes))
     }
@@ -128,24 +128,32 @@ impl AccountService {
             None => new_id(),
         };
         let name = clean_signature_name(&request.name)?;
-        let body = normalize_signature(&request.body_html)?;
+        // The profile follows the stored editor: an omitted mode keeps it when
+        // editing, so older clients cannot downgrade a source signature; new
+        // signatures are visual.
+        let mut editor_mode = request.editor_mode;
+        let mut existing_images = Vec::new();
+        if !is_new {
+            let (existing, images) = self.storage.get_signature(&id)?;
+            editor_mode = editor_mode.or(Some(existing.editor_mode));
+            existing_images = images;
+        }
+        let editor_mode = editor_mode.unwrap_or_default();
+        let body = normalize_signature(&request.body_html, editor_mode)?;
         let referenced: HashSet<String> = referenced_cids(&body.html).into_iter().collect();
 
         // Collect candidate images: existing images (if editing) + newly staged images.
         let mut by_cid: HashMap<String, (String, String, String, StoredBlob)> = HashMap::new();
-        if !is_new {
-            let (_, existing_images) = self.storage.get_signature(&id)?;
-            for row in existing_images {
-                by_cid.insert(
-                    row.summary.content_id,
-                    (
-                        row.summary.id,
-                        row.summary.file_name,
-                        row.summary.media_type,
-                        row.blob,
-                    ),
-                );
-            }
+        for row in existing_images {
+            by_cid.insert(
+                row.summary.content_id,
+                (
+                    row.summary.id,
+                    row.summary.file_name,
+                    row.summary.media_type,
+                    row.blob,
+                ),
+            );
         }
         for staged in request.staged_images {
             if !referenced.contains(&staged.content_id) {
@@ -161,7 +169,7 @@ impl AccountService {
             // Verify the blob exists and is a valid image before recording it.
             let raw = self.storage.blobs.read(&blob)?;
             let media_type = sniff_image_type(&raw)?;
-            validate_image(&raw, media_type)
+            validate_upload(&raw, media_type)
                 .map_err(|_| AppError::new(ErrorCode::UnsupportedImage))?;
             by_cid.insert(
                 staged.content_id,
@@ -204,6 +212,7 @@ impl AccountService {
             name: &name,
             body_html: &body.html,
             body_text: &body.text,
+            editor_mode,
             images: &rows,
             now: &now,
         })?;
@@ -294,7 +303,7 @@ impl AccountService {
             });
         }
         let rewritten = rewrite_cids(&signature.body_html, &mapping);
-        let block = signature_block_html(&signature.id, &rewritten);
+        let block = signature_block_html(&signature.id, &rewritten, signature.editor_mode);
         Ok((block, prepared))
     }
 
@@ -323,14 +332,17 @@ impl AccountService {
             None => (None, Vec::new()),
         };
         let next_html = apply_signature_to_html(&draft.body_html, block.as_deref(), draft.kind);
-        let content = validate::normalize(DraftContent {
-            to: draft.to,
-            cc: draft.cc,
-            bcc: draft.bcc,
-            subject: draft.subject,
-            body_html: next_html,
-            body_text: String::new(),
-        })?;
+        let content = validate::normalize(
+            DraftContent {
+                to: draft.to,
+                cc: draft.cc,
+                bcc: draft.bcc,
+                subject: draft.subject,
+                body_html: next_html,
+                body_text: String::new(),
+            },
+            &self.storage.source_signature_ids()?,
+        )?;
         let policy = self.attachment_policy(&draft.account_id)?;
         let rows: Vec<NewAttachment<'_>> = prepared_images
             .iter()

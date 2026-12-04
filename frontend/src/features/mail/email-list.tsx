@@ -15,8 +15,11 @@ import { useDelayedFlag } from '@/hooks/use-delayed-flag'
 import { anchorContextMenuAt } from '@/lib/context-menu-anchor'
 import { cn } from '@/lib/utils'
 import { dateGroupBoundaries, emailDateGroup, formatGroupedListTime, type DateGroup } from './date-groups'
+import { formatListTime } from './format'
+import { useMinuteClock } from '@/features/now/visit'
 import { resolveSwipeAction, useInboxSwipe, type InboxSwipe } from './inbox-swipe'
 import { EmailCard, type RowClick } from './email-card'
+import { AccountTag } from '@/features/accounts/account-mark'
 import { EmailContextMenuContent } from './email-context-menu'
 import type { EmailMenuCallbacks, MoveMenu, RespondKind } from './email-menu-actions'
 import { SelectionHeader, type SelectionActions } from './selection-header'
@@ -62,6 +65,8 @@ type EmailListProps = Pick<EmailMenuCallbacks, 'onViewContact' | 'onAggregate' |
   moving?: MoveMenu
   title: string
   /** The account owning this folder or local archive, shown beside the title. */
+  account?: Pick<Account, 'displayName' | 'emailAddress' | 'color'> | null
+  /** Fallback account name when only the display name is passed (e.g. legacy tests). */
   accountName?: string
   /** Set in the contact view: back button and the contact's name replace the plain title. */
   contact?: ContactHeading
@@ -129,7 +134,7 @@ export type RevealRequest = { id: string; seq: number }
 
 export function EmailList(props: EmailListProps) {
   useTranslation()
-  const { title, accountName, contact, filter, onFilterChange, selection, selectionActions } = props
+  const { title, account, accountName, contact, filter, onFilterChange, selection, selectionActions } = props
   const selecting = Boolean(selection?.active && selectionActions)
   useSelectionKeys(selecting ? selection : undefined, selectionActions)
   return (
@@ -147,9 +152,13 @@ export function EmailList(props: EmailListProps) {
         ) : (
           <>
             {contact ? <ContactTitle contact={contact} /> : (
-              <div className="flex min-w-0 flex-1 items-baseline gap-2">
-                <h1 className="truncate text-base font-semibold">{title}</h1>
-                {accountName && <span className="max-w-1/2 truncate text-xs font-normal text-muted-foreground">{accountName}</span>}
+              <div className="flex min-w-0 flex-1 items-center gap-2">
+                <h1 className="min-w-0 truncate text-base font-semibold">{title}</h1>
+                {account ? (
+                  <AccountTag name={account.displayName} color={account.color} title={account.emailAddress} variant="pill" className="min-w-0 shrink" />
+                ) : (
+                  accountName && <span className="min-w-0 shrink truncate text-xs font-normal text-muted-foreground">{accountName}</span>
+                )}
               </div>
             )}
             {selection && selectionActions && (
@@ -403,6 +412,8 @@ function VirtualRows({ swipe, moving, sentView, emails, accounts, stale, selecte
     }
     return { rows, indexes }
   }, [emails, boundaries])
+  const minuteNow = useMinuteClock()
+  const now = useMemo(() => new Date(minuteNow), [minuteNow])
   const viewportRef = useRef<HTMLDivElement>(null)
   const searchHintRef = useRef<HTMLParagraphElement>(null)
   const dateLayout = groupByDate ? `${weekStartsOn}:${dates.today}` : ''
@@ -652,7 +663,9 @@ function VirtualRows({ swipe, moving, sentView, emails, accounts, stale, selecte
                 count={emails.length}
                 style={style}
                 email={email}
-                timeLabel={group && boundaries ? formatGroupedListTime(email.receivedAt, group, boundaries, i18n.resolvedLanguage ?? 'zh-CN') : undefined}
+                timeLabel={group && boundaries
+                  ? formatGroupedListTime(email.receivedAt, group, boundaries, i18n.resolvedLanguage ?? 'zh-CN', now)
+                  : formatListTime(email.receivedAt, now)}
                 dateGroupLabel={startsGroup && group ? t(DATE_GROUP_LABELS[group]) : undefined}
                 sentView={sentView}
                 account={accounts?.find((account) => account.id === email.accountId) ?? null}
