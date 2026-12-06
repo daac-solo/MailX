@@ -138,8 +138,16 @@ describe('read and starred changes', () => {
 })
 
 describe('opening a message marks it read', () => {
-  function Harness({ summary, shown, onFlag }: { summary: EmailSummary | null; shown: boolean; onFlag: (e: EmailSummary, f: 'read', w: boolean) => void }) {
-    useMarkOpenedAsRead(summary, shown, onFlag)
+  function Harness({
+    summary, shown, onFlag, delayMs = 0, enabled = true,
+  }: {
+    summary: EmailSummary | null
+    shown: boolean
+    onFlag: (e: EmailSummary, f: 'read', w: boolean) => void
+    delayMs?: number
+    enabled?: boolean | null
+  }) {
+    useMarkOpenedAsRead(summary, shown, onFlag, delayMs, enabled)
     return null
   }
 
@@ -183,6 +191,61 @@ describe('opening a message marks it read', () => {
     await waitFor(() => expect(onFlag).toHaveBeenCalledTimes(2))
     expect(onFlag.mock.calls[1][0].id).toBe('b')
   })
+
+  it('does not mark an open unread message when disabled, even if re-enabled while still open', async () => {
+    const onFlag = vi.fn()
+    const unread = email({ id: 'a' })
+    const { rerender } = render(<Harness summary={unread} shown enabled={false} onFlag={onFlag} />)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(onFlag).not.toHaveBeenCalled()
+    // Re-enabling the preference does not retroactively mark the already-viewed message.
+    rerender(<Harness summary={unread} shown enabled onFlag={onFlag} />)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(onFlag).not.toHaveBeenCalled()
+    // Opening a different unread message afterward marks it read as expected.
+    rerender(<Harness summary={email({ id: 'b' })} shown enabled onFlag={onFlag} />)
+    await waitFor(() => expect(onFlag).toHaveBeenCalledTimes(1))
+    expect(onFlag.mock.calls[0][0].id).toBe('b')
+  })
+
+  it('waits until the preference finishes loading before deciding', async () => {
+    const onFlag = vi.fn()
+    const first = email({ id: 'a' })
+    const { rerender } = render(<Harness summary={first} shown enabled={null} onFlag={onFlag} />)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(onFlag).not.toHaveBeenCalled()
+    rerender(<Harness summary={first} shown enabled={false} onFlag={onFlag} />)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(onFlag).not.toHaveBeenCalled()
+
+    const second = email({ id: 'b' })
+    rerender(<Harness summary={second} shown enabled={null} onFlag={onFlag} />)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(onFlag).not.toHaveBeenCalled()
+    rerender(<Harness summary={second} shown enabled onFlag={onFlag} />)
+    await waitFor(() => expect(onFlag).toHaveBeenCalledTimes(1))
+    expect(onFlag.mock.calls[0][0].id).toBe('b')
+  })
+
+  it('re-evaluates the same unread message after closing and re-opening, and cancels pending timers if disabled', async () => {
+    const onFlag = vi.fn()
+    const unread = email({ id: 'a' })
+    const { rerender } = render(<Harness summary={unread} shown enabled={false} onFlag={onFlag} />)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(onFlag).not.toHaveBeenCalled()
+    // Closing clears the per-opening decision so re-opening after re-enabling marks it read.
+    rerender(<Harness summary={null} shown={false} enabled={false} onFlag={onFlag} />)
+    rerender(<Harness summary={unread} shown enabled onFlag={onFlag} />)
+    await waitFor(() => expect(onFlag).toHaveBeenCalledTimes(1))
+
+    // Disabling while a delayed timer is pending cancels it.
+    const onDelayedFlag = vi.fn()
+    const delayed = email({ id: 'c' })
+    const second = render(<Harness summary={delayed} shown delayMs={40} enabled onFlag={onDelayedFlag} />)
+    second.rerender(<Harness summary={delayed} shown delayMs={40} enabled={false} onFlag={onDelayedFlag} />)
+    await new Promise((resolve) => setTimeout(resolve, 70))
+    expect(onDelayedFlag).not.toHaveBeenCalled()
+  })
 })
 
 describe('toast outlet', () => {
@@ -212,5 +275,42 @@ describe('the open message follows its own flags', () => {
     await act(async () => { await hook.result.current.setFlag(email({ id: 'open-only' }), 'starred', true) })
     const copy = queryClient.getQueryData<typeof detail>([...mailKeys.email('open-only'), 'identity'])!
     expect(copy.summary).toMatchObject({ isStarred: true, pendingChanges: true })
+  })
+
+  it('batches optimistic list updates across pages in one pass without touching unaffected pages', async () => {
+    const first = email({ id: 'mail-1', isRead: false })
+    const second = email({ id: 'mail-2', isRead: false })
+    const untouched = email({ id: 'mail-3', isRead: false })
+    const coverage = { headersComplete: true, bodiesComplete: true, indexedBodies: 0, syncedAfter: null, syncedBefore: null, windowCapped: false, historyReachedEnd: false }
+    const page2: EmailPage = { items: [untouched], nextCursor: null, coverage }
+    const { client, hook, queryClient } = setup(first)
+    queryClient.setQueryData<InfiniteData<EmailPage>>(KEY, {
+      pages: [{ items: [first, second], nextCursor: 'c1', coverage }, page2],
+      pageParams: [null, 'c1'],
+    })
+    client.setFlags.mockResolvedValue({
+      results: [
+        { emailId: 'mail-1', outcome: 'queued', code: null },
+        { emailId: 'mail-2', outcome: 'queued', code: null },
+      ],
+    })
+    const spy = vi.spyOn(queryClient, 'setQueriesData')
+    const settle = vi.fn()
+    await act(async () => {
+      await hook.result.current.setFlags(
+        [first, second].map(({ id, accountId, folderId, isRead, isStarred, archived, localOnly }) => ({
+          id, accountId, folderId, isRead, isStarred, archived, localOnly,
+        })),
+        'read',
+        true,
+        settle,
+      )
+    })
+    const listCalls = spy.mock.calls.filter(([filter]) => JSON.stringify(filter.queryKey) === JSON.stringify(mailKeys.emailLists()))
+    expect(listCalls).toHaveLength(1)
+    const updated = queryClient.getQueryData<InfiniteData<EmailPage>>(KEY)!
+    expect(updated.pages[0].items.map((item) => item.isRead)).toEqual([true, true])
+    expect(updated.pages[1]).toBe(page2)
+    expect(settle).toHaveBeenCalledWith({ done: ['mail-1', 'mail-2'], failed: [] })
   })
 })

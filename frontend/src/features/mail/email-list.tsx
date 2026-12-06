@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ContextMenu as ContextMenuPrimitive } from '@base-ui/react/context-menu'
 import { defaultRangeExtractor, useVirtualizer, type Range } from '@tanstack/react-virtual'
 import { t } from '@/i18n'
@@ -18,7 +18,7 @@ import { dateGroupBoundaries, emailDateGroup, formatGroupedListTime, type DateGr
 import { formatListTime } from './format'
 import { useMinuteClock } from '@/features/now/visit'
 import { resolveSwipeAction, useInboxSwipe, type InboxSwipe } from './inbox-swipe'
-import { EmailCard, type RowClick } from './email-card'
+import { EmailCard, type RowClick, type RowHoverController } from './email-card'
 import { AccountTag } from '@/features/accounts/account-mark'
 import { EmailContextMenuContent } from './email-context-menu'
 import type { EmailMenuCallbacks, MoveMenu, RespondKind } from './email-menu-actions'
@@ -81,6 +81,8 @@ type EmailListProps = Pick<EmailMenuCallbacks, 'onViewContact' | 'onAggregate' |
   accounts: Account[] | null
   loading: boolean
   syncStatus: ListSyncStatus
+  /** The open mailbox is a local folder, which never syncs; its empty copy differs. */
+  localFolderRole?: 'trash' | 'other'
   hasMore: boolean
   loadingMore: boolean
   refreshing: boolean
@@ -97,6 +99,10 @@ type EmailListProps = Pick<EmailMenuCallbacks, 'onViewContact' | 'onAggregate' |
   selectedId: string | null
   /** Row vertical spacing and padding, from the appearance settings. */
   listDensity?: ListDensity
+  /** Draw subtle hairlines between adjacent message rows, from the appearance settings. */
+  listDividers?: boolean
+  /** Show the check that marks a message whose complete original is on this device. */
+  showOfflineMarker?: boolean
   /** Lines of body preview per row, from the appearance settings. */
   previewLines: PreviewLines
   mailboxLabel?: MailboxLabel
@@ -223,7 +229,7 @@ function useSelectionKeys(selection: ListSelection | undefined, actions: Selecti
   }, [exit, selectAll])
 }
 
-function EmailRows({ swipe, moving, contact, initialScrollTop, onScrollOffset, onViewContact, onAggregate, isAggregated, sentView = false, emails, accounts, loading, syncStatus, error, filter, search, hasDateFilter, onDateGroup, indexedBodies = 0, selectedId, listDensity = 'default', previewLines, mailboxLabel, groupByDate = true, weekStartsOn = 'monday', onRequestPreviews, verification, onFlag, onArchive, onDelete, onRemoveLocal, canArchive, onRespond, onSelect, hasMore, loadingMore, refreshing, stale, loadMoreError, onLoadMore, selection, reveal, historyCoverage }: EmailListProps) {
+function EmailRows({ swipe, moving, contact, initialScrollTop, onScrollOffset, onViewContact, onAggregate, isAggregated, sentView = false, emails, accounts, loading, syncStatus, localFolderRole, error, filter, search, hasDateFilter, onDateGroup, indexedBodies = 0, selectedId, listDensity = 'default', listDividers = false, showOfflineMarker = true, previewLines, mailboxLabel, groupByDate = true, weekStartsOn = 'monday', onRequestPreviews, verification, onFlag, onArchive, onDelete, onRemoveLocal, canArchive, onRespond, onSelect, hasMore, loadingMore, refreshing, stale, loadMoreError, onLoadMore, selection, reveal, historyCoverage }: EmailListProps) {
   useTranslation()
   const metrics = DENSITY_METRICS[listDensity]
   const pending = loading && emails.length === 0
@@ -262,6 +268,12 @@ function EmailRows({ swipe, moving, contact, initialScrollTop, onScrollOffset, o
       : t('mail:headersWillAppear')
   const searching = Boolean(search || hasDateFilter)
   const filtered = searching || filter === 'unread'
+  // A local folder has no server to wait for; say what can actually be done there.
+  const localEmpty = localFolderRole === 'trash'
+    ? { title: t('mail:localTrashEmpty'), description: t('mail:localTrashEmptyHint') }
+    : localFolderRole === 'other'
+      ? { title: t('mail:localFolderNoMail'), description: t('mail:localFolderNoMailHint') }
+      : null
   if (emails.length === 0 && !filtered) {
     return (
       <Empty>
@@ -269,9 +281,9 @@ function EmailRows({ swipe, moving, contact, initialScrollTop, onScrollOffset, o
           <EmptyMedia variant="icon">
             <HugeiconsIcon icon={InboxIcon} />
           </EmptyMedia>
-          <EmptyTitle>{syncTitle}</EmptyTitle>
-          <EmptyDescription>{syncDescription}</EmptyDescription>
-          {syncStatus.windowCapped && <EmptyDescription>{t('mail:syncCoverageLimited')}</EmptyDescription>}
+          <EmptyTitle>{localEmpty?.title ?? syncTitle}</EmptyTitle>
+          <EmptyDescription>{localEmpty?.description ?? syncDescription}</EmptyDescription>
+          {!localEmpty && syncStatus.windowCapped && <EmptyDescription>{t('mail:syncCoverageLimited')}</EmptyDescription>}
         </EmptyHeader>
       </Empty>
     )
@@ -285,8 +297,8 @@ function EmailRows({ swipe, moving, contact, initialScrollTop, onScrollOffset, o
           </EmptyMedia>
           <EmptyTitle>{searching ? t('mail:noMatchingMail') : filter === 'unread' ? t('mail:noUnreadMail') : t('mail:noMailYet')}</EmptyTitle>
           <EmptyDescription>{searching ? t('mail:tryAnotherSearch') : t('mail:newMailWillAppear')}</EmptyDescription>
-          {syncStatus.phase !== 'idle' && <EmptyDescription>{syncTitle} {syncDescription}</EmptyDescription>}
-          {syncStatus.windowCapped && <EmptyDescription>{t('mail:syncCoverageLimited')}</EmptyDescription>}
+          {!localEmpty && syncStatus.phase !== 'idle' && <EmptyDescription>{syncTitle} {syncDescription}</EmptyDescription>}
+          {!localEmpty && syncStatus.windowCapped && <EmptyDescription>{t('mail:syncCoverageLimited')}</EmptyDescription>}
         </EmptyHeader>
         {hasDateFilter && historyCoverage && <HistoryCoveragePrompt {...historyCoverage} dateSearch />}
       </Empty>
@@ -294,7 +306,7 @@ function EmailRows({ swipe, moving, contact, initialScrollTop, onScrollOffset, o
   }
   return (
     <VirtualRows
-      sentView={sentView} emails={emails} accounts={accounts} stale={stale} selectedId={selectedId} listDensity={listDensity} previewLines={previewLines} mailboxLabel={mailboxLabel} onRequestPreviews={onRequestPreviews}
+      sentView={sentView} emails={emails} accounts={accounts} stale={stale} selectedId={selectedId} listDensity={listDensity} listDividers={listDividers} showOfflineMarker={showOfflineMarker} previewLines={previewLines} mailboxLabel={mailboxLabel} onRequestPreviews={onRequestPreviews}
       groupByDate={groupByDate} weekStartsOn={weekStartsOn}
       onFlag={onFlag} onArchive={onArchive} onDelete={onDelete} onRemoveLocal={onRemoveLocal} canArchive={canArchive} onRespond={onRespond}
       swipe={swipe} moving={moving}
@@ -360,6 +372,8 @@ type VirtualRowsProps = {
   stale: boolean
   selectedId: string | null
   listDensity: ListDensity
+  listDividers: boolean
+  showOfflineMarker: boolean
   previewLines: PreviewLines
   mailboxLabel?: MailboxLabel
   groupByDate: boolean
@@ -394,7 +408,7 @@ type VirtualRowsProps = {
   moving?: MoveMenu
 } & Pick<EmailMenuCallbacks, 'onViewContact' | 'onAggregate' | 'isAggregated'>
 
-function VirtualRows({ swipe, moving, sentView, emails, accounts, stale, selectedId, listDensity, previewLines, mailboxLabel, groupByDate, weekStartsOn, onRequestPreviews, verification, onFlag, onArchive, onDelete, onRemoveLocal, canArchive, onRespond, hasMore, loadingMore, refreshing, loadMoreError, windowCapped, searchHint, onSelect, onLoadMore, selection, viewingContact, onViewContact, onAggregate, isAggregated, initialScrollTop, onScrollOffset, reveal, historyCoverage, hasDateFilter, onDateGroup }: VirtualRowsProps) {
+function VirtualRows({ swipe, moving, sentView, emails, accounts, stale, selectedId, listDensity, listDividers, showOfflineMarker, previewLines, mailboxLabel, groupByDate, weekStartsOn, onRequestPreviews, verification, onFlag, onArchive, onDelete, onRemoveLocal, canArchive, onRespond, hasMore, loadingMore, refreshing, loadMoreError, windowCapped, searchHint, onSelect, onLoadMore, selection, viewingContact, onViewContact, onAggregate, isAggregated, initialScrollTop, onScrollOffset, reveal, historyCoverage, hasDateFilter, onDateGroup }: VirtualRowsProps) {
   const { i18n } = useTranslation()
   const dates = useDateBoundaries(weekStartsOn)
   const boundaries = groupByDate ? dates : null
@@ -415,10 +429,27 @@ function VirtualRows({ swipe, moving, sentView, emails, accounts, stale, selecte
   const minuteNow = useMinuteClock()
   const now = useMemo(() => new Date(minuteNow), [minuteNow])
   const viewportRef = useRef<HTMLDivElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
   const searchHintRef = useRef<HTMLParagraphElement>(null)
+  const hoveredRowRef = useRef<string | null>(null)
+  const pointerRef = useRef<{ x: number; y: number } | null>(null)
+  const hoverControllers = useRef<Map<string, RowHoverController>>(new Map())
   const dateLayout = groupByDate ? `${weekStartsOn}:${dates.today}` : ''
   const scrollAnchor = useRef<{ layout: string; id: string; index: number; position: number } | null>(null)
   const [focusedId, setFocusedId] = useState<string | null>(null)
+  const registerHover = useCallback((emailId: string, controller: RowHoverController | null) => {
+    if (controller) hoverControllers.current.set(emailId, controller)
+    else hoverControllers.current.delete(emailId)
+  }, [])
+  const onPointerHoverStart = useCallback((emailId: string, point: { x: number; y: number }) => {
+    pointerRef.current = point
+    const previous = hoveredRowRef.current
+    if (previous && previous !== emailId) hoverControllers.current.get(previous)?.leaveFromShift()
+    hoveredRowRef.current = emailId
+  }, [])
+  const onPointerHoverEnd = useCallback((emailId: string) => {
+    if (hoveredRowRef.current === emailId) hoveredRowRef.current = null
+  }, [])
   // One right-click menu serves the whole list. The snapshot outlives the open
   // state so the closing animation keeps its content.
   const [menu, setMenu] = useState<{ email: EmailSummary; open: boolean } | null>(null)
@@ -510,11 +541,40 @@ function VirtualRows({ swipe, moving, sentView, emails, accounts, stale, selecte
     if (index !== undefined) virtualizer.scrollToIndex(index, { align: 'auto' })
   }, [reveal, virtualizer])
 
+  // When a hovered row leaves or moves in the list (delete, archive, mark read in Unread,
+  // sync), hand hover to whichever email row shifted under the stationary pointer.
+  const selectionActive = Boolean(selection?.active)
+  useLayoutEffect(() => {
+    const previous = hoveredRowRef.current
+    if (!previous) return
+    if (stale || selectionActive || menuOpenId !== null) {
+      hoverControllers.current.get(previous)?.leaveFromShift()
+      hoveredRowRef.current = null
+      return
+    }
+    const point = pointerRef.current
+    const list = listRef.current
+    if (!point || !list) return
+    const next = emailAtPoint(list, point, rows)
+    if (next === undefined) {
+      if (!rowIndexes.has(previous)) hoveredRowRef.current = null
+      return
+    }
+    if (next === previous) return
+    hoverControllers.current.get(previous)?.leaveFromShift()
+    hoveredRowRef.current = next
+    if (next !== null) hoverControllers.current.get(next)?.enterFromShift()
+  }, [rows, rowIndexes, stale, selectionActive, menuOpenId])
+
   // Report the scroll offset so the caller can come back to it later.
   useEffect(() => {
     const viewport = viewportRef.current
-    if (!viewport || !onScrollOffset) return
-    const onScroll = () => onScrollOffset(viewport.scrollTop)
+    if (!viewport) return
+    const onScroll = () => {
+      onScrollOffset?.(viewport.scrollTop)
+      const hovered = hoveredRowRef.current
+      if (hovered && !hoverControllers.current.has(hovered)) hoveredRowRef.current = null
+    }
     viewport.addEventListener('scroll', onScroll, { passive: true })
     return () => viewport.removeEventListener('scroll', onScroll)
   }, [onScrollOffset])
@@ -588,6 +648,13 @@ function VirtualRows({ swipe, moving, sentView, emails, accounts, stale, selecte
     else selection.toggle(email)
   }
 
+  const isRowHighlighted = (target: Extract<ListRow, { email: EmailSummary }>) => {
+    const { email } = target
+    if (email.id === menuOpenId) return true
+    if (selection?.active) return !email.senderGroup && selection.isSelected(email.id)
+    return !email.senderGroup && email.id === selectedId
+  }
+
   return (
     <ScrollArea
       viewportRef={viewportRef}
@@ -604,6 +671,7 @@ function VirtualRows({ swipe, moving, sentView, emails, accounts, stale, selecte
         onOpenChange={(open) => setMenu((current) => current && { ...current, open })}
       >
         <ContextMenuPrimitive.Trigger
+          ref={listRef}
           role="list"
           aria-label={t('mail:messageList')}
           aria-busy={stale || undefined}
@@ -612,6 +680,18 @@ function VirtualRows({ swipe, moving, sentView, emails, accounts, stale, selecte
             'relative px-3 transition-opacity duration-150',
             stale && 'pointer-events-none opacity-50',
           )}
+          onMouseMove={(event) => {
+            pointerRef.current = { x: event.clientX, y: event.clientY }
+          }}
+          onMouseDownCapture={(event) => {
+            pointerRef.current = { x: event.clientX, y: event.clientY }
+          }}
+          onMouseLeave={() => {
+            pointerRef.current = null
+            const previous = hoveredRowRef.current
+            hoveredRowRef.current = null
+            if (previous) hoverControllers.current.get(previous)?.leaveFromShift()
+          }}
           onFocus={(event) => {
             const element = (event.target as HTMLElement).closest<HTMLElement>('[data-index]')
             const row = element ? rows[Number(element.dataset.index)] : undefined
@@ -654,37 +734,56 @@ function VirtualRows({ swipe, moving, sentView, emails, accounts, stale, selecte
               )
             }
             const { email, position, group, startsGroup } = row
+            const nextRow = rows[item.index + 1]
+            const showDivider = listDividers && Boolean(nextRow && 'email' in nextRow)
+            const dividerHidden = showDivider && nextRow && 'email' in nextRow
+              ? isRowHighlighted(row) || isRowHighlighted(nextRow)
+              : false
             return (
-              <EmailCard
-                key={item.key}
-                ref={virtualizer.measureElement}
-                index={item.index}
-                position={position}
-                count={emails.length}
-                style={style}
-                email={email}
-                timeLabel={group && boundaries
-                  ? formatGroupedListTime(email.receivedAt, group, boundaries, i18n.resolvedLanguage ?? 'zh-CN', now)
-                  : formatListTime(email.receivedAt, now)}
-                dateGroupLabel={startsGroup && group ? t(DATE_GROUP_LABELS[group]) : undefined}
-                sentView={sentView}
-                account={accounts?.find((account) => account.id === email.accountId) ?? null}
-                selected={!email.senderGroup && email.id === selectedId}
-                listDensity={listDensity}
-                previewLines={previewLines}
-                mailboxLabel={mailboxLabel}
-                onFlag={onFlag}
-                onArchive={onArchive}
-                onDelete={onDelete}
-                onRemoveLocal={onRemoveLocal}
-                canArchive={canArchive}
-                verification={verification}
-                selectionMode={selection?.active ?? false}
-                picked={selection?.isSelected(email.id) ?? false}
-                swipes={swipeEnabled ? { left: swipeAction(email, 'left'), right: swipeAction(email, 'right') } : undefined}
-                menuOpen={email.id === menuOpenId}
-                onSelect={(intent) => clickRow(email, intent)}
-              />
+              <Fragment key={item.key}>
+                <EmailCard
+                  ref={virtualizer.measureElement}
+                  index={item.index}
+                  position={position}
+                  count={emails.length}
+                  style={style}
+                  email={email}
+                  timeLabel={group && boundaries
+                    ? formatGroupedListTime(email.receivedAt, group, boundaries, i18n.resolvedLanguage ?? 'zh-CN', now)
+                    : formatListTime(email.receivedAt, now)}
+                  dateGroupLabel={startsGroup && group ? t(DATE_GROUP_LABELS[group]) : undefined}
+                  sentView={sentView}
+                  account={accounts?.find((account) => account.id === email.accountId) ?? null}
+                  selected={!email.senderGroup && email.id === selectedId}
+                  listDensity={listDensity}
+                  previewLines={previewLines}
+                  mailboxLabel={mailboxLabel}
+                  showOfflineMarker={showOfflineMarker}
+                  onFlag={onFlag}
+                  onArchive={onArchive}
+                  onDelete={onDelete}
+                  onRemoveLocal={onRemoveLocal}
+                  canArchive={canArchive}
+                  verification={verification}
+                  selectionMode={selection?.active ?? false}
+                  picked={selection?.isSelected(email.id) ?? false}
+                  swipes={swipeEnabled ? { left: swipeAction(email, 'left'), right: swipeAction(email, 'right') } : undefined}
+                  menuOpen={email.id === menuOpenId}
+                  registerHover={registerHover}
+                  onPointerHoverStart={onPointerHoverStart}
+                  onPointerHoverEnd={onPointerHoverEnd}
+                  onSelect={(intent) => clickRow(email, intent)}
+                />
+                {showDivider && (
+                  <div
+                    aria-hidden="true"
+                    data-slot="mail-list-divider"
+                    data-hidden={dividerHidden ? '' : undefined}
+                    style={{ transform: `translateY(${Math.round(item.end) + Math.floor(metrics.rowGap / 2)}px)` }}
+                    className="mail-list-divider pointer-events-none absolute inset-x-5 h-px"
+                  />
+                )}
+              </Fragment>
             )
           })}
         </ContextMenuPrimitive.Trigger>
@@ -729,6 +828,15 @@ function VirtualRows({ swipe, moving, sentView, emails, accounts, stale, selecte
       )}
     </ScrollArea>
   )
+}
+
+function emailAtPoint(list: HTMLElement, point: { x: number; y: number }, rows: ListRow[]): string | null | undefined {
+  if (typeof document.elementFromPoint !== 'function') return undefined
+  const hit = document.elementFromPoint(point.x, point.y)
+  if (!hit || !list.contains(hit)) return null
+  const item = hit.closest<HTMLElement>('[data-index]')
+  const row = item ? rows[Number(item.dataset.index)] : undefined
+  return row && 'email' in row ? row.email.id : null
 }
 
 function HistoryCoveragePrompt({ dateSearch, ...historyCoverage }: HistoryCoveragePrompt & { dateSearch?: boolean }) {

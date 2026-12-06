@@ -52,6 +52,7 @@ mod draft_bodies;
 mod ews_discovery;
 pub use ews_discovery::{DiscoverEwsSettings, EwsDiscoveryStatus, EwsSettingsDiscovery};
 mod flags;
+mod local_files;
 mod oauth;
 mod organize;
 mod overview;
@@ -379,7 +380,10 @@ impl MailxCore {
         &self,
         request: crate::SaveIdentityRequest,
     ) -> Result<Vec<crate::SenderIdentity>, AppError> {
-        self.accounts()?.identity_save(request)
+        let account_id = request.account_id.clone();
+        let identities = self.accounts()?.identity_save(request)?;
+        self.outbox.wake(&account_id);
+        Ok(identities)
     }
 
     pub fn identity_save_primary(
@@ -390,8 +394,20 @@ impl MailxCore {
     }
 
     pub fn identity_delete(&self, id: &str) -> Result<Vec<crate::SenderIdentity>, AppError> {
-        let identities = self.accounts()?.identity_delete(id)?;
+        let (account_id, identities) = {
+            let mut accounts = self.accounts()?;
+            let account_id = accounts
+                .identities_of(&[])?
+                .into_iter()
+                .find(|identity| identity.id.as_deref() == Some(id))
+                .map(|identity| identity.account_id);
+            let identities = accounts.identity_delete(id)?;
+            (account_id, identities)
+        };
         self.verification.invalidate_identity(id);
+        if let Some(account_id) = account_id {
+            self.outbox.wake(&account_id);
+        }
         Ok(identities)
     }
 
@@ -540,6 +556,34 @@ impl MailxCore {
 
     pub fn mail_folders(&self, account_id: &str) -> Result<Vec<Folder>, AppError> {
         self.accounts()?.mail_folders(account_id)
+    }
+
+    /// Creates a folder in the local container, which is created on demand.
+    pub fn create_local_folder(
+        &self,
+        name: &str,
+        parent_id: Option<&str>,
+    ) -> Result<Folder, AppError> {
+        let folder = self.accounts()?.create_local_folder(name, parent_id)?;
+        // The first local folder also creates the container, after launch. Give
+        // it its write-back loop now so deletions made in this session run when
+        // their undo window closes instead of waiting for the next start.
+        self.sync.restart(&folder.account_id);
+        Ok(folder)
+    }
+
+    /// Renames a user-created local folder.
+    pub fn rename_local_folder(&self, folder_id: &str, name: &str) -> Result<Folder, AppError> {
+        self.accounts()?.rename_local_folder(folder_id, name)
+    }
+
+    /// Deletes a local folder after moving its mail into the container's
+    /// Trash; only emptying Trash deletes it for good.
+    pub fn delete_local_folder(
+        &self,
+        folder_id: &str,
+    ) -> Result<crate::mail::LocalFolderDeletion, AppError> {
+        self.accounts()?.delete_local_folder(folder_id)
     }
 
     pub fn list_emails(&self, query: &EmailListQuery) -> Result<EmailPage, AppError> {
@@ -775,6 +819,44 @@ impl MailxCore {
         let account_id = self.accounts()?.cancel_move(batch_id)?;
         self.sync.changes_waiting(&account_id);
         Ok(())
+    }
+
+    /// Copies complete messages into a local folder. A body that is not cached
+    /// is downloaded whole first, so the copy keeps the original MIME with all
+    /// its attachments and inline images. With `delete_original`, the originals
+    /// are deleted after the copies exist (five-second undo); mail already in
+    /// Trash is refused with `confirmationRequired` because that would be a
+    /// permanent deletion.
+    pub async fn save_emails_to_local(
+        &self,
+        email_ids: &[String],
+        target_folder_id: &str,
+        delete_original: bool,
+    ) -> Result<crate::mail::LocalFolderSave, AppError> {
+        if email_ids.is_empty() || email_ids.len() > 500 {
+            return Err(AppError::new(ErrorCode::Validation));
+        }
+        if delete_original {
+            let roles = self.accounts()?.message_folder_roles(email_ids)?;
+            if roles.iter().any(|role| role == "trash") {
+                return Err(AppError::new(ErrorCode::ConfirmationRequired));
+            }
+        }
+        for id in email_ids {
+            self.bodies.fetch(id.clone()).await?;
+        }
+        let copied_ids = self
+            .accounts()?
+            .copy_messages_to_local(email_ids, target_folder_id)?;
+        let deletion = if delete_original {
+            Some(self.delete_emails(email_ids, false)?)
+        } else {
+            None
+        };
+        Ok(crate::mail::LocalFolderSave {
+            copied_ids,
+            deletion,
+        })
     }
 
     /// Archives inbox emails on this device only; nothing is sent to the
@@ -1193,9 +1275,13 @@ impl MailxCore {
     ) -> Result<OutboxItem, AppError> {
         // The store lock is held to read the draft and again to commit; reading
         // attachment blobs and building the MIME happen in between, without it.
-        let plan =
-            self.accounts()?
-                .prepare_send_scoped(&request, undo_send_seconds, allowed_accounts)?;
+        let now = self.outbox.now();
+        let plan = self.accounts()?.prepare_send_scoped(
+            &request,
+            undo_send_seconds,
+            now,
+            allowed_accounts,
+        )?;
         let (item, locked) = match plan {
             SendPlan::Replay(item) => (*item, None),
             SendPlan::Build(build) => {
@@ -1274,6 +1360,48 @@ impl MailxCore {
             self.events.emit(&CoreEvent::DraftChanged(draft));
         }
         Ok(())
+    }
+
+    /// Atomically deletes an unsent (`queued` or `failed`) outbox item together
+    /// with its draft (and that draft's dead sends). Fails with `alreadySending`
+    /// if the worker already started submitting it.
+    pub fn outbox_delete(&self, id: &str) -> Result<(), AppError> {
+        let (draft, wake_account) = self.accounts()?.outbox_delete(id, self.outbox.now())?;
+        if let Some(draft) = draft {
+            self.events.emit(&CoreEvent::DraftChanged(draft));
+        }
+        if let Some(account_id) = wake_account {
+            self.outbox.wake(&account_id);
+        }
+        Ok(())
+    }
+
+    /// Sends a `queued` item immediately, clearing any scheduled send time and
+    /// rewriting the frozen MIME `Date` header to `now` when the item has not
+    /// yet been attempted.
+    pub fn outbox_send_now(&self, id: &str) -> Result<OutboxItem, AppError> {
+        let (_, snapshot) = self.accounts()?.outbox_send_now_snapshot(id)?;
+        let now = self.outbox.now();
+        let rewritten = match snapshot {
+            Some((blob, blobs)) => {
+                let bytes = blobs.read(&blob)?;
+                let updated = crate::smtp::message::replace_date_header(
+                    &bytes,
+                    crate::smtp::message::local_at(now),
+                );
+                Some(blobs.put(&updated)?)
+            }
+            None => None,
+        };
+        let item =
+            self.accounts()?
+                .outbox_commit_send_now(id, rewritten.as_ref(), self.outbox.now())?;
+        self.outbox.shared.announce(vec![Changed {
+            item: item.clone(),
+            draft: None,
+        }]);
+        self.outbox.wake(&item.account_id);
+        Ok(item)
     }
 
     /// Deletes a local Sent copy (`local-sent:` id) from this device: the item
@@ -1526,6 +1654,20 @@ mod tests {
 
     fn create(core: &MailxCore, port: u16) -> Account {
         core.create_account(create_request(port)).unwrap()
+    }
+
+    #[test]
+    fn local_folder_creation_starts_the_container_worker() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let directory = TempDir::new().unwrap();
+        let (core, _events) = open(&directory, &runtime);
+        let folder = core.create_local_folder("资料", None).unwrap();
+        let states = core.sync.states();
+        assert_eq!(states.len(), 1);
+        assert_eq!(states[0].account_id, folder.account_id);
+        // The container has no server to sync; its worker only drains the local
+        // deletion queue, so the account starts idle instead of "syncing".
+        assert_eq!(states[0].phase, SyncPhase::Idle);
     }
 
     #[test]

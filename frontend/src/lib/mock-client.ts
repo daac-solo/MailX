@@ -107,7 +107,7 @@ export type MockClientOptions = {
   /** Time from the end of the undo window to `sending`, and from `sending` to `accepted`. Default 600 ms each. */
   sendStepMs?: number
   /** Browser preview only: called when the main window "opens" a composer, e.g. to open a tab for it. */
-  onOpenComposer?: (draft: Draft, fresh: boolean) => void
+  onOpenComposer?: (draft: Draft, fresh: boolean, scheduledAt?: string | null) => void
   /**
    * Browser preview only: a composer tab starts with an empty mock, so it asks here for the draft
    * its URL names. Return `null` and the mock makes a blank draft with that id.
@@ -141,6 +141,34 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     ? [[emails[index].summary.id, seed.verificationCode] as const] : []))
   const sentCopiesListeners = new Set<(change: import('@/generated/accounts').SentCopiesChanged) => void>()
   const folders = accounts.flatMap((account) => buildFolders(account.id, emails, dataset.customFolders))
+  /** The local container, created the first time a local folder needs it. */
+  const localAccount = (): Account => {
+    const existing = accounts.find((account) => account.authentication.kind === 'local')
+    if (existing) return existing
+    const timestamp = new Date().toISOString()
+    const account: Account = {
+      id: 'local', revision: 1, displayName: 'Local Folders', color: null, senderName: null, useProviderIcon: false,
+      syncWindow: null, emailAddress: '', providerId: null, mailboxSourceId: 'local',
+      authentication: { kind: 'local' }, route: { kind: 'inherit' }, routeRevision: 1, defaultRouteRevision: null,
+      connectionStatus: 'unverified', createdAt: timestamp, updatedAt: timestamp, backend: 'local',
+    }
+    accounts.push(account)
+    folders.push({
+      id: 'local-trash', accountId: account.id, parentId: null, name: 'Trash', role: 'trash', origin: 'local',
+      selectable: true, countsKnown: true, unreadCount: 0, totalCount: 0, archivedCount: 0, archivedUnreadCount: 0,
+    })
+    return account
+  }
+  const cleanLocalFolderName = (name: string) => {
+    const clean = name.trim()
+    if (!clean || [...clean].length > 255 || [...clean].some((character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127)) {
+      throw new MailxClientError({ code: 'validation', message: '文件夹名称不能为空。', field: null })
+    }
+    return clean
+  }
+  const localFolderWithName = (accountId: string, parentId: string | null, name: string, except?: string) =>
+    folders.find((folder) => folder.accountId === accountId && folder.origin === 'local'
+      && (folder.parentId ?? null) === parentId && folder.name.toLowerCase() === name.toLowerCase() && folder.id !== except)
   // A stored settings file that opens on the inbox (the app default is the Now page): the workbench tests start from the list.
   let settings: import('@/generated/accounts').SettingsSnapshot = { effectiveLocale: cachedLanguage().effectiveLocale, revision: 1, settings: { general: { language: cachedLanguage().language, autoUpdate: true, closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox', downloadDirectory: null, askDownloadLocation: true }, mail: DEFAULT_MAIL_SETTINGS, appearance: cachedAppearance(), security: { remoteImages: 'ask' as const, senderAvatars: false }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window' }, mcp: { enabled: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: 'microsoftFree', microsoftRegion: '', route: { kind: 'direct' }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, consentedProvider: null, consentedAi: null } }, stored: true, recovered: false }
 
@@ -153,7 +181,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           ['appearance', 'security', 'layout', 'notifications', 'compose'].every((key) =>
             typeof value.settings[key as keyof typeof value.settings] === 'object')) {
         // Like the core, fields a stored copy lacks (saved by an older preview) take their defaults.
-        settings = { ...value, settings: { ...value.settings, mail: { autoCopyVerificationCodes: value.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: value.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: value.settings.mail?.syncWindow ?? 'days30', detectActionItems: value.settings.mail?.detectActionItems !== false, swipeLeft: value.settings.mail?.swipeLeft ?? 'archive', swipeRight: value.settings.mail?.swipeRight ?? 'read' }, translation: value.settings.translation ?? settings.settings.translation,
+        settings = { ...value, settings: { ...value.settings, mail: { autoCopyVerificationCodes: value.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: value.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: value.settings.mail?.syncWindow ?? 'days30', detectActionItems: value.settings.mail?.detectActionItems !== false, swipeLeft: value.settings.mail?.swipeLeft ?? 'archive', swipeRight: value.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: value.settings.mail?.autoMarkAsRead !== false }, translation: value.settings.translation ?? settings.settings.translation,
           assistant: { ...settings.settings.assistant, ...value.settings.assistant },
           now: { ...DEFAULT_NOW, ...value.settings.now },
           layout: { ...DEFAULT_LAYOUT, ...value.settings.layout,
@@ -468,7 +496,9 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     { id: 'openai', name: 'OpenAI', protocol: 'openaiCompatible', baseUrl: 'https://api.openai.com/v1', builtIn: true },
     { id: 'anthropic', name: 'Anthropic', protocol: 'anthropic', baseUrl: 'https://api.anthropic.com/v1', builtIn: true },
     { id: 'deepseek', name: 'DeepSeek', protocol: 'openaiCompatible', baseUrl: 'https://api.deepseek.com', builtIn: true },
+    { id: 'xai', name: 'xAI', protocol: 'openaiCompatible', baseUrl: 'https://api.x.ai/v1', builtIn: true },
     { id: 'ollama', name: 'Ollama', protocol: 'openaiCompatible', baseUrl: 'http://localhost:11434/v1', builtIn: true, local: true },
+    { id: 'magpie', name: 'Magpie', protocol: 'openaiCompatible', baseUrl: 'http://127.0.0.1:3425/v1', builtIn: true, local: true },
     { id: 'groq', name: 'Groq', protocol: 'openaiCompatible', baseUrl: 'https://api.groq.com/openai/v1', builtIn: false },
     { id: 'mistral', name: 'Mistral', protocol: 'openaiCompatible', baseUrl: 'https://api.mistral.ai/v1', builtIn: false },
   ]
@@ -812,6 +842,9 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       const account = accounts.find((row) => row.id === accountId)
       if (!account) throw notFound()
       if (account.revision !== expectedRevision) throw new MailxClientError({ code: 'conflict', message: '配置已被修改，请重新加载后重试。', field: null })
+      if (account.authentication.kind === 'local') {
+        throw new MailxClientError({ code: 'unsupported', message: '', field: null })
+      }
       if (account.authentication.kind === 'ewsNtlm') {
         const unused = { status: 'failed' as const, stage: 'configuration' as const, code: 'unsupported' as const }
         return { accountId, revision: account.revision, imap: unused, smtp: unused, ews: verifyCredential(account.authentication.credential.passwordConfigured, account.authentication.credential.trust) }
@@ -950,6 +983,94 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     },
     onAccountRemoved(listener) { removalListeners.add(listener); return () => { removalListeners.delete(listener) } },
     listFolders: async (accountId) => structuredClone(folders.filter((folder) => folder.accountId === accountId)),
+    async createLocalFolder(name, parentId = null) {
+      const clean = cleanLocalFolderName(name)
+      const account = localAccount()
+      if (parentId != null) {
+        const parent = folders.find((folder) => folder.id === parentId && folder.accountId === account.id
+          && folder.origin === 'local' && folder.selectable && folder.role !== 'trash')
+        if (!parent) throw new MailxClientError({ code: 'validation', message: '父文件夹不存在。', field: null })
+      }
+      if (localFolderWithName(account.id, parentId, clean)) {
+        throw new MailxClientError({ code: 'validation', message: '同一位置已有同名文件夹。', field: null })
+      }
+      const folder: Folder = {
+        id: `local-${crypto.randomUUID()}`, accountId: account.id, parentId, name: clean, role: 'other', origin: 'local',
+        selectable: true, countsKnown: true, unreadCount: 0, totalCount: 0, archivedCount: 0, archivedUnreadCount: 0,
+      }
+      folders.push(folder)
+      return structuredClone(folder)
+    },
+    async renameLocalFolder(folderId, name) {
+      const clean = cleanLocalFolderName(name)
+      const folder = folders.find((row) => row.id === folderId && row.origin === 'local')
+      if (!folder) throw notFound()
+      if (folder.role !== 'other') throw new MailxClientError({ code: 'unsupported', message: '这个文件夹不能重命名。', field: null })
+      if (localFolderWithName(folder.accountId, folder.parentId ?? null, clean, folder.id)) {
+        throw new MailxClientError({ code: 'validation', message: '同一位置已有同名文件夹。', field: null })
+      }
+      folder.name = clean
+      return structuredClone(folder)
+    },
+    async deleteLocalFolder(folderId) {
+      const folder = folders.find((row) => row.id === folderId && row.origin === 'local')
+      if (!folder) throw notFound()
+      if (folder.role !== 'other') throw new MailxClientError({ code: 'unsupported', message: '这个文件夹不能删除。', field: null })
+      const trash = folders.find((row) => row.accountId === folder.accountId && row.role === 'trash' && row.origin === 'local')
+      if (!trash) throw new MailxClientError({ code: 'unsupported', message: '没有可用的已删除文件夹。', field: null })
+      const subtree = new Set([folder.id])
+      for (let changed = true; changed;) {
+        changed = false
+        for (const row of folders) {
+          if (row.parentId && subtree.has(row.parentId) && !subtree.has(row.id)) {
+            subtree.add(row.id)
+            changed = true
+          }
+        }
+      }
+      const moved = emails.filter((email) => subtree.has(email.summary.folderId))
+      for (const email of moved) email.summary.folderId = trash.id
+      if (moved.length > 0) {
+        trash.totalCount += moved.length
+        trash.unreadCount += moved.filter((email) => !email.summary.isRead).length
+      }
+      for (const id of subtree) {
+        const index = folders.findIndex((row) => row.id === id)
+        if (index >= 0) folders.splice(index, 1)
+      }
+      return { folderId, movedMessages: moved.length, trashFolderId: trash.id }
+    },
+    async saveEmailsToLocal(emailIds, targetFolderId, deleteOriginal) {
+      const target = folders.find((folder) => folder.id === targetFolderId)
+      if (!target) throw notFound()
+      if (target.origin !== 'local' || !target.selectable || target.role !== 'other') {
+        throw new MailxClientError({ code: 'validation', message: '不能保存到这个文件夹。', field: null })
+      }
+      const picked = [...new Set(emailIds)]
+      const sources = picked.map((id) => emails.find((row) => row.summary.id === id && !row.summary.localOnly))
+      if (sources.some((row) => row === undefined)) throw notFound()
+      const copiedIds: string[] = []
+      for (const source of sources as EmailDetail[]) {
+        const copy = structuredClone(source)
+        copy.summary = {
+          ...copy.summary, id: crypto.randomUUID(), accountId: target.accountId, folderId: target.id,
+          localOnly: true, archived: false,
+        }
+        emails.push(copy)
+        copiedIds.push(copy.summary.id)
+        target.totalCount += 1
+        if (!copy.summary.isRead) target.unreadCount += 1
+      }
+      // The browser preview keeps the originals; the core schedules their deletion
+      // behind the undo window.
+      void deleteOriginal
+      return { copiedIds, deletion: null }
+    },
+    // Native file dialogs and the local filesystem belong to the desktop host.
+    async importLocalMessages() { return null },
+    async undoLocalImport() { return 0 },
+    async exportLocalMessage() { return 'cancelled' as const },
+    async exportLocalFolder() { return 'cancelled' as const },
     listSyncStates: async () =>
       accounts.map((account) => ({
         accountId: account.id, mailboxSourceId: account.mailboxSourceId, generation: 1, sequence: 1, folderRevision: 1,
@@ -1445,6 +1566,8 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     bodyLinks: async (_emailId, documentToken) => ({ documentToken, links: [] }),
     requestLink: async () => { throw notFound() },
     openLink: async () => { throw notFound() },
+    copyLink: async () => undefined,
+    openContextLink: async () => undefined,
     onLinkRequest: () => () => undefined,
     getCalendarItems: async () => [],
     listDocumentActions: async (_emailId, documentToken) => ({ documentToken, items: [] }),
@@ -1537,7 +1660,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       return clone(draft)
     },
     async listDrafts(accountId = null) {
-      return [...drafts.values()].filter((d) => !accountId || d.accountId === accountId)
+      return [...drafts.values()].filter((d) => (!accountId || d.accountId === accountId) && !lockedDrafts.has(d.id))
         .filter((d) => d.to.length + d.cc.length + d.bcc.length > 0 || d.attachments.some((a) => !a.inline && !a.fromTemplate) || ((d.subject.trim() !== '' || d.bodyText.trim() !== '' || templateFiles(d) > 0) && !(d.kind === 'new' && draftIsUntouched(d.subject, d.bodyHtml, d.untouchedFingerprint, templateFiles(d)))))
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id)).map(summary)
     },
@@ -1896,12 +2019,18 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     },
     async attachmentPolicy() { return { maxTotalBytes: MOCK_ATTACHMENT_LIMIT, maxCount: 20, serverLimitMb: 10 } },
     onFilesDropped: () => () => undefined,
-    async queueSend({ draftId, expectedRevision, clientMutationId }) {
+    async queueSend({ draftId, expectedRevision, clientMutationId, scheduledAt }) {
       const draft = requireDraft(draftId)
       const again = outbox.byMutation(clientMutationId)
       if (again) return clone(again)
       if (lockedDrafts.has(draftId)) throw new MailxClientError({ code: 'draftLocked', message: '草稿已进入发送队列，不能修改。', field: null })
       if (draft.revision !== expectedRevision) throw new MailxClientError({ code: 'conflict', message: '草稿已被修改，请重新加载后重试。', field: null })
+      if (scheduledAt != null) {
+        const ts = Date.parse(scheduledAt)
+        if (Number.isNaN(ts) || ts <= Date.now()) {
+          throw new MailxClientError({ code: 'validation', message: '定时发送时间必须在当前时间之后。', field: 'scheduledAt' })
+        }
+      }
       if (draft.attachments.reduce((sum, a) => sum + a.size, 0) > MOCK_ATTACHMENT_LIMIT) throw new MailxClientError({ code: 'attachmentTooLarge', message: '附件总大小超过 20 MB。', field: null })
       if (draft.attachments.length > 20) throw new MailxClientError({ code: 'tooManyAttachments', message: '附件最多 20 个。', field: null })
       const recipients = [...new Map([...draft.to, ...draft.cc, ...draft.bcc].map((entry) => [entry.address.toLowerCase(), entry])).values()]
@@ -1918,6 +2047,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         recipients: recipients.slice(0, 3).map((r) => r.address), recipientCount: recipients.length,
         copyFolder: writeCopy ? sender.sentFolder ?? defaultSentFolder(draft.accountId) : undefined,
         undoMs: settings.settings.compose.undoSendSeconds * 1000,
+        scheduledAt: scheduledAt ?? null,
         simulate: simulatedOutcome(recipients.map((r) => r.address)),
       }))
     },
@@ -1934,6 +2064,21 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       outbox.dropDead(draft.id)
       announceDraft({ draftId: draft.id, accountId: draft.accountId, change: 'deleted' })
     },
+    async deleteOutbox(id) {
+      const item = outbox.require(id)
+      if (item.state === 'sending') throw new MailxClientError({ code: 'alreadySending', message: '已经开始发送，无法删除。', field: null })
+      if (item.state === 'queued') {
+        outbox.cancelSilent(id)
+        if (item.draftId) lockedDrafts.delete(item.draftId)
+      } else if (item.state !== 'failed') throw new MailxClientError({ code: 'conflict', message: '当前状态不能删除。', field: null })
+      if (item.draftId && lockedDrafts.has(item.draftId)) throw new MailxClientError({ code: 'draftLocked', message: '草稿已进入发送队列，不能修改。', field: null })
+      const draft = item.draftId ? drafts.get(item.draftId) : undefined
+      if (!draft) { outbox.remove(id); return }
+      drafts.delete(draft.id)
+      outbox.dropDead(draft.id)
+      announceDraft({ draftId: draft.id, accountId: draft.accountId, change: 'deleted' })
+    },
+    async sendOutboxNow(id) { return clone(outbox.sendNow(id)) },
     async removeLocalCopy(emailId) {
       const index = emails.findIndex((row) => row.summary.id === emailId)
       if (index < 0) throw notFound()
@@ -1944,9 +2089,9 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     async retryOutboxNow(id) { return clone(outbox.retryNow(id)) },
     async retrySentCopy(id) { return clone(outbox.retryCopy(id)) },
     async resolveUnknown(request) { return clone(outbox.resolve(request.id, request.resolution)) },
-    async openComposer(draftId, fresh = false) {
+    async openComposer(draftId, fresh = false, scheduledAt = null) {
       const draft = clone(requireDraft(draftId))
-      options.onOpenComposer?.(draft, fresh)
+      options.onOpenComposer?.(draft, fresh, scheduledAt)
     },
     // The preview's composer tabs cannot be brought forward, so none counts as open.
     async focusComposer() { return false },
@@ -2038,7 +2183,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           const next = JSON.parse(event.newValue) as typeof settings
           if (typeof next.revision === 'number' && next.revision > settings.revision &&
               (next.effectiveLocale === 'en' || next.effectiveLocale === 'zh-CN') && next.settings?.general) {
-            settings = { ...next, settings: { ...next.settings, mail: { autoCopyVerificationCodes: next.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: next.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: next.settings.mail?.syncWindow ?? 'days30', detectActionItems: next.settings.mail?.detectActionItems !== false, swipeLeft: next.settings.mail?.swipeLeft ?? 'archive', swipeRight: next.settings.mail?.swipeRight ?? 'read' }, now: { ...DEFAULT_NOW, ...next.settings.now } } }
+            settings = { ...next, settings: { ...next.settings, mail: { autoCopyVerificationCodes: next.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: next.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: next.settings.mail?.syncWindow ?? 'days30', detectActionItems: next.settings.mail?.detectActionItems !== false, swipeLeft: next.settings.mail?.swipeLeft ?? 'archive', swipeRight: next.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: next.settings.mail?.autoMarkAsRead !== false }, now: { ...DEFAULT_NOW, ...next.settings.now } } }
             listener({ revision: settings.revision })
           }
         } catch { /* Ignore an invalid preview cache. */ }
@@ -2294,10 +2439,10 @@ function accountFromConfig(id: string, revision: number, config: AccountConfigIn
     emailAddress: config.emailAddress,
     providerId: config.providerId,
     mailboxSourceId: `mock-${id}`,
-    ...('ews' in config ? { backend: 'ews' as const, ews: config.ews } : { imap: config.imap, smtp: config.smtp }),
-    authentication: 'ews' in config ? { kind: 'ewsNtlm', credential: auth('ews') } : separate
+    ...('ews' in config ? { backend: 'ews' as const, ews: config.ews } : 'imap' in config ? { imap: config.imap, smtp: config.smtp } : { backend: 'local' as const }),
+    authentication: 'ews' in config ? { kind: 'ewsNtlm', credential: auth('ews') } : 'imap' in config ? (separate
       ? { kind: 'password', mode: 'separate', imap: auth('imap'), smtp: auth('smtp') }
-      : { kind: 'password', mode: 'shared', imap: auth('shared'), smtp: auth('shared') },
+      : { kind: 'password', mode: 'shared', imap: auth('shared'), smtp: auth('shared') }) : { kind: 'local' },
     route,
     routeRevision: 1,
     defaultRouteRevision: null,
@@ -2386,7 +2531,7 @@ function buildFolders(accountId: string, emails: EmailDetail[], customFolders: C
       unreadCount: inFolder.filter((email) => !email.summary.isRead && !email.summary.archived).length,
       totalCount: inFolder.length,
       archivedCount: inFolder.filter((email) => email.summary.archived).length,
-      archivedUnreadCount: inFolder.filter((email) => email.summary.archived && !email.summary.isRead).length,
+      origin: 'remote', archivedUnreadCount: inFolder.filter((email) => email.summary.archived && !email.summary.isRead).length,
     }
   })
 }
@@ -2987,6 +3132,7 @@ type QueueInput = {
   recipients: string[]
   recipientCount: number
   undoMs: number
+  scheduledAt?: string | null
   simulate?: Simulated
   /** Omitted when no IMAP write is needed; null when the Sent folder was missing. */
   copyFolder?: string | null
@@ -3024,10 +3170,12 @@ function createMockOutbox(stepMs: number, senderIssue: (item: OutboxItem) => str
     queue(input: QueueInput) {
       const now = new Date()
       const id = crypto.randomUUID()
+      const scheduledAt = input.scheduledAt ? new Date(input.scheduledAt).toISOString() : null
+      const delayMs = scheduledAt ? Math.max(0, Date.parse(scheduledAt) - now.getTime()) : input.undoMs
       const item: OutboxItem = {
         id, draftId: input.draftId, accountId: input.accountId, senderEmailAddress: input.senderEmailAddress, messageId: `<mock-${id}@mock.invalid>`, subject: input.subject,
         recipients: input.recipients, recipientCount: input.recipientCount, state: 'queued',
-        notBefore: new Date(now.getTime() + input.undoMs).toISOString(), dataStartedAt: null, attempts: 0, nextAttemptAt: null,
+        notBefore: scheduledAt ?? new Date(now.getTime() + input.undoMs).toISOString(), scheduledAt, dataStartedAt: null, attempts: 0, nextAttemptAt: null,
         firstQueuedAt: now.toISOString(), error: null, acceptedAt: null, serverReply: null, serverCopyMessageId: null, copyStatus: 'notNeeded', copyError: null,
         resolution: null, supersededBy: null, createdAt: now.toISOString(), updatedAt: now.toISOString(),
       }
@@ -3041,7 +3189,9 @@ function createMockOutbox(stepMs: number, senderIssue: (item: OutboxItem) => str
       plans.set(id, input.simulate ?? { kind: 'accept' })
       byMutation.set(input.clientMutationId, id)
       announce(item)
-      timers.set(id, setTimeout(() => begin(id), input.undoMs + stepMs))
+      // Cap browser setTimeout delay so long schedules don't overflow 32-bit timer limits in preview mode.
+      const MAX_TIMEOUT = 2_147_483_000
+      timers.set(id, setTimeout(() => begin(id), Math.min(delayMs + stepMs, MAX_TIMEOUT)))
       return item
     },
     list(accountId: string | null, includeAll: boolean) {
@@ -3059,6 +3209,14 @@ function createMockOutbox(stepMs: number, senderIssue: (item: OutboxItem) => str
       set(item, 'canceled')
       api.onCanceled?.(item)
       return item
+    },
+    cancelSilent(id: string) {
+      const item = api.require(id)
+      clearTimeout(timers.get(id))
+      timers.delete(id)
+      item.state = 'canceled'
+      item.nextAttemptAt = null
+      item.updatedAt = new Date().toISOString()
     },
     /** A draft's failed and canceled items go with the draft, as in the core. */
     dropDead(draftId: string) {
@@ -3079,6 +3237,20 @@ function createMockOutbox(stepMs: number, senderIssue: (item: OutboxItem) => str
       if (item.state !== 'queued' || !item.nextAttemptAt) throw new MailxClientError({ code: 'conflict', message: '当前状态不能重试。', field: null })
       clearTimeout(timers.get(id))
       begin(id)
+      return item
+    },
+    sendNow(id: string) {
+      const item = api.require(id)
+      if (item.state === 'sending') throw new MailxClientError({ code: 'alreadySending', message: '已经开始发送。', field: null })
+      if (item.state !== 'queued') throw new MailxClientError({ code: 'conflict', message: '当前状态不能立即发送。', field: null })
+      clearTimeout(timers.get(id))
+      const now = new Date().toISOString()
+      item.notBefore = now
+      item.scheduledAt = null
+      item.nextAttemptAt = null
+      item.updatedAt = now
+      announce(item)
+      timers.set(id, setTimeout(() => begin(id), stepMs))
       return item
     },
     retryCopy(id: string) {

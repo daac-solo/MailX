@@ -94,6 +94,9 @@ import type {
   EmailListQuery,
   EmailPage,
   Folder,
+  LocalFolderDeletion,
+  LocalFolderSave,
+  LocalImportReport,
   SettingsSnapshot,
   SettingsPatch,
   SystemFont,
@@ -145,6 +148,9 @@ export interface NativeCalendarCapabilities {
 }
 
 export type NativeAddOutcome = 'added' | 'permissionDenied' | 'unavailable' | 'unsupported'
+
+/** The host's native save dialog for an exported file. */
+export type LocalSaveOutcome = 'saved' | 'cancelled'
 
 /** Current-user OS login registration, managed only by the desktop host. */
 export interface AutostartSnapshot {
@@ -221,6 +227,29 @@ export interface MailxClient {
   /** Main and composer windows refresh accounts and retire the exact removed drafts. */
   onAccountRemoved(listener: (removal: AccountRemoval) => void): () => void
   listFolders(accountId: string): Promise<Folder[]>
+  /** Creates a folder in the local container; the container appears on first use. */
+  createLocalFolder(name: string, parentId?: string | null): Promise<Folder>
+  /** Renames a user-created local folder. */
+  renameLocalFolder(folderId: string, name: string): Promise<Folder>
+  /** Deletes a local folder; its mail moves into the local Trash first. */
+  deleteLocalFolder(folderId: string): Promise<LocalFolderDeletion>
+  /**
+   * Copies complete messages into a local folder, fetching bodies that are not
+   * cached yet. With `deleteOriginal`, the originals are deleted afterwards
+   * (five-second undo); `deletion` carries the batch to undo.
+   */
+  saveEmailsToLocal(emailIds: string[], targetFolderId: string, deleteOriginal: boolean): Promise<LocalFolderSave>
+  /**
+   * Opens the host's file picker and imports `.eml` / mbox files into a local
+   * folder. `null` means the picker was cancelled; the batch can be undone.
+   */
+  importLocalMessages(folderId: string): Promise<LocalImportReport | null>
+  /** Removes every message an import batch created. */
+  undoLocalImport(batchId: string): Promise<number>
+  /** Saves one message's exact stored MIME as `.eml` through the host dialog. */
+  exportLocalMessage(emailId: string): Promise<LocalSaveOutcome>
+  /** Saves a local folder as one mboxrd file through the host dialog. */
+  exportLocalFolder(folderId: string): Promise<LocalSaveOutcome>
   listSyncStates(): Promise<AccountSyncState[]>
   /**
    * Changes read / starred in the local copy at once; writing it to the server
@@ -377,6 +406,8 @@ export interface MailxClient {
   bodyLinks(emailId: string, documentToken: string): Promise<BodyLinks>
   requestLink(request: BodyLinkIdentity): Promise<void>
   openLink(request: BodyLinkIdentity & { requestId: string }): Promise<void>
+  copyLink(request: BodyLinkIdentity): Promise<void>
+  openContextLink(request: BodyLinkIdentity): Promise<void>
   onLinkRequest(listener: (request: BodyLinkRequest) => void): () => void
   /** L0 `.ics` calendar events extracted from a received email, merged with user states. */
   getCalendarItems(emailId: string): Promise<DetectedActionItem[]>
@@ -523,6 +554,10 @@ export interface MailxClient {
   cancelOutbox(id: string): Promise<OutboxItem>
   /** Main window. Deletes a `failed` item and its draft (`draftLocked` once the draft is queued again). */
   deleteFailedOutbox(id: string): Promise<void>
+  /** Main window. Atomically deletes an unsent (`queued` or `failed`) item and its draft (`alreadySending` once in flight). */
+  deleteOutbox(id: string): Promise<void>
+  /** Main window. Sends a `queued` (including scheduled) item immediately. */
+  sendOutboxNow(id: string): Promise<OutboxItem>
   retryOutboxNow(id: string): Promise<OutboxItem>
   retrySentCopy(id: string): Promise<OutboxItem>
   /** Main window. Removes a local-only sent copy (`local-sent:` id) from this device; the server is untouched. */
@@ -530,7 +565,7 @@ export interface MailxClient {
   /** Settles an `unknown` item; `resend` is an explicit new attempt and returns the new item. */
   resolveUnknown(request: ResolveUnknownRequest): Promise<OutboxItem>
   /** Main window. Opens or focuses the draft's composer window; `fresh` marks a draft created for it. */
-  openComposer(draftId: string, fresh?: boolean): Promise<void>
+  openComposer(draftId: string, fresh?: boolean, scheduledAt?: string | null): Promise<void>
   /** Main window. Focuses the draft's composer window if one is open; false when none is (nothing is opened). */
   focusComposer(draftId: string): Promise<boolean>
   /** Main window. Reports the inline composer's draft (`null`: none), so agents leave it alone while it is edited. */
@@ -790,6 +825,14 @@ export function createDesktopClient(): MailxClient {
     removeAccount: (request) => call<AccountRemoval>('accounts_remove', { request }),
     onAccountRemoved: (listener) => subscribe<AccountRemoval>('mailx://account-removed', listener),
     listFolders: (accountId) => call<Folder[]>('folders_list', { accountId }),
+    createLocalFolder: (name, parentId = null) => call<Folder>('folders_create_local', { name, parentId }),
+    renameLocalFolder: (folderId, name) => call<Folder>('folders_rename_local', { folderId, name }),
+    deleteLocalFolder: (folderId) => call<LocalFolderDeletion>('folders_delete_local', { folderId }),
+    saveEmailsToLocal: (emailIds, targetFolderId, deleteOriginal) => call<LocalFolderSave>('emails_save_to_local', { emailIds, targetFolderId, deleteOriginal }),
+    importLocalMessages: (folderId) => call<LocalImportReport | null>('local_import', { folderId }),
+    undoLocalImport: (batchId) => call<number>('local_import_undo', { batchId }),
+    exportLocalMessage: (emailId) => call<LocalSaveOutcome>('local_export_message', { emailId }),
+    exportLocalFolder: (folderId) => call<LocalSaveOutcome>('local_export_folder', { folderId }),
     listSyncStates: () => call<AccountSyncState[]>('sync_states'),
     setFlag: (emailId, flag, wanted) => call('emails_set_flag', { emailId, flag, wanted }),
     onFlagWriteBack(listener) {
@@ -893,6 +936,8 @@ export function createDesktopClient(): MailxClient {
     bodyLinks: (emailId, documentToken) => call('emails_body_links', { emailId, documentToken }),
     requestLink: ({ emailId, index, documentToken }) => call('links_request', { emailId, index, documentToken }),
     openLink: ({ emailId, index, documentToken, requestId }) => call('links_open', { emailId, index, documentToken, requestId }),
+    copyLink: ({ emailId, index, documentToken }) => call('links_copy', { emailId, index, documentToken }),
+    openContextLink: ({ emailId, index, documentToken }) => call('links_open_context', { emailId, index, documentToken }),
     onLinkRequest(listener) {
       if (!available) return () => undefined
       let disposed = false
@@ -1045,18 +1090,26 @@ export function createDesktopClient(): MailxClient {
     removeAttachment: (request) => call<Draft>('attachments_remove', { request }),
     attachmentPolicy: (accountId) => call<AttachmentPolicy>('attachments_policy', { accountId }),
     onFilesDropped: (listener) => subscribe<FileDragEvent>(HOST_EVENTS.filesDropped, listener),
-    queueSend: ({ draftId, expectedRevision, clientMutationId }) =>
-      call<OutboxItem>('outbox_queue_send', { draftId, expectedRevision, clientMutationId }),
+    queueSend: ({ draftId, expectedRevision, clientMutationId, scheduledAt }) =>
+      call<OutboxItem>('outbox_queue_send', scheduledAt != null
+        ? { draftId, expectedRevision, clientMutationId, scheduledAt }
+        : { draftId, expectedRevision, clientMutationId }),
     listOutbox: ({ accountId = null, includeAll = false } = {}) => call<OutboxItem[]>('outbox_list', { accountId, includeAll }),
     getOutbox: (id) => call<OutboxItem>('outbox_get', { id }),
     cancelOutbox: (id) => call<OutboxItem>('outbox_cancel', { id }),
     deleteFailedOutbox: (id) => call<void>('outbox_delete_failed', { id }),
+    deleteOutbox: (id) => call<void>('outbox_delete', { id }),
+    sendOutboxNow: (id) => call<OutboxItem>('outbox_send_now', { id }),
     retryOutboxNow: (id) => call<OutboxItem>('outbox_retry_now', { id }),
     retrySentCopy: (id) => call<OutboxItem>('outbox_retry_sent_copy', { id }),
     removeLocalCopy: (emailId) => call<void>('outbox_remove_local_copy', { emailId }),
     resolveUnknown: ({ id, resolution, clientMutationId }) =>
       call<OutboxItem>('outbox_resolve_unknown', { id, choice: resolution, clientMutationId }),
-    openComposer: (draftId, fresh = false) => call<void>('composer_open', fresh ? { draftId, fresh } : { draftId }),
+    openComposer: (draftId, fresh = false, scheduledAt = null) => call<void>('composer_open', {
+      draftId,
+      ...(fresh ? { fresh } : {}),
+      ...(scheduledAt ? { scheduledAt } : {}),
+    }),
     focusComposer: (draftId) => call<boolean>('composer_focus', { draftId }),
     setInlineComposer: (draftId) => call<void>('composer_set_inline', { draftId }),
     closeComposer: (force = false, generation) => call<void>('composer_close', { force, generation: generation ?? null }),

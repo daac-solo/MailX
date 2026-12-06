@@ -13,6 +13,42 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-05
+
+### 🚀 Feature
+
+- Extend trackpad horizontal swipes from the inbox to all message lists (including Sent, Spam, Trash, custom folders, Starred, Archived, Contacts and Search results), sharing the left and right swipe settings under Settings → Mail → Enhancements. / 将触摸板横滑操作从收件箱扩展到所有邮件列表（包括已发送、垃圾邮件、已删除、自定义文件夹、星标、已归档、联系人与搜索结果），共用「设置 → 邮件 → 增强」中的左右滑配置。 ([#355](https://github.com/GuqierMcl/MailX/pull/355))
+- Add Magpie (local gateway) and xAI API as built-in AI providers under Settings → Integrations → AI. / 在「设置 → 集成 → AI」中新增 Magpie（本机网关）与 xAI API 两个内置 AI 服务商。 ([#359](https://github.com/GuqierMcl/MailX/pull/359))
+- Add Local storage and local folders for offline mail storage, saving remote messages as local copies, importing `.eml` and `.mbox` files, exporting to `.mbox` (from Settings → Local storage or the sidebar right-click menu), and a subtle marker for messages fully stored on this computer. / 新增「本机存储」与本地文件夹用于离线存放邮件，支持将远程邮件另存为本机副本、从「设置 → 本机存储」或侧栏右键菜单导入 `.eml` / `.mbox` 文件与导出为 `.mbox`，并为已完整保存在本机的邮件显示离线可用标记。 ([#356](https://github.com/GuqierMcl/MailX/pull/356), [#358](https://github.com/GuqierMcl/MailX/pull/358), [#362](https://github.com/GuqierMcl/MailX/pull/362))
+- Add a setting to turn off automatically marking unread messages as read when you open them. / 新增「打开邮件时自动标为已读」开关，可按需关闭打开未读邮件后自动标为已读的行为。 ([#353](https://github.com/GuqierMcl/MailX/pull/353))
+- Add an optional Show dividers switch under Settings → Appearance → Message list to display subtle dividers between list rows. / 在「设置 → 外观 → 邮件列表」中新增可选的「显示分割线」开关，可在列表行之间显示柔和分割线。 ([#347](https://github.com/GuqierMcl/MailX/pull/347))
+- Rich-text composer adds font family and font size pickers, horizontal dividers, inline code, code blocks, and list indentation, with a unified formatting toolbar across the composer, signatures and templates. / 写信、签名与模板编辑器统一富文本工具栏，新增字体与字号选择、分割线、行内代码、代码块以及列表缩进。 ([#335](https://github.com/GuqierMcl/MailX/pull/335), [#337](https://github.com/GuqierMcl/MailX/pull/337))
+- Signatures now support switching between Visual and HTML source editing, preserving tables, inline layout styles and embedded images through drafts and sent mail. / 签名支持在可视化与 HTML 源码两种编辑模式之间切换，保存、草稿与发信全链路保留表格、常用内联布局样式与内嵌图片。 ([#311](https://github.com/GuqierMcl/MailX/pull/311))
+- Choose a default download folder under Settings → General to save attachments directly without a dialog each time, with automatic filename deduplication and quick reveal in the file manager. / 可在「设置 → 通用」中设置默认下载文件夹，关闭每次询问后直接保存附件并自动避开重名，同时支持快捷打开所在目录。 ([#312](https://github.com/GuqierMcl/MailX/pull/312))
+- Pick interface and mail reading fonts directly from fonts installed on your computer under Settings → Appearance, instead of typing font names manually. / 在「设置 → 外观」中可直接从本机已安装的字体列表中选择界面与邮件正文阅读字体，无需手动输入字体名称。 ([#320](https://github.com/GuqierMcl/MailX/pull/320))
+- Add Hermes as a one-click client preset under Settings → MCP, updating its YAML configuration without losing comments or formatting. / 在「设置 → MCP」中新增 Hermes 客户端一键接入预设，自动更新其 YAML 配置并保留原有注释与格式。 ([#325](https://github.com/GuqierMcl/MailX/pull/325))
+- Right-click any mailbox in the expanded or collapsed sidebar (or press Shift+F10) to sync now, compose from that mailbox, copy its address, change its identification color, or open its settings. / 展开或折叠态侧边栏的邮箱均支持右键菜单（或按 Shift+F10），可快捷立即同步、用此邮箱写邮件、复制邮箱地址、切换标识颜色或直达邮箱设置。 ([#305](https://github.com/GuqierMcl/MailX/pull/305))
+- Unify account identification colors across the app as vertical color bars and tinted tags, and add a Color bar mode under Settings → Appearance → Message list → Mailbox label. / 统一全应用的多邮箱标识颜色为竖向色条与轻染色标签，并在「设置 → 外观 → 邮件列表 → 多邮箱标注」中新增「色条」模式。 ([#302](https://github.com/GuqierMcl/MailX/pull/302))
+- Switch conversation message order (newest at top or bottom) directly from an icon button in the reading toolbar, alongside a compact icon button to expand or collapse all messages. / 对话阅读区工具栏新增切换邮件顺序（最新在上 / 在下）的图标按钮，并将「全部展开 / 折叠」精简为图标按钮。 ([#331](https://github.com/GuqierMcl/MailX/pull/331))
+- Show relative times ("Just now" and "Nm ago") for messages and drafts within the last hour, refreshing automatically every minute and matching the app language. / 邮件与草稿列表中 1 小时内的时间改为相对时间显示（“刚刚” / “N 分钟前”），每分钟自动刷新并跟随应用语言。 ([#306](https://github.com/GuqierMcl/MailX/pull/306))
+
+### ✨ Optimization
+
+- Speed up batch mark-read, star, archive, delete and move actions and large-mailbox refreshes, and fix the background write-back queue stalling after a large batch. / 优化批量已读、星标、归档、删除、移动与大邮箱刷新性能，并修复大批量操作后后台写回队列停滞的问题。 ([#348](https://github.com/GuqierMcl/MailX/pull/348))
+- Keep quick-action buttons ready on the next row that slides under your pointer after deleting, archiving or marking a message read (with a brief guard against accidental double-clicks), and shorten the two-step Send button guard from 400 ms to 200 ms. / 删除、归档或标为已读导致列表上移后，静止指针下的补位邮件行会自动接续显示快捷操作栏（带短时防误触保护），同时将两步发送按钮的防误触冷静期从 400 毫秒缩短至 200 毫秒。 ([#342](https://github.com/GuqierMcl/MailX/pull/342))
+- Keep the top search box centered on the window when switching between Now and mail folders without shifting sideways. / 在「此刻」与邮件文件夹之间切换时，顶部搜索框始终相对整个窗口居中，不再横向跳动。 ([#319](https://github.com/GuqierMcl/MailX/pull/319))
+- Toggling an option in Settings no longer briefly grays out neighboring controls while saving. / 在设置页修改开关时，同一页面内的其他选项不再短暂变灰闪烁。 ([#314](https://github.com/GuqierMcl/MailX/pull/314))
+
+### 🩹 Fixed
+
+- Fix MailX showing a blank white window on first launch after an update on Windows by keeping the window hidden until the page loads and automatically rebuilding it if WebView startup stalls. / 修复 Windows 更新后首次启动偶发白屏的问题：页面加载完成前不再显示空白窗口，启动卡住时自动重建窗口。 ([#349](https://github.com/GuqierMcl/MailX/pull/349))
+- Fix copying a link from the email body context menu copying an internal `mailx-body` address instead of the real URL. / 修复在邮件正文右键复制链接时复制到内部 `mailx-body` 地址而非真实链接的问题。 ([#351](https://github.com/GuqierMcl/MailX/pull/351))
+- Fix MailX crashing on Windows when clicking Verify connection or Test login in account settings. / 修复 Windows 上点击「验证收发连接」或「测试登录」时程序因栈溢出直接崩溃的问题。 ([#341](https://github.com/GuqierMcl/MailX/pull/341))
+- Fix notification banners not appearing on macOS while MailX is in the foreground (including "Notify while using MailX" and the test notification button). / 修复 macOS 上 MailX 处于前台时不弹出系统通知横幅的问题（包括“使用 MailX 时也通知”与测试通知按钮）。 ([#340](https://github.com/GuqierMcl/MailX/pull/340))
+- Fix inline images showing as broken when a provider labels them with a generic type such as `application/octet-stream` (commonly seen in WeCom / Tencent Enterprise Mail). / 修复部分邮箱服务商（如腾讯企业邮）将正文内嵌图片标记为 `application/octet-stream` 时阅读区显示裂图的问题。 ([#330](https://github.com/GuqierMcl/MailX/pull/330))
+- Fix persistent ghost unread counts on empty folders by excluding Trash, Drafts and Sent from unread badges and reconciling out-of-window unread mail. / 修复空文件夹仍残留未读角标的问题：将已删除、草稿和已发送排除出未读统计，并同步补齐窗口外的未读邮件。 ([#323](https://github.com/GuqierMcl/MailX/pull/323))
+- Fix Outlook.com and other OAuth mailboxes stopping sync and asking you to sign in again on transient server rejections; MailX now retries automatically. / 修复 Outlook.com 等 OAuth 邮箱遇到服务器临时拒绝时直接中断同步并提示重新登录的问题，现在会自动重试。 ([#304](https://github.com/GuqierMcl/MailX/pull/304))
+
 ## [0.6.1] - 2026-12-03
 
 ### 🚀 Feature
@@ -430,7 +466,8 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 - 0.1.0-alpha.1 and 0.1.0-alpha.2 have no in-app updater, so you need to download and install a build with the updater once; in-app updates work from 0.1.0-alpha.3 onwards. / 0.1.0-alpha.1、0.1.0-alpha.2 不含应用内更新，需要手动下载安装带更新器的版本一次；自 0.1.0-alpha.3 起支持应用内更新。
 - From 0.1.0-alpha.2 the app identifier is `com.mailxapp.desktop`, the user data directory is `MailX` (macOS: `~/Library/Application Support/MailX`, Windows: `%APPDATA%\MailX`, Linux: `~/.local/share/MailX`) and the system credential entry uses the service name `MailX`. Upgrading from alpha.1 does not move the old directory or credentials automatically; move the data and enter each account password or authorization code again. Anyone on alpha.2 or later does not need to migrate again. / 自 0.1.0-alpha.2 起，应用标识为 `com.mailxapp.desktop`，用户数据目录为 `MailX`（macOS：`~/Library/Application Support/MailX`，Windows：`%APPDATA%\MailX`，Linux：`~/.local/share/MailX`），系统凭据条目使用服务名 `MailX`。从 alpha.1 升级时，旧目录中的数据和旧凭据不会自动迁移，需要迁移数据并重新输入各账号的密码或授权码；已使用 alpha.2 或更新版本的用户无需重复迁移。
 
-[Unreleased]: https://github.com/GuqierMcl/MailX/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/GuqierMcl/MailX/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/GuqierMcl/MailX/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/GuqierMcl/MailX/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/GuqierMcl/MailX/compare/v0.5.5...v0.6.0
 [0.5.5]: https://github.com/GuqierMcl/MailX/compare/v0.5.4...v0.5.5

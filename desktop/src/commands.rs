@@ -3,9 +3,10 @@ use mailx_core::{
     ApiResult, AppError, BackfillControlAction, CancelConnectionVerification,
     CancelDraftVerification, ConversationPage, CreateAccountRequest, DiscoverEwsSettings,
     DraftConnectionVerification, EmailDetail, EmailListQuery, EmailPage, ErrorCode,
-    EwsSettingsDiscovery, Folder, MailOverview, MailOverviewQuery, RemoveAccountRequest,
-    SettingsPatch, SettingsSnapshot, SystemFont, UpdateConnectionRequest, UpdateProfileRequest,
-    VerifyAccountConnection, VerifyDraftConnection,
+    EwsSettingsDiscovery, Folder, LocalFolderDeletion, LocalFolderSave, LocalImportReport,
+    MailOverview, MailOverviewQuery, RemoveAccountRequest, SettingsPatch, SettingsSnapshot,
+    SystemFont, UpdateConnectionRequest, UpdateProfileRequest, VerifyAccountConnection,
+    VerifyDraftConnection,
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use tauri::{Emitter, EventTarget, Manager, State, WebviewWindow, ipc::InvokeBody};
@@ -225,7 +226,7 @@ pub(crate) async fn accounts_oauth_begin(
     let result = async {
         let args = args?;
         let core = state.core()?;
-        let start = core.begin_oauth_account(args.request).await?;
+        let start = Box::pin(core.begin_oauth_account(args.request)).await?;
         if window
             .opener()
             .open_url(start.authorization_url, None::<&str>)
@@ -256,7 +257,7 @@ pub(crate) async fn accounts_oauth_reauthorize(
     let result = async {
         let args = args?;
         let core = state.core()?;
-        let start = core.begin_oauth_reauthorization(args.request).await?;
+        let start = Box::pin(core.begin_oauth_reauthorization(args.request)).await?;
         if window
             .opener()
             .open_url(start.authorization_url, None::<&str>)
@@ -287,7 +288,7 @@ pub(crate) async fn accounts_oauth_finish(
         .and_then(|_| parse::<WriteArgs<mailx_core::OAuthSessionRequest>>(request.body()));
     Ok(respond(match args {
         Ok(args) => match state.core() {
-            Ok(core) => core.finish_oauth_account(args.request).await,
+            Ok(core) => Box::pin(core.finish_oauth_account(args.request)).await,
             Err(error) => Err(error),
         },
         Err(error) => Err(error),
@@ -305,7 +306,7 @@ pub(crate) async fn accounts_oauth_confirm_mailbox(
         .and_then(|_| parse::<WriteArgs<mailx_core::ConfirmOAuthMailbox>>(request.body()));
     Ok(respond(match args {
         Ok(args) => match state.core() {
-            Ok(core) => core.confirm_oauth_mailbox(args.request).await,
+            Ok(core) => Box::pin(core.confirm_oauth_mailbox(args.request)).await,
             Err(error) => Err(error),
         },
         Err(error) => Err(error),
@@ -323,7 +324,7 @@ pub(crate) async fn accounts_oauth_create(
         .and_then(|_| parse::<WriteArgs<mailx_core::CreateOAuthAccount>>(request.body()));
     Ok(respond(match args {
         Ok(args) => match state.core() {
-            Ok(core) => core.create_oauth_account(args.request).await,
+            Ok(core) => Box::pin(core.create_oauth_account(args.request)).await,
             Err(error) => Err(error),
         },
         Err(error) => Err(error),
@@ -341,7 +342,7 @@ pub(crate) async fn accounts_oauth_reauthorize_finish(
         .and_then(|_| parse::<WriteArgs<mailx_core::OAuthSessionRequest>>(request.body()));
     Ok(respond(match args {
         Ok(args) => match state.core() {
-            Ok(core) => core.finish_oauth_reauthorization(args.request).await,
+            Ok(core) => Box::pin(core.finish_oauth_reauthorization(args.request)).await,
             Err(error) => Err(error),
         },
         Err(error) => Err(error),
@@ -372,7 +373,7 @@ pub(crate) async fn accounts_verify_connection(
         .and_then(|_| parse::<WriteArgs<VerifyAccountConnection>>(request.body()));
     Ok(respond(match args {
         Ok(args) => match state.core() {
-            Ok(core) => core.verify_account_connection(args.request).await,
+            Ok(core) => Box::pin(core.verify_account_connection(args.request)).await,
             Err(error) => Err(error),
         },
         Err(error) => Err(error),
@@ -405,7 +406,7 @@ pub(crate) async fn accounts_verify_draft_connection(
         .and_then(|_| parse::<WriteArgs<VerifyDraftConnection>>(request.body()));
     Ok(respond(match args {
         Ok(args) => match state.core() {
-            Ok(core) => core.verify_draft_connection(args.request).await,
+            Ok(core) => Box::pin(core.verify_draft_connection(args.request)).await,
             Err(error) => Err(error),
         },
         Err(error) => Err(error),
@@ -435,7 +436,7 @@ pub(crate) async fn accounts_discover_ews_settings(
         .and_then(|_| parse::<WriteArgs<DiscoverEwsSettings>>(request.body()));
     Ok(respond(match args {
         Ok(args) => match state.core() {
-            Ok(core) => core.discover_ews_settings(args.request).await,
+            Ok(core) => Box::pin(core.discover_ews_settings(args.request)).await,
             Err(error) => Err(error),
         },
         Err(error) => Err(error),
@@ -516,6 +517,286 @@ pub(crate) async fn folders_list(
         }
         Err(error) => Err(error),
     }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CreateLocalFolderArgs {
+    name: String,
+    #[serde(default)]
+    parent_id: Option<String>,
+}
+
+#[tauri::command]
+pub(crate) async fn folders_create_local(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<Folder>, ()> {
+    let args = authorize(&window, "folders_create_local")
+        .and_then(|_| parse::<CreateLocalFolderArgs>(request.body()));
+    Ok(respond(match args {
+        Ok(args) => {
+            state
+                .run(move |core| core.create_local_folder(&args.name, args.parent_id.as_deref()))
+                .await
+        }
+        Err(error) => Err(error),
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RenameLocalFolderArgs {
+    folder_id: String,
+    name: String,
+}
+
+#[tauri::command]
+pub(crate) async fn folders_rename_local(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<Folder>, ()> {
+    let args = authorize(&window, "folders_rename_local")
+        .and_then(|_| parse::<RenameLocalFolderArgs>(request.body()));
+    Ok(respond(match args {
+        Ok(args) => {
+            state
+                .run(move |core| core.rename_local_folder(&args.folder_id, &args.name))
+                .await
+        }
+        Err(error) => Err(error),
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct FolderIdArgs {
+    folder_id: String,
+}
+
+#[tauri::command]
+pub(crate) async fn folders_delete_local(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<LocalFolderDeletion>, ()> {
+    let args = authorize(&window, "folders_delete_local")
+        .and_then(|_| parse::<FolderIdArgs>(request.body()));
+    Ok(respond(match args {
+        Ok(args) => {
+            state
+                .run(move |core| core.delete_local_folder(&args.folder_id))
+                .await
+        }
+        Err(error) => Err(error),
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SaveToLocalArgs {
+    email_ids: Vec<String>,
+    target_folder_id: String,
+    #[serde(default)]
+    delete_original: bool,
+}
+
+#[tauri::command]
+pub(crate) async fn emails_save_to_local(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<LocalFolderSave>, ()> {
+    let args = authorize(&window, "emails_save_to_local")
+        .and_then(|_| parse::<SaveToLocalArgs>(request.body()));
+    Ok(respond(match args {
+        Ok(args) => match state.core() {
+            Ok(core) => {
+                core.save_emails_to_local(
+                    &args.email_ids,
+                    &args.target_folder_id,
+                    args.delete_original,
+                )
+                .await
+            }
+            Err(error) => Err(error),
+        },
+        Err(error) => Err(error),
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LocalFolderArgs {
+    folder_id: String,
+}
+
+/// Picks `.eml` / mbox files in the native dialog and imports them into a local
+/// folder. The request names the folder only; no path crosses the IPC boundary.
+#[tauri::command]
+pub(crate) async fn local_import(
+    app: tauri::AppHandle,
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<Option<LocalImportReport>>, ()> {
+    use tauri_plugin_dialog::DialogExt;
+    let args =
+        authorize(&window, "local_import").and_then(|_| parse::<LocalFolderArgs>(request.body()));
+    let result = async {
+        let args = args?;
+        let (reply, answer) = std::sync::mpsc::sync_channel(1);
+        app.dialog()
+            .file()
+            .set_parent(&window)
+            .add_filter("Mail files", &["eml", "mbox", "mboxrd", "mbx"])
+            .pick_files(move |paths| {
+                let _ = reply.send(paths);
+            });
+        let picked = tauri::async_runtime::spawn_blocking(move || answer.recv().ok().flatten())
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let Some(picked) = picked else {
+            return Ok(None);
+        };
+        let paths: Vec<std::path::PathBuf> = picked
+            .into_iter()
+            .filter_map(|path| path.into_path().ok())
+            .collect();
+        if paths.is_empty() {
+            return Ok(None);
+        }
+        state
+            .run(move |core| core.import_local_messages(&args.folder_id, &paths))
+            .await
+            .map(Some)
+    }
+    .await;
+    Ok(respond(result))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct BatchIdArgs {
+    batch_id: String,
+}
+
+#[tauri::command]
+pub(crate) async fn local_import_undo(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<u32>, ()> {
+    let args =
+        authorize(&window, "local_import_undo").and_then(|_| parse::<BatchIdArgs>(request.body()));
+    Ok(respond(match args {
+        Ok(args) => {
+            state
+                .run(move |core| core.undo_local_import(&args.batch_id))
+                .await
+        }
+        Err(error) => Err(error),
+    }))
+}
+
+fn save_dialog_name(name: &str) -> String {
+    if name.trim().is_empty() {
+        "mail.eml".to_owned()
+    } else {
+        name.to_owned()
+    }
+}
+
+/// Saves one message's exact stored MIME as `.eml`.
+#[tauri::command]
+pub(crate) async fn local_export_message(
+    app: tauri::AppHandle,
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<crate::attachment_save::SaveOutcome>, ()> {
+    use crate::attachment_save::{SaveOutcome, write_atomically};
+    use tauri_plugin_dialog::DialogExt;
+    let args = authorize(&window, "local_export_message")
+        .and_then(|_| parse::<EmailGetArgs>(request.body()));
+    let result = async {
+        let args = args?;
+        let (name, bytes) = match state.core() {
+            Ok(core) => core.export_local_message(&args.email_id)?,
+            Err(error) => return Err(error),
+        };
+        let (reply, answer) = std::sync::mpsc::sync_channel(1);
+        app.dialog()
+            .file()
+            .set_parent(&window)
+            .set_file_name(save_dialog_name(&name))
+            .set_can_create_directories(true)
+            .save_file(move |path| {
+                let _ = reply.send(path);
+            });
+        let picked = tauri::async_runtime::spawn_blocking(move || answer.recv().ok().flatten())
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let Some(picked) = picked else {
+            return Ok(SaveOutcome::Cancelled);
+        };
+        let destination = picked
+            .into_path()
+            .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+        tauri::async_runtime::spawn_blocking(move || write_atomically(&destination, &bytes))
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal))??;
+        Ok(SaveOutcome::Saved)
+    }
+    .await;
+    Ok(respond(result))
+}
+
+/// Saves every complete message of a local folder as one mboxrd file.
+#[tauri::command]
+pub(crate) async fn local_export_folder(
+    app: tauri::AppHandle,
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<crate::attachment_save::SaveOutcome>, ()> {
+    use crate::attachment_save::{SaveOutcome, write_atomically};
+    use tauri_plugin_dialog::DialogExt;
+    let args = authorize(&window, "local_export_folder")
+        .and_then(|_| parse::<LocalFolderArgs>(request.body()));
+    let result = async {
+        let args = args?;
+        let (name, bytes) = match state.core() {
+            Ok(core) => core.export_local_folder(&args.folder_id)?,
+            Err(error) => return Err(error),
+        };
+        let (reply, answer) = std::sync::mpsc::sync_channel(1);
+        app.dialog()
+            .file()
+            .set_parent(&window)
+            .set_file_name(save_dialog_name(&name))
+            .set_can_create_directories(true)
+            .save_file(move |path| {
+                let _ = reply.send(path);
+            });
+        let picked = tauri::async_runtime::spawn_blocking(move || answer.recv().ok().flatten())
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let Some(picked) = picked else {
+            return Ok(SaveOutcome::Cancelled);
+        };
+        let destination = picked
+            .into_path()
+            .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+        tauri::async_runtime::spawn_blocking(move || write_atomically(&destination, &bytes))
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal))??;
+        Ok(SaveOutcome::Saved)
+    }
+    .await;
+    Ok(respond(result))
 }
 
 #[tauri::command]
@@ -828,6 +1109,57 @@ pub(crate) async fn links_open(
     Ok(respond(result))
 }
 
+#[tauri::command]
+pub(crate) async fn links_copy(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    protocol: State<'_, std::sync::Arc<crate::body_protocol::BodyProtocol>>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<()>, ()> {
+    let args =
+        authorize(&window, "links_copy").and_then(|_| parse::<LinkRequestArgs>(request.body()));
+    let result = async {
+        let args = args?;
+        let core = state.core()?;
+        let url = protocol
+            .resolve_link(&core, &args.email_id, args.index, &args.document_token)
+            .await?;
+        let app = window.app_handle().clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::verification_codes::write_clipboard(&app, &url)
+        })
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))?
+    }
+    .await;
+    Ok(respond(result))
+}
+
+#[tauri::command]
+pub(crate) async fn links_open_context(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    protocol: State<'_, std::sync::Arc<crate::body_protocol::BodyProtocol>>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<()>, ()> {
+    use tauri_plugin_opener::OpenerExt;
+    let args = authorize(&window, "links_open_context")
+        .and_then(|_| parse::<LinkRequestArgs>(request.body()));
+    let result = async {
+        let args = args?;
+        let core = state.core()?;
+        let url = protocol
+            .resolve_link(&core, &args.email_id, args.index, &args.document_token)
+            .await?;
+        window
+            .opener()
+            .open_url(url, None::<&str>)
+            .map_err(|_| AppError::new(ErrorCode::Internal))
+    }
+    .await;
+    Ok(respond(result))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ExternalLinkArgs {
@@ -836,7 +1168,7 @@ struct ExternalLinkArgs {
 
 /// Opens a web link the app itself shows (AI replies, summaries, help, about
 /// and release pages) in the system browser. Mail body links never come here:
-/// they go through the bound `links_request` / `links_open` confirmation.
+/// they go through the bound `links_request` / `links_open` / `links_open_context` flow.
 #[tauri::command]
 pub(crate) async fn links_open_external(
     window: WebviewWindow,
@@ -2441,12 +2773,12 @@ pub(crate) async fn translation_test(
     let args =
         authorize(&window, "translation_test").and_then(|_| parse::<EmptyArgs>(request.body()));
     Ok(respond(
-        async {
+        Box::pin(async {
             args?;
             let (settings, _) = translation_inputs(&state).await?;
             let ai = translation_ai_target(&state, &settings).await?;
             state.core()?.test_translation(settings, ai).await
-        }
+        })
         .await,
     ))
 }
@@ -2655,10 +2987,10 @@ pub(crate) async fn ai_test(
 ) -> Result<ApiResult<mailx_core::AiTestResult>, ()> {
     let args = authorize(&window, "ai_test").and_then(|_| parse::<AiTestArgs>(request.body()));
     Ok(respond(
-        async {
+        Box::pin(async {
             let args = args?;
             state.ai()?.test(&args.connection_id, &args.model_id).await
-        }
+        })
         .await,
     ))
 }
@@ -2674,4 +3006,54 @@ pub(crate) async fn ai_provider_icon(
     Ok(respond(
         async { state.ai()?.provider_icon(&args?.provider_id).await }.await,
     ))
+}
+
+#[cfg(test)]
+mod future_size_tests {
+    use super::*;
+    use std::future::Future;
+
+    fn command_future_size<F: Future>(
+        _: fn(WebviewWindow, State<'static, DesktopState>, tauri::ipc::Request<'static>) -> F,
+    ) -> usize {
+        std::mem::size_of::<F>()
+    }
+
+    #[test]
+    fn verification_command_futures_stay_small_for_windows_ipc_stack() {
+        // Tauri's release IPC path passes async command futures by value into
+        // `respond_async_serialized` -> `async_runtime::spawn` on the UI thread.
+        // Keep the top-level command futures small so Windows's stack is never
+        // at risk even before the linker reserve guard.
+        const MAX_COMMAND_FUTURE_BYTES: usize = 8 * 1024;
+        for (name, size) in [
+            (
+                "accounts_verify_connection",
+                command_future_size(accounts_verify_connection),
+            ),
+            (
+                "accounts_verify_draft_connection",
+                command_future_size(accounts_verify_draft_connection),
+            ),
+            (
+                "accounts_discover_ews_settings",
+                command_future_size(accounts_discover_ews_settings),
+            ),
+            (
+                "emails_verification_code_status",
+                command_future_size(crate::verification_codes::emails_verification_code_status),
+            ),
+            (
+                "identities_verify_smtp",
+                command_future_size(crate::identities::identities_verify_smtp),
+            ),
+            ("translation_test", command_future_size(translation_test)),
+            ("ai_test", command_future_size(ai_test)),
+        ] {
+            assert!(
+                size <= MAX_COMMAND_FUTURE_BYTES,
+                "{name} future is {size} bytes (limit {MAX_COMMAND_FUTURE_BYTES})"
+            );
+        }
+    }
 }
