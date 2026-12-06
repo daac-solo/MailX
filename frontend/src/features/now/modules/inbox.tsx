@@ -1,19 +1,55 @@
 import { t } from '@/i18n'
-import { cn } from '@/lib/utils'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
-import { accountColorStyle } from '@/features/accounts/account-color'
-import { AccountBar } from '@/features/accounts/account-mark'
 import { canArchive } from '@/features/mail/use-archive-email'
 import { MailRowCard } from '../mail-row-card'
 import { StatButton, ViewAllUnread } from './inbox-view'
-import type { NowModule } from './types'
+import { isAutomatedSender } from './classify-sender'
+import type { NowModule, NowRenderEnv } from './types'
+import type { EmailSummary } from '@/generated/accounts'
+import type { AccountInboxUnread } from './types'
 
 /** Rows of unread inbox mail the page lists; more are a link away. */
 export const UNREAD_ROWS = 6
 /** This much new mail since the last visit puts the inbox ahead of "while you were away". */
 export const BUSY_NEW_MAIL = 20
 
-/** New, unread and starred mail, multi-account unread pills, and the newest unread messages with inline actions. */
+function EmailRows({ rows, accountUnread, env }: {
+  rows: EmailSummary[]
+  accountUnread: AccountInboxUnread[]
+  env: Pick<NowRenderEnv, 'language' | 'minute' | 'sinceTime' | 'folders' | 'mailActions' | 'actions'>
+}) {
+  if (rows.length === 0) return null
+  return (
+    <ul className="flex flex-col">
+      {rows.map((email) => {
+        const owner = accountUnread.length > 1
+          ? accountUnread.find((item) => item.account.id === email.accountId)?.account
+          : undefined
+        return (
+          <li key={email.id}>
+            <MailRowCard
+              email={email}
+              language={env.language}
+              now={env.minute}
+              accountColor={owner?.color}
+              accountName={owner?.displayName}
+              isNew={Date.parse(email.receivedAt) > env.sinceTime}
+              onOpen={env.actions.onOpenEmail}
+              quickActions={env.mailActions && !email.localOnly ? {
+                busy: env.mailActions.busy.has(email.id),
+                onMarkRead: () => void env.mailActions!.markRead(email),
+                onToggleStar: () => void env.mailActions!.toggleStar(email),
+                onArchive: canArchive(email, env.folders) ? () => void env.mailActions!.archive(email) : undefined,
+              } : undefined}
+            />
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
+
+/** New, unread and starred mail, multi-account unread pills, and the newest unread messages split into People and Reading. */
 export const inboxModule: NowModule = {
   id: 'inbox',
   zone: 'flow',
@@ -23,9 +59,14 @@ export const inboxModule: NowModule = {
   score: ({ data }) => (data.inbox.newMail >= BUSY_NEW_MAIL ? 295 : 260),
   signature: ({ inbox }) => `${inbox.newMail}|${inbox.unread}|${inbox.starredUnread}`,
   hasContent: ({ inbox }) => inbox.newMail > 0 || inbox.unread > 0 || inbox.starredUnread > 0 || inbox.rows.length > 0,
-  render: ({ data, language, minute, mode, sinceTime, folders, mailActions, actions }) => {
+  render: (env) => {
+    const { data, mode, actions } = env
     const { newMail, unread, starredUnread, rows, accountUnread = [] } = data.inbox
     const activeAccounts = accountUnread.filter((item) => item.unread > 0)
+
+    const people = rows.filter((e) => !isAutomatedSender(e.from.address))
+    const reading = rows.filter((e) => isAutomatedSender(e.from.address))
+
     return (
       <>
         <div className="flex flex-wrap items-center gap-2">
@@ -40,58 +81,37 @@ export const inboxModule: NowModule = {
                   type="button"
                   onClick={() => actions.onSelectMailbox({ kind: 'folder', folder })}
                   aria-label={t('now:accountUnreadLabel', { account: account.displayName, count })}
-                  style={accountColorStyle(account.color)}
-                  className={cn(
-                    'flex max-w-44 items-center gap-1.5 rounded-full py-1 pr-2.5 pl-1.5 text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring',
-                    account.color
-                      ? 'account-tag-pill hover:brightness-95 dark:hover:brightness-110'
-                      : 'bg-muted/40 text-muted-foreground hover:bg-foreground/8 hover:text-foreground',
-                  )}
+                  className="flex max-w-44 items-center gap-1.5 rounded-full bg-muted/40 py-1 pr-2.5 pl-1.5 text-xs text-muted-foreground outline-none transition-colors hover:bg-foreground/8 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
                 >
-                  <AccountBar color={account.color} className="ml-0.5 h-3 w-[2px]" />
                   <AccountAvatar
                     displayName={account.displayName}
                     color={account.color}
                     providerId={account.providerId}
                     useProviderIcon={account.useProviderIcon}
-                    showColorRing={false}
-                    className="size-[16px] text-[9px]"
+                    className="size-4 text-[9px]"
                   />
                   <span className="truncate">{account.displayName}</span>
-                  <span className={cn('shrink-0 font-semibold tabular-nums', !account.color && 'text-foreground')}>{count}</span>
+                  <span className="shrink-0 font-semibold tabular-nums text-foreground">{count}</span>
                 </button>
               ))}
             </div>
           )}
         </div>
-        {rows.length > 0 && (
-          <ul className="flex flex-col">
-            {rows.map((email) => {
-              const owner = accountUnread.length > 1
-                ? accountUnread.find((item) => item.account.id === email.accountId)?.account
-                : undefined
-              return (
-                <li key={email.id}>
-                  <MailRowCard
-                    email={email}
-                    language={language}
-                    now={minute}
-                    accountColor={owner?.color}
-                    accountName={owner?.displayName}
-                    isNew={Date.parse(email.receivedAt) > sinceTime}
-                    onOpen={actions.onOpenEmail}
-                    quickActions={mailActions && !email.localOnly ? {
-                      busy: mailActions.busy.has(email.id),
-                      onMarkRead: () => void mailActions.markRead(email),
-                      onToggleStar: () => void mailActions.toggleStar(email),
-                      onArchive: canArchive(email, folders) ? () => void mailActions.archive(email) : undefined,
-                    } : undefined}
-                  />
-                </li>
-              )
-            })}
-          </ul>
+
+        {people.length > 0 && (
+          <div className="flex flex-col gap-1">
+            <h3 className="px-3 text-xs font-medium text-muted-foreground">{t('now:sectionPeople', { count: people.length })}</h3>
+            <EmailRows rows={people} accountUnread={accountUnread} env={env} />
+          </div>
         )}
+
+        {reading.length > 0 && (
+          <div className="flex flex-col gap-1">
+            <h3 className="px-3 text-xs font-medium text-muted-foreground">{t('now:sectionReading', { count: reading.length })}</h3>
+            <EmailRows rows={reading} accountUnread={accountUnread} env={env} />
+          </div>
+        )}
+
         {unread > UNREAD_ROWS && <ViewAllUnread unread={unread} onOpenUnread={actions.onOpenUnread} />}
       </>
     )

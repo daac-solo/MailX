@@ -3,7 +3,28 @@
 //! produce notifications.
 
 use crate::events::NewMailMessage;
-use crate::settings::{TriageCategory, TriageSettings};
+use crate::settings::MailTriageSettings;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TriageCategory {
+    Interview,
+    Rejection,
+    Confirmation,
+    Noise,
+    HumanFollowup,
+}
+
+impl TriageCategory {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Interview => "interview",
+            Self::Rejection => "rejection",
+            Self::Confirmation => "confirmation",
+            Self::Noise => "noise",
+            Self::HumanFollowup => "humanFollowup",
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TriageResult {
@@ -114,13 +135,13 @@ pub fn classify(message: &NewMailMessage) -> TriageCategory {
 /// Which arrivals should still notify, given the triage settings.
 pub fn filter_for_notification(
     arrivals: &[NewMailMessage],
-    settings: &TriageSettings,
+    settings: &MailTriageSettings,
 ) -> Vec<NewMailMessage> {
     arrivals
         .iter()
         .filter(|msg| {
             let category = classify(msg);
-            settings.notify_categories.contains(&category)
+            settings.notify_categories.iter().any(|c| c == category.as_str())
         })
         .cloned()
         .collect()
@@ -217,7 +238,7 @@ mod tests {
             msg("Quick question", "alice@c.com"),
             msg("Your weekly digest", "noreply@linkedin.com"),
         ];
-        let settings = TriageSettings::default();
+        let settings = MailTriageSettings::default();
         let kept = filter_for_notification(&arrivals, &settings);
         assert_eq!(kept.len(), 2);
         assert!(kept[0].subject.contains("Interview"));

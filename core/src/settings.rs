@@ -1057,6 +1057,26 @@ pub enum SwipeAction {
     AiTranslate,
 }
 
+/// Keyword-based notification triage: suppress low-signal notifications on
+/// selected accounts so only interviews and human follow-ups alert.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MailTriageSettings {
+    pub enabled: bool,
+    pub account_ids: Vec<String>,
+    pub notify_categories: Vec<String>,
+}
+
+impl Default for MailTriageSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            account_ids: Vec::new(),
+            notify_categories: vec!["interview".into(), "humanFollowup".into()],
+        }
+    }
+}
+
 /// Optional mail-workflow enhancements, independent of notification delivery.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
@@ -1077,6 +1097,8 @@ pub struct MailSettings {
     pub swipe_right: SwipeAction,
     /// Automatically mark unread messages as read when opened in the reader.
     pub auto_mark_as_read: bool,
+    /// Keyword-based notification triage for job-application accounts.
+    pub triage: MailTriageSettings,
 }
 
 impl Default for MailSettings {
@@ -1089,6 +1111,7 @@ impl Default for MailSettings {
             swipe_left: SwipeAction::Archive,
             swipe_right: SwipeAction::Read,
             auto_mark_as_read: true,
+            triage: MailTriageSettings::default(),
         }
     }
 }

@@ -60,6 +60,7 @@ pub use app::{
     VerifyIdentitySmtp,
 };
 pub use app::{DiscoverEwsSettings, EwsDiscoveryStatus, EwsSettingsDiscovery};
+pub use app::triage::filter_for_notification;
 pub use assistant::{
     Assistant, AssistantEvent, AssistantEventKind, CachedEmailActionItems, CachedEmailSummary,
     ChatContext, ComposeAssistState, ComposeTask, ConfirmAction, ConfirmAttachment,

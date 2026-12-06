@@ -1,7 +1,7 @@
 import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
 import { errorText } from '@/i18n/errors'
-import { Fragment, useEffect, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
 import {
   Add01Icon,
@@ -23,6 +23,7 @@ import {
   SpamIcon,
   StarIcon,
   SunriseIcon,
+  UserAdd01Icon,
 } from '@hugeicons/core-free-icons'
 import type { Account, AccountSyncState, Folder, FolderRole, SyncFailure } from '@/generated/accounts'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
@@ -47,12 +48,14 @@ import {
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from '@/components/ui/context-menu'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { toast } from '@/components/ui/toast'
 import { useDelayedFlag } from '@/hooks/use-delayed-flag'
 import { cn } from '@/lib/utils'
 import { buildFolderTree, countedUnread, countsUnread, loadCollapsed, loadExpanded, saveCollapsed, saveExpanded, type FolderNode } from './folder-tree'
 import { folderLabel, type Mailbox } from './mailbox'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
+import { CuteAvatar } from '@/features/accounts/cute-avatar'
 import { AccountBar } from '@/features/accounts/account-mark'
 import { visibleSyncFailure } from '@/features/accounts/sync-quiet'
 import { formatFullTime } from './format'
@@ -143,11 +146,13 @@ export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, o
   }
 
   const inboxes = folders.filter((folder) => folder.selectable && folder.role === 'inbox')
-  const unifiedUnread = inboxes.reduce((total, folder) => total + folder.unreadCount, 0)
-  const unifiedCountsKnown = inboxes.every((folder) => folder.countsKnown)
+  const currentAccountId = mailbox.kind === 'folder' ? mailbox.folder.accountId : mailbox.kind === 'archived' ? mailbox.accountId : null
+  const currentInbox = currentAccountId ? inboxes.find((f) => f.accountId === currentAccountId) : null
+  const inboxUnread = currentInbox ? currentInbox.unreadCount : inboxes.reduce((total, folder) => total + folder.unreadCount, 0)
+  const inboxCountsKnown = currentInbox ? currentInbox.countsKnown : inboxes.every((folder) => folder.countsKnown)
   // Locally archived inbox mail (not the server's archive folder), counted apart from the inbox number.
-  const archivedUnread = inboxes.reduce((total, folder) => total + folder.archivedUnreadCount, 0)
-  const junkUnread = folders.some((folder) => folder.selectable && folder.role === 'junk' && folder.countsKnown && folder.unreadCount > 0)
+  const archivedUnread = currentInbox ? currentInbox.archivedUnreadCount : inboxes.reduce((total, folder) => total + folder.archivedUnreadCount, 0)
+  const junkUnread = folders.some((folder) => folder.selectable && folder.role === 'junk' && (!currentAccountId || folder.accountId === currentAccountId) && folder.countsKnown && folder.unreadCount > 0)
   const selectedId = mailbox.kind === 'folder' ? mailbox.folder.id : null
   const hasSyncFailure = accounts.some((account) => visibleSyncFailure(syncStates[account.id]))
 
@@ -235,7 +240,7 @@ export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, o
         <SidebarGroup>
           <SidebarGroupContent>
             <SidebarMenu>
-              {roleRow('inbox', InboxIcon, t('mail:inbox'), unifiedCountsKnown ? countBadge(unifiedUnread, true) : countBadge(0, false))}
+              {roleRow('inbox', InboxIcon, t('mail:inbox'), inboxCountsKnown ? countBadge(inboxUnread, true) : countBadge(0, false))}
               <SidebarMenuItem>
                 <SidebarMenuButton isActive={mailbox.kind === 'starred'} onClick={() => onSelect({ kind: 'starred' })}>
                   <HugeiconsIcon icon={StarIcon} />
@@ -278,192 +283,18 @@ export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, o
             </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>
-        <SidebarGroup>
-          <SidebarGroupLabel>{t('mail:mailboxes')}</SidebarGroupLabel>
-          <SidebarGroupContent>
-            <SidebarMenu>
-              {loading &&
-                Array.from({ length: 4 }, (_, index) => (
-                  <SidebarMenuItem key={index}>
-                    <SidebarMenuSkeleton showIcon />
-                  </SidebarMenuItem>
-                ))}
-              {remoteAccounts.map((account) => {
-                const own = folders.filter((folder) => folder.accountId === account.id)
-                const tree = buildFolderTree(own)
-                const unread = tree.reduce((total, node) => total + node.unreadWithChildren, 0)
-                const countsKnown = tree.every((node) => node.countsKnown)
-                const sync = syncStates[account.id]
-                // A young retryable failure stays quiet here; the header still reports it.
-                const failure = visibleSyncFailure(sync)
-                // Room for the one shared slot (and the warning beside it), never more.
-                const rowStyle = { paddingRight: `calc(${Math.max(2, String(unread).length)}ch + ${failure ? 2.5 : 1}rem)` }
-                const status = (
-                  <>
-                    <AccountSyncSlot
-                      key={account.mailboxSourceId}
-                      unread={unread}
-                      countsKnown={countsKnown}
-                      sync={sync}
-                      label={account.displayName}
-                      onRefresh={() => onRefresh(account.id)}
-                      className={cn(failure && 'right-7')}
-                    />
-                    {failure && <SyncFailureAction failure={failure} />}
-                  </>
-                )
-                const avatar = <AccountAvatar displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} showColorRing={false} className="size-[18px] text-[10px]" />
-                // Before its first folder listing an account has nothing to fold: say why it is empty.
-                if (own.length === 0) {
-                  return (
-                    <SidebarMenuItem key={account.id}>
-                      <AccountBar color={account.color} className="pointer-events-none absolute top-[9px] left-0 h-[14px] w-[3px]" />
-                      <AccountContextMenu
-                        account={account}
-                        sync={sync}
-                        onRefresh={onRefresh}
-                        onCompose={onCompose}
-                        onOpenAccounts={onOpenAccounts}
-                        onChangeAccountColor={onChangeAccountColor}
-                      >
-                        <SidebarMenuButton render={<div />} title={account.emailAddress} className="ml-1.5 w-[calc(100%-0.375rem)] gap-1.5 pl-1.5 font-medium hover:bg-transparent active:bg-transparent" style={rowStyle}>
-                          <span aria-hidden className="-mr-0.5 size-3.5 shrink-0" />
-                          {avatar}
-                          <span>{account.displayName}</span>
-                        </SidebarMenuButton>
-                      </AccountContextMenu>
-                      {status}
-                      <SidebarMenuSub>
-                        <SidebarMenuItem>
-                          <span className="flex h-8 items-center gap-2 px-2 text-xs text-sidebar-foreground/70">
-                            {sync?.phase === 'failed' || sync?.phase === 'idle' ? t('mail:noFolders') : (
-                              <span role="status">{t('mail:syncingFolders')}</span>
-                            )}
-                          </span>
-                        </SidebarMenuItem>
-                      </SidebarMenuSub>
-                    </SidebarMenuItem>
-                  )
-                }
-                const open = isOpen(`account:${account.id}`)
-                return (
-                  <Collapsible
-                    key={account.id}
-                    open={open}
-                    onOpenChange={(next) => setOpen(`account:${account.id}`, next)}
-                    render={<SidebarMenuItem />}
-                  >
-                    <AccountBar color={account.color} className="pointer-events-none absolute top-[9px] left-0 h-[14px] w-[3px]" />
-                    <AccountContextMenu
-                      account={account}
-                      sync={sync}
-                      onRefresh={onRefresh}
-                      onCompose={onCompose}
-                      onOpenAccounts={onOpenAccounts}
-                      onChangeAccountColor={onChangeAccountColor}
-                    >
-                      <CollapsibleTrigger render={<SidebarMenuButton title={account.emailAddress} className="ml-1.5 w-[calc(100%-0.375rem)] gap-1.5 pl-1.5 font-medium" style={rowStyle} />}>
-                        <HugeiconsIcon icon={ArrowRight01Icon} className={cn('-mr-0.5 size-3.5! text-muted-foreground/70 transition-transform motion-reduce:transition-none', open && 'rotate-90')} />
-                        {avatar}
-                        <span>{account.displayName}</span>
-                      </CollapsibleTrigger>
-                    </AccountContextMenu>
-                    {status}
-                    <CollapsibleContent>
-                      <SidebarMenuSub>
-                        {tree.map((node) => (
-                          <Fragment key={node.folder.id}>
-                            <FolderItem
-                              node={node}
-                              selectedId={selectedId}
-                              collapsed={collapsed}
-                              onToggle={toggle}
-                              onSelect={(folder) => onSelect({ kind: 'folder', folder })}
-                            />
-                            {node.folder.role === 'inbox' && node.folder.selectable && (
-                              <SidebarMenuItem>
-                                <SidebarMenuButton
-                                  isActive={mailbox.kind === 'archived' && mailbox.accountId === account.id}
-                                  onClick={() => onSelect({ kind: 'archived', accountId: account.id })}
-                                >
-                                  <HugeiconsIcon icon={Archive03Icon} />
-                                  <span>{t('mail:archivedFolder')}</span>
-                                </SidebarMenuButton>
-                                {node.folder.archivedUnreadCount > 0 && <SidebarMenuBadge>{node.folder.archivedUnreadCount}</SidebarMenuBadge>}
-                              </SidebarMenuItem>
-                            )}
-                          </Fragment>
-                        ))}
-                      </SidebarMenuSub>
-                    </CollapsibleContent>
-                  </Collapsible>
-                )
-              })}
-              {localAccounts.map((account) => {
-                const own = folders.filter((folder) => folder.accountId === account.id)
-                // The group appears with the first local folder. Mail its last
-                // folder moved to Trash stays reachable from the unified Trash.
-                if (!own.some((folder) => folder.role !== 'trash')) return null
-                const tree = buildFolderTree(own)
-                const open = isOpen(`account:${account.id}`)
-                return (
-                  <Collapsible
-                    key={account.id}
-                    open={open}
-                    onOpenChange={(next) => setOpen(`account:${account.id}`, next)}
-                    render={<SidebarMenuItem />}
-                  >
-                    <CollapsibleTrigger render={<SidebarMenuButton className="ml-1.5 w-[calc(100%-0.375rem)] gap-1.5 pl-1.5 font-medium" title={t('mail:localFoldersHint')} />}>
-                      <HugeiconsIcon icon={ArrowRight01Icon} className={cn('-mr-0.5 size-3.5! text-muted-foreground/70 transition-transform motion-reduce:transition-none', open && 'rotate-90')} />
-                      <HugeiconsIcon icon={Folder01Icon} />
-                      <span>{t('mail:localFolders')}</span>
-                    </CollapsibleTrigger>
-                    {client && (
-                      <SidebarMenuAction
-                        aria-label={t('mail:localFolderCreateTitle')}
-                        onClick={(event) => { event.stopPropagation(); setCreatingLocalFolder(true) }}
-                      >
-                        <HugeiconsIcon icon={Add01Icon} />
-                      </SidebarMenuAction>
-                    )}
-                    <CollapsibleContent>
-                      <SidebarMenuSub>
-                        {tree.map((node) => (
-                          <FolderItem
-                            key={node.folder.id}
-                            node={node}
-                            selectedId={selectedId}
-                            collapsed={collapsed}
-                            onToggle={toggle}
-                            onSelect={(folder) => onSelect({ kind: 'folder', folder })}
-                            onLocalAction={runLocalFolderAction}
-                          />
-                        ))}
-                      </SidebarMenuSub>
-                    </CollapsibleContent>
-                  </Collapsible>
-                )
-              })}
-            </SidebarMenu>
-          </SidebarGroupContent>
-        </SidebarGroup>
+        {/* Mailboxes section hidden for cleaner Fog-style sidebar */}
       </SidebarContent>
-      <SidebarFooter>
-        <SidebarMenu>
-          <SidebarMenuItem>
-            <SidebarMenuButton onClick={() => onOpenAccounts()}>
-              <HugeiconsIcon icon={AtSignIcon} />
-              <span>{t('mail:accounts')}</span>
-            </SidebarMenuButton>
-            {hasSyncFailure && <SidebarMenuBadge aria-label={t('mail:someAccountsSyncFailed')} className="text-destructive">!</SidebarMenuBadge>}
-          </SidebarMenuItem>
-          <SidebarMenuItem>
-            <SidebarMenuButton onClick={onOpenSettings}>
-              <HugeiconsIcon icon={Settings01Icon} />
-              <span>{t('mail:settings')}</span>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-        </SidebarMenu>
+      <SidebarFooter className="gap-0 px-0 pb-0">
+        <AccountSwitcher
+          accounts={accounts}
+          inboxes={inboxes}
+          syncStates={syncStates}
+          mailbox={mailbox}
+          onSelect={onSelect}
+          onOpenAccounts={onOpenAccounts}
+          onOpenSettings={onOpenSettings}
+        />
       </SidebarFooter>
       {client && creatingLocalFolder && (
         <LocalFolderDialog
@@ -806,6 +637,113 @@ function FolderItem({ node, selectedId, collapsed, onToggle, onSelect, onLocalAc
         </>
       )}
     </Collapsible>
+  )
+}
+
+function shortName(name: string): string {
+  if (name.includes('@')) return name.split('@')[0].split('.')[0]
+  return name.split(/\s+/)[0]
+}
+
+function AccountSwitcher({ accounts, inboxes, syncStates, mailbox, onSelect, onOpenAccounts, onOpenSettings }: {
+  accounts: Account[]
+  inboxes: Folder[]
+  syncStates: Record<string, AccountSyncState>
+  mailbox: Mailbox
+  onSelect: (mailbox: Mailbox) => void
+  onOpenAccounts: () => void
+  onOpenSettings: () => void
+}) {
+  const activeAccountId = mailbox.kind === 'folder' ? mailbox.folder.accountId : mailbox.kind === 'archived' ? mailbox.accountId : null
+  const activeIndex = accounts.findIndex((a) => a.id === activeAccountId)
+  const shownIndex = activeIndex >= 0 ? activeIndex : 0
+  const activeAccount = accounts[shownIndex]
+  const barRef = useRef<HTMLDivElement>(null)
+
+  const goTo = useCallback((index: number) => {
+    const account = accounts[index]
+    if (!account) return
+    const inbox = inboxes.find((f) => f.accountId === account.id)
+    if (inbox) onSelect({ kind: 'folder', folder: inbox })
+  }, [accounts, inboxes, onSelect])
+
+  useEffect(() => {
+    const bar = barRef.current
+    if (!bar || accounts.length < 2) return
+    let cooldown = 0
+    let accumulated = 0
+    const onWheel = (e: WheelEvent) => {
+      if (Math.abs(e.deltaX) < Math.abs(e.deltaY)) return
+      e.preventDefault()
+      if (cooldown) return
+      accumulated += e.deltaX
+      if (Math.abs(accumulated) < 40) return
+      const dir = accumulated > 0 ? 1 : -1
+      accumulated = 0
+      const next = Math.max(0, Math.min(accounts.length - 1, shownIndex + dir))
+      if (next !== shownIndex) goTo(next)
+      cooldown = window.setTimeout(() => { cooldown = 0 }, 400)
+    }
+    bar.addEventListener('wheel', onWheel, { passive: false })
+    return () => {
+      bar.removeEventListener('wheel', onWheel)
+      if (cooldown) clearTimeout(cooldown)
+    }
+  }, [accounts.length, shownIndex, goTo])
+
+  if (accounts.length === 0 || !activeAccount) return null
+
+  const failure = visibleSyncFailure(syncStates[activeAccount.id])
+
+  return (
+    <div ref={barRef} className="flex items-center gap-2 px-2.5 py-2">
+      <DropdownMenu>
+        <DropdownMenuTrigger className="flex items-center gap-2 rounded-lg px-1 py-0.5 outline-hidden transition-colors hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-sidebar-ring">
+          <span className="relative shrink-0">
+            <CuteAvatar index={shownIndex} color={activeAccount.color} className="size-7" />
+            {failure && <span className="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-destructive ring-1 ring-sidebar" />}
+          </span>
+          <span className="truncate text-sm font-medium">{shortName(activeAccount.displayName)}</span>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent side="top" align="start" className="min-w-48">
+          <DropdownMenuItem onClick={onOpenAccounts}>
+            <HugeiconsIcon icon={UserAdd01Icon} className="mr-2 size-4" />
+            {t('mail:addAccount')}
+          </DropdownMenuItem>
+          <DropdownMenuItem onClick={onOpenSettings}>
+            <HugeiconsIcon icon={Settings01Icon} className="mr-2 size-4" />
+            {t('mail:settings')}
+          </DropdownMenuItem>
+          {accounts.length > 1 && (
+            <>
+              <DropdownMenuSeparator />
+              {accounts.map((account, i) => (
+                <DropdownMenuItem key={account.id} onClick={() => goTo(i)}>
+                  <CuteAvatar index={i} color={account.color} className="mr-2 size-5" />
+                  <span className="truncate">{shortName(account.displayName)}</span>
+                  {account.id === activeAccountId && <span className="ml-auto text-xs text-muted-foreground">✓</span>}
+                </DropdownMenuItem>
+              ))}
+            </>
+          )}
+        </DropdownMenuContent>
+      </DropdownMenu>
+      {accounts.length > 1 && (
+        <div className="flex items-center gap-0.5">
+          {accounts.map((_, i) => (
+            <span key={accounts[i].id} className={cn('size-1 rounded-full transition-colors', i === shownIndex ? 'bg-sidebar-foreground/50' : 'bg-sidebar-foreground/15')} />
+          ))}
+        </div>
+      )}
+      <button
+        type="button"
+        aria-label={t('mail:settings')}
+        onClick={onOpenSettings}
+        className="ml-auto flex size-7 items-center justify-center rounded-md text-sidebar-foreground/30 outline-hidden transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground/60 focus-visible:ring-2 focus-visible:ring-sidebar-ring"
+      >
+        <HugeiconsIcon icon={Settings01Icon} className="size-4" />
+      </button>
+    </div>
   )
 }
 
