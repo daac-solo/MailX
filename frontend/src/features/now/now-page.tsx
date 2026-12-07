@@ -328,7 +328,7 @@ export function NowPage({ client, accounts, folders, syncStates, draftCount, out
             <div data-slot="now-content" className="mx-auto grid w-full max-w-210 shrink-0 grid-cols-1 gap-x-6 gap-y-10 lg:grid-cols-2">
               <header {...motionProps(mode, 0, 'px-3 lg:col-span-2')}>
                 <p className="text-sm text-muted-foreground/80">{date}</p>
-                <h1 className="mt-2 text-4xl font-semibold tracking-tight text-balance"><GreetingIcon segment={segment} mode={mode} />{greeting}</h1>
+                <h1 className="display-thin mt-2 text-5xl leading-[1.05] text-balance"><GreetingIcon segment={segment} mode={mode} /><GreetingText greeting={greeting} name={name} /></h1>
                 <SummaryLine client={client} preset={data ? summaryLine(now, context) : null} summary={summary} mode={mode} />
                 {nothingPending && (
                   <div data-slot="now-quiet-badge" className="mt-4 inline-flex items-center gap-2 rounded-full bg-muted/55 px-3.5 py-1.5 text-sm text-muted-foreground">
@@ -403,4 +403,17 @@ function summaryLine(now: Date, context: LineContext) {
     case 'solarTerm': return t(key, { term: t(`now:solarTerms.${context.term}`) })
     default: return t(key)
   }
+}
+
+/** The greeting in thin sans with the person's name set in the heavy display serif. */
+function GreetingText({ greeting, name }: { greeting: string; name: string | null | undefined }) {
+  const at = name ? greeting.indexOf(name) : -1
+  if (!name || at < 0) return <>{greeting}</>
+  return (
+    <>
+      {greeting.slice(0, at)}
+      <span className="display-serif display-tight">{name}</span>
+      {greeting.slice(at + name.length)}
+    </>
+  )
 }

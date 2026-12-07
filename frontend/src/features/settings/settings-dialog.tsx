@@ -143,7 +143,7 @@ export function SettingsDialog({ client, target, onClose }: SettingsDialogProps)
           </Sidebar>
           <main className="flex min-h-0 min-w-0 flex-col overflow-hidden bg-(--settings-canvas) md:col-start-2 md:row-span-2 md:row-start-1">
             <header className="flex shrink-0 items-center gap-2 px-6 pt-5 pb-3 md:pt-6 md:pb-4 md:pr-12">
-              <h2 className="text-lg font-semibold tracking-tight">{sectionName}</h2>
+              <h2 className="display-serif text-2xl">{sectionName}</h2>
             </header>
             <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
               {section === 'general' && <GeneralPane client={client} />}

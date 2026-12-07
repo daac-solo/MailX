@@ -4,6 +4,7 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 @import "@fontsource-variable/inter";
+@import "@fontsource-variable/fraunces/opsz.css";
 
 @custom-variant dark (&:is(.dark *));
 
@@ -12,58 +13,65 @@
      DEFAULT_INTERFACE_FONTS in lib/appearance.ts, which overrides it at runtime. */
   --app-font-sans: "Inter Variable", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI",
     "Microsoft YaHei", "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC", system-ui, sans-serif;
+  /* Display serif (Dia-style editorial headings): one heavy serif against the thin sans. */
+  --app-font-serif: "Fraunces Variable", "Songti SC", "Noto Serif SC", "Noto Serif CJK SC", "Source Han Serif SC", Georgia, serif;
   --titlebar-height: 2.5rem;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   color-scheme: light;
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.145 0 0);
+  --background: #ffffff;
+  --foreground: #000000;
   --card: oklch(1 0 0);
-  --card-foreground: oklch(0.145 0 0);
+  --card-foreground: #000000;
   --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.145 0 0);
-  --primary: oklch(0.205 0 0);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.97 0 0);
-  --secondary-foreground: oklch(0.205 0 0);
-  --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
+  --popover-foreground: #000000;
+  --primary: #000000;
+  --primary-foreground: #ffffff;
+  --secondary: #f4f4f4;
+  --secondary-foreground: #000000;
+  --muted: #f4f4f4;
+  --muted-foreground: #929292;
   /* Opaque equivalent of `bg-muted/40` over `bg-background` so the list panel
      keeps an opaque backing layer in macOS WKWebView on 1x displays. */
   --mail-list-background: color-mix(in oklab, var(--muted) 40%, var(--background));
-  --accent: oklch(0.97 0 0);
-  --accent-foreground: oklch(0.205 0 0);
-  --mail-selection-accent: var(--color-blue-500);
+  --accent: #f4f4f4;
+  --accent-foreground: #000000;
+  --mail-selection-accent: #0358f7;
   --mail-selection: color-mix(in oklab, var(--mail-selection-accent) 18%, var(--background));
-  --mail-selection-muted-foreground: oklch(0.43 0 0);
+  --mail-selection-muted-foreground: #6b6b6b;
   /* A picked row in the list's selection mode: a faint wash under the accent border. */
   --mail-pick: color-mix(in oklab, var(--mail-selection-accent) 8%, var(--background));
-  --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.922 0 0);
-  --input: oklch(0.922 0 0);
-  --ring: oklch(0.708 0 0);
+  --destructive: #fa3d1d;
+  --border: #ebebeb;
+  --input: #dddddd;
+  --ring: #d9d9d9;
   --chart-1: oklch(0.87 0 0);
   --chart-2: oklch(0.556 0 0);
   --chart-3: oklch(0.439 0 0);
   --chart-4: oklch(0.371 0 0);
   --chart-5: oklch(0.269 0 0);
-  --radius: 0.625rem;
-  --sidebar: oklch(0.985 0 0);
-  --sidebar-foreground: oklch(0.145 0 0);
-  --sidebar-primary: oklch(0.205 0 0);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.97 0 0);
-  --sidebar-accent-foreground: oklch(0.205 0 0);
-  --sidebar-border: oklch(0.922 0 0);
-  --sidebar-ring: oklch(0.708 0 0);
+  --radius: 0.875rem;
+  --sidebar: #f8f8f8;
+  --sidebar-foreground: #000000;
+  --sidebar-primary: #000000;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #ffffff;
+  --sidebar-accent-foreground: #000000;
+  --sidebar-border: #ebebeb;
+  --sidebar-ring: #d9d9d9;
   /* Settings & account dialog surfaces: soft tinted canvas with crisp elevated group cards,
      echoing the main window's canvas-and-island hierarchy. */
-  --settings-canvas: oklch(0.974 0 0);
-  --settings-card: oklch(1 0 0);
+  --settings-canvas: #f8f8f8;
+  --settings-card: #ffffff;
   --settings-divider: oklch(0 0 0 / 6%);
   --mail-list-divider: oklch(0 0 0 / 8%);
+  /* Depth (Dia): soft and light, never heavier than 0.1 black on light surfaces. */
+  --shadow-resting: 0 2px 8px rgba(0, 0, 0, 0.06), 0 0 2px rgba(0, 0, 0, 0.04);
+  --shadow-floating: 0 8px 22px rgba(0, 0, 0, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.6);
+  /* The one main action per view sits on a faint lime glow. */
+  --cta-glow: 0 6px 18px -6px rgba(170, 220, 60, 0.55);
   /* AI identity (ai-chat-ui.md 4.6): cyan-blue, blue-violet, magenta. Not tied to the accent colour.
      Light is calmer so it does not go grey on white; dark can be brighter. Decoration and icons only, never text. */
   --ai-1: oklch(0.7 0.13 215);
@@ -128,9 +136,9 @@ body { margin: 0; min-width: 320px; }
 
 /* The canvas under the title bar and navigation; islands float above it. */
 .app-canvas {
-  --sidebar: oklch(0.95 0 0);
-  --sidebar-accent: oklch(0.905 0 0);
-  --sidebar-border: oklch(0.88 0 0);
+  --sidebar: #f8f8f8;
+  --sidebar-accent: #ffffff;
+  --sidebar-border: #ebebeb;
 }
 .dark .app-canvas {
   --sidebar: oklch(0.115 0 0);
@@ -139,9 +147,9 @@ body { margin: 0; min-width: 320px; }
 }
 /* Settings & account dialog navigation: distinct calm tone beside the tinted settings canvas. */
 .settings-sidebar {
-  --sidebar: oklch(0.948 0 0);
-  --sidebar-accent: oklch(0.898 0 0);
-  --sidebar-border: oklch(0.88 0 0);
+  --sidebar: #f8f8f8;
+  --sidebar-accent: #ffffff;
+  --sidebar-border: #ebebeb;
 }
 .dark .settings-sidebar {
   --sidebar: oklch(0.155 0 0);
@@ -166,6 +174,10 @@ html[data-translucent].dark .app-canvas {
 
 @theme inline {
   --font-heading: var(--font-sans);
+  --font-serif: var(--app-font-serif);
+  --shadow-sm: var(--shadow-resting);
+  --shadow-md: var(--shadow-floating);
+  --shadow-lg: var(--shadow-floating);
   --font-sans: var(--app-font-sans);
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);
@@ -260,6 +272,9 @@ html[data-translucent].dark .app-canvas {
   --settings-card: oklch(0.185 0 0);
   --settings-divider: oklch(1 0 0 / 7%);
   --mail-list-divider: oklch(1 0 0 / 9%);
+  --shadow-resting: 0 2px 8px rgba(0, 0, 0, 0.3), 0 0 2px rgba(0, 0, 0, 0.3);
+  --shadow-floating: 0 6px 20px rgba(0, 0, 0, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.15);
+  --cta-glow: 0 6px 18px -8px rgba(170, 220, 60, 0.35);
 }
 
 /* Grouped settings card rhythm: balanced row padding, subtle hairlines between
@@ -771,3 +786,41 @@ html[data-translucent].dark .app-canvas {
   .now-ambient-twinkle,
   .now-ambient-fall {
     animation: none;}}
+
+/* Dia-style display type: a heavy serif word or heading with tight tracking. */
+.display-serif {
+  font-family: var(--app-font-serif);
+  font-weight: 650;
+  font-optical-sizing: auto;
+  letter-spacing: -0.01em;
+}
+/* The display cut and very tight tracking are for large type only (the Now greeting). */
+.display-serif.display-tight { font-variation-settings: "opsz" 72; letter-spacing: -0.05em; }
+:lang(zh-CN) .display-serif, .display-serif:lang(zh-CN) { letter-spacing: 0; }
+.display-thin {
+  font-weight: 300;
+  letter-spacing: -0.04em;
+}
+
+/* Islands rest on the canvas with a soft shadow instead of a hard edge. */
+[data-slot="island"] { box-shadow: var(--shadow-resting); }
+
+/* Sidebar: pill-shaped items; the current one is a small white chip lifted off the canvas. */
+.app-canvas [data-sidebar="menu-button"],
+.settings-sidebar [data-sidebar="menu-button"] { border-radius: 9999px; padding-inline: 0.875rem; }
+.app-canvas [data-sidebar="menu-button"][data-active],
+.settings-sidebar [data-sidebar="menu-button"][data-active] { box-shadow: var(--shadow-resting); }
+.app-canvas [data-sidebar="menu-button"]:hover:not([data-active]),
+.settings-sidebar [data-sidebar="menu-button"]:hover:not([data-active]) {
+  background-color: color-mix(in oklab, var(--foreground) 5%, transparent);
+}
+
+/* The single main action in the sidebar (Compose): black pill on a faint lime glow. */
+.app-canvas [data-sidebar="menu-button"].primary-action,
+.app-canvas [data-sidebar="menu-button"].primary-action:hover,
+.app-canvas [data-sidebar="menu-button"].primary-action:active {
+  background-color: var(--primary);
+  color: var(--primary-foreground);
+  box-shadow: var(--cta-glow);
+}
+.app-canvas [data-sidebar="menu-button"].primary-action:hover { opacity: 0.88; }

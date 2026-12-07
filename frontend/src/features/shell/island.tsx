@@ -7,7 +7,7 @@ export function Island({ className, ...props }: ComponentProps<'div'>) {
     <div
       data-slot="island"
       className={cn(
-        'relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-lg bg-background text-foreground',
+        'relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[20px] bg-background text-foreground',
         className,
       )}
       {...props}

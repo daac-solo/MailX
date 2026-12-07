@@ -159,7 +159,7 @@ export function EmailList(props: EmailListProps) {
           <>
             {contact ? <ContactTitle contact={contact} /> : (
               <div className="flex min-w-0 flex-1 items-center gap-2">
-                <h1 className="min-w-0 truncate text-base font-semibold">{title}</h1>
+                <h1 className="display-serif min-w-0 truncate text-xl">{title}</h1>
                 {account ? (
                   <AccountTag name={account.displayName} color={account.color} title={account.emailAddress} variant="pill" className="min-w-0 shrink" />
                 ) : (

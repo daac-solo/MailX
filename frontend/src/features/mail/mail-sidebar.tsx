@@ -222,7 +222,7 @@ export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, o
       <SidebarHeader>
         <SidebarMenu>
           <SidebarMenuItem>
-            <SidebarMenuButton onClick={(event) => onCompose(openIntent(event))} className="font-medium" title={t('mail:composeShortcut', { shortcut: COMPOSE_SHORTCUT })}>
+            <SidebarMenuButton onClick={(event) => onCompose(openIntent(event))} className="primary-action font-medium" title={t('mail:composeShortcut', { shortcut: COMPOSE_SHORTCUT })}>
               <HugeiconsIcon icon={PencilEdit02Icon} />
               <span>{t('mail:compose')}</span>
             </SidebarMenuButton>

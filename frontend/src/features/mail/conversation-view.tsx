@@ -684,7 +684,7 @@ export function ConversationView({
         {/* Thread subject block — rendered once, wraps naturally without clipping. */}
         <div className="flex flex-col gap-1 px-1">
           <div className="flex items-baseline gap-2.5">
-            <h2 className="min-w-0 flex-1 text-base leading-snug font-semibold break-words">{subjectText}</h2>
+            <h2 className="display-serif min-w-0 flex-1 text-xl leading-snug break-words">{subjectText}</h2>
             <span className="shrink-0 text-xs text-muted-foreground">{t('mail:threadCount', { count: messages.length })}</span>
           </div>
           {page.possiblyIncomplete && (
