@@ -422,6 +422,7 @@ fn main() {
             commands::emails_set_flags,
             commands::emails_select,
             commands::contacts_list_aggregations,
+            commands::contacts_sent_to,
             commands::contacts_set_aggregation,
             commands::contacts_suggest,
             commands::emails_undo_archive,

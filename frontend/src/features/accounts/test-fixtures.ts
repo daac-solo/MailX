@@ -100,6 +100,7 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     listContactAggregations: vi.fn<MailxClient['listContactAggregations']>().mockResolvedValue([]),
     setContactAggregation: vi.fn<MailxClient['setContactAggregation']>().mockResolvedValue(undefined),
     suggestContacts: vi.fn<MailxClient['suggestContacts']>().mockResolvedValue([]),
+    listSentRecipients: vi.fn<MailxClient['listSentRecipients']>().mockResolvedValue([]),
     undoArchive: vi.fn<MailxClient['undoArchive']>().mockResolvedValue(undefined),
     onMailStateChanged: vi.fn<MailxClient['onMailStateChanged']>().mockReturnValue(() => undefined),
     onDeletions: vi.fn<MailxClient['onDeletions']>().mockReturnValue(() => undefined),

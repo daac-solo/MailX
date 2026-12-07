@@ -24,6 +24,9 @@ const NO_REPLY: [&str; 6] = [
     "mailer-daemon",
     "postmaster",
 ];
+/// The most correspondents [`AccountService::sent_recipient_addresses`] returns.
+pub const SENT_RECIPIENT_LIMIT: u32 = 5_000;
+
 /// A message sent to an address weighs this many received ones.
 const SENT_WEIGHT: u32 = 3;
 
@@ -44,6 +47,13 @@ pub(crate) fn normalize_sender_address(value: &str, field: &str) -> Result<Strin
 impl AccountService {
     pub fn list_contact_aggregations(&self) -> Result<Vec<ContactAggregation>, AppError> {
         self.storage.list_contact_aggregations()
+    }
+
+    /// Everyone you have written to, newest first, capped at
+    /// [`SENT_RECIPIENT_LIMIT`]. The list view uses it to tell mail from
+    /// people you correspond with apart from automated mail.
+    pub fn sent_recipient_addresses(&self) -> Result<Vec<String>, AppError> {
+        self.storage.sent_recipient_addresses(SENT_RECIPIENT_LIMIT)
     }
 
     /// Idempotent: setting an existing rule or removing a missing one succeeds.

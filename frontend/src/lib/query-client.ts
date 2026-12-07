@@ -78,6 +78,7 @@ export const composeKeys = {
 export const contactKeys = {
   all: ['contacts'] as const,
   aggregations: () => [...contactKeys.all, 'aggregations'] as const,
+  sentTo: () => [...contactKeys.all, 'sent-to'] as const,
 }
 
 /** Which translation services have a saved key, and what the saved translations take up. Only the user's own edits change them. */

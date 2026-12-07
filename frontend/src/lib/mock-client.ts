@@ -1147,6 +1147,16 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       const role = (email: EmailDetail) => folders.find((folder) => folder.id === email.summary.folderId)?.role
       return mockContactSuggestions(emails, role, ownAddresses(), query, limit)
     },
+    async listSentRecipients() {
+      const role = (email: EmailDetail) => folders.find((folder) => folder.id === email.summary.folderId)?.role
+      const seen = new Set<string>()
+      const sent = emails.filter((email) => role(email) === 'sent')
+        .sort((a, b) => b.summary.receivedAt.localeCompare(a.summary.receivedAt))
+      for (const email of sent) {
+        for (const person of [...email.to, ...email.cc]) seen.add(person.address.trim().toLowerCase())
+      }
+      return [...seen].filter(Boolean)
+    },
     async getMailOverview(query) {
       // Same scope rules as the core (app/overview.rs): inbox mail that is not
       // archived; starred unread outside junk and trash.

@@ -451,3 +451,28 @@ fn scoped_contacts_do_not_use_other_account_names_sent_rank_or_own_address_exclu
             .is_empty()
     );
 }
+
+#[test]
+fn sent_recipients_are_everyone_written_to_newest_first() {
+    let mut f = setup();
+    f.put_at(
+        0,
+        "INBOX",
+        &[from("newsletter@shop.test", Some("Shop"), hours(5))],
+    );
+    f.put_at(
+        0,
+        "Sent",
+        &[
+            sent_to(&[("Old.Friend@Example.Test", Some("Old"))], hours(1)),
+            sent_to(&[("recruiter@corp.test", None), ("old.friend@example.test", None)], hours(3)),
+        ],
+    );
+    f.put_at(1, "Sent", &[sent_to(&[("cousin@family.test", Some("Cousin"))], hours(2))]);
+    // Received mail never counts, addresses are lowercased and listed once,
+    // and every account's Sent folder is included.
+    assert_eq!(
+        f.service.sent_recipient_addresses().unwrap(),
+        ["old.friend@example.test", "recruiter@corp.test", "cousin@family.test"]
+    );
+}

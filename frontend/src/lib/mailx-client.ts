@@ -305,6 +305,8 @@ export interface MailxClient {
    * people you wrote to first. `limit` defaults to 8, at most 20; a blank query returns none.
    */
   suggestContacts(query: string, limit?: number): Promise<ContactSuggestion[]>
+  /** Everyone you have written to (lowercased addresses, newest first, at most 5000), from mail on this device. */
+  listSentRecipients(): Promise<string[]>
   /** Restores only an archive operation's changes; newer changes are never overwritten. */
   undoArchive(undoToken: string): Promise<void>
   /** Committed local flag/archive changes, including those made by agents. */
@@ -860,6 +862,7 @@ export function createDesktopClient(): MailxClient {
     listContactAggregations: () => call<ContactAggregation[]>('contacts_list_aggregations', {}),
     setContactAggregation: (address, aggregated) => call<void>('contacts_set_aggregation', { address, aggregated }),
     suggestContacts: (query, limit) => call<ContactSuggestion[]>('contacts_suggest', limit === undefined ? { query } : { query, limit }),
+    listSentRecipients: () => call<string[]>('contacts_sent_to', {}),
     undoArchive: (undoToken) => call<void>('emails_undo_archive', { undoToken }),
     onMailStateChanged: (listener) => subscribe<MailStateChanged>('mailx://mail-state-changed', listener),
     onDeletions(listener) {

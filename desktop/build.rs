@@ -105,6 +105,7 @@ fn main() {
             "emails_set_flags",
             "emails_select",
             "contacts_list_aggregations",
+            "contacts_sent_to",
             "contacts_set_aggregation",
             "contacts_suggest",
             "attachments_save",

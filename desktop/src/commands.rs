@@ -1639,6 +1639,21 @@ pub(crate) async fn emails_set_flags(
     }))
 }
 
+/// Everyone the user has written to, for ranking list rows.
+#[tauri::command]
+pub(crate) async fn contacts_sent_to(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<Vec<String>>, ()> {
+    let args = authorize(&window, "contacts_sent_to")
+        .and_then(|_| parse::<EmptyArgs>(request.body()));
+    Ok(respond(match args {
+        Ok(_) => state.run(|core| core.sent_recipient_addresses()).await,
+        Err(error) => Err(error),
+    }))
+}
+
 /// The senders aggregated into one list row.
 #[tauri::command]
 pub(crate) async fn contacts_list_aggregations(

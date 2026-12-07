@@ -282,6 +282,33 @@ impl Storage {
             .collect::<Result<Vec<_>, _>>()?)
     }
 
+    /// Every address you have written to (lowercased, deduplicated), newest
+    /// first and at most `limit`: To and Cc of sent-role rows and the SMTP
+    /// recipients of local Sent copies, across all accounts.
+    pub(crate) fn sent_recipient_addresses(&self, limit: u32) -> Result<Vec<String>, AppError> {
+        let sql = format!(
+            "WITH s AS (SELECT m.received_at, m.to_addresses, m.cc_addresses
+                        {VISIBLE_MESSAGES} AND {SENT}),
+                  l AS (SELECT o.accepted_at, o.envelope {LOCAL_COPIES}),
+                  r(address, at) AS (
+                    SELECT lower(json_extract(j.value, '$.address')), s.received_at
+                      FROM s, json_each(s.to_addresses) j
+                    UNION ALL
+                    SELECT lower(json_extract(j.value, '$.address')), s.received_at
+                      FROM s, json_each(s.cc_addresses) j
+                    UNION ALL
+                    SELECT lower(j.value), l.accepted_at
+                      FROM l, json_each(l.envelope, '$.recipients') j WHERE {EXPLICIT_RECIPIENT})
+             SELECT address FROM r WHERE address IS NOT NULL AND address <> ''
+              GROUP BY address ORDER BY MAX(at) DESC, address LIMIT ?1"
+        );
+        Ok(self
+            .db
+            .prepare(&sql)?
+            .query_map(params![limit], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?)
+    }
+
     /// Mail of the unified Sent view addressed to each of `addresses`
     /// (lowercased): To and Cc of sent-role rows, the SMTP recipients (Bcc
     /// included) of local Sent copies. A recipient listed twice on one

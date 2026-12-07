@@ -13,6 +13,8 @@ import { displayName, formatFullTime, formatListTime, recipientsLabel } from './
 import { LocalOnlyMarker } from './local-only-marker'
 import { OfflineReadyMarker } from './offline-ready-marker'
 import { SenderAvatar } from './sender-avatar'
+import { isAutomatedSender } from './classify-sender'
+import { useIsCorrespondent } from './correspondents-context'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
 import { AccountBar, AccountTag } from '@/features/accounts/account-mark'
 import { readyVerificationCode, type ReadyVerificationCode, type VerificationCodes } from './use-verification-codes'
@@ -306,6 +308,14 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
   const mailboxBadge = account && !group && mailboxLabel === 'icon'
   const mailboxName = `${account?.displayName ?? ''} <${account?.emailAddress ?? ''}>`
   const hideTime = hasActions && actionsVisible
+  // Rank rows so real mail stands out: unread mail from a person is bold and
+  // black with the blue dot; automated mail (notifications, newsletters)
+  // recedes to gray and keeps only a quiet hollow dot while unread.
+  const unread = group ? group.unread > 0 : !email.isRead
+  // Anyone you have written to counts as a person, whatever their address looks like.
+  const correspondent = useIsCorrespondent(email.from.address)
+  const automated = !sentView && !correspondent && isAutomatedSender(email.from.address)
+  const important = unread && !automated
   return (
     <div
       ref={setRowNode}
@@ -371,6 +381,8 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
       data-menu-open={menuOpen ? '' : undefined}
       data-sender-group={group ? '' : undefined}
       data-density={listDensity}
+      data-important={important ? '' : undefined}
+      data-automated={automated ? '' : undefined}
       className={cn(
         'mail-row group/row absolute inset-x-3 cursor-pointer rounded-lg text-left text-sm transition-colors focus-within:bg-foreground/5',
         selectionMode && !group
@@ -421,7 +433,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
         >
           {mailboxBar && <span className="sr-only">{t('mail:mailboxLabel', { name: mailboxName })}</span>}
           <span className="relative shrink-0">
-            <SenderAvatar sender={counterpart} accountId={email.accountId} className={density.avatar} />
+            <SenderAvatar sender={counterpart} accountId={email.accountId} className={cn(density.avatar, automated && 'opacity-55 grayscale')} />
             {mailboxBadge && account && (
               <span
                 role="img"
@@ -439,7 +451,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                 {/* Sender first; in cross-account name mode, sender + mailbox flow as one
                     stream that fades smoothly under the right-hand timestamp (matching .row-actions). */}
                 <span className={cn('flex min-w-0 flex-1 items-center gap-1.5', mailboxNameMode && 'overflow-hidden whitespace-nowrap')}>
-                  <span className={cn('font-normal', mailboxNameMode ? 'shrink-0' : 'min-w-0 shrink truncate')}>{sentView ? recipientsLabel(email.to) : displayName(email.from)}</span>
+                  <span className={cn(important ? 'font-semibold text-foreground' : unread ? 'font-medium text-foreground/70' : automated ? 'font-normal text-muted-foreground' : 'font-normal text-foreground/80', mailboxNameMode ? 'shrink-0' : 'min-w-0 shrink truncate')}>{sentView ? recipientsLabel(email.to) : displayName(email.from)}</span>
                   {group && (
                     <>
                       <span className="shrink-0 text-xs text-muted-foreground">{t('mail:senderGroupCount', { count: group.total })}</span>
@@ -462,7 +474,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                 {email.archived && !group && <span className="shrink-0 text-xs text-muted-foreground">{t('mail:archivedMarker')}</span>}
               </div>
               {/* The blue dot is the only visual read-state marker in the row. */}
-              <div className={cn('flex items-center gap-1.5 text-xs text-foreground/75', group && 'pr-5')}>
+              <div className={cn('flex items-center gap-1.5 text-xs', important ? 'font-medium text-foreground' : automated ? 'text-muted-foreground' : 'text-foreground/70', group && 'pr-5')}>
                 {starMarker}
                 <span className="truncate">{email.subject || t('mail:noSubject')}</span>
                 {email.hasAttachment && (
@@ -482,8 +494,15 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
         {/* A fixed narrow strip, the same on every row so the dots line up. It only
             shows the unread dot; read rows leave it empty. */}
         <div data-slot="email-state" className="order-1 flex h-2 w-3 shrink-0 items-center justify-center">
-          {(group ? group.unread > 0 : !email.isRead) && (
-            <span role="img" aria-label={t('mail:unread')} className="pointer-events-none size-2 rounded-full bg-blue-500 dark:bg-blue-400" />
+          {unread && (
+            <span
+              role="img"
+              aria-label={t('mail:unread')}
+              className={cn(
+                'pointer-events-none rounded-full',
+                automated ? 'size-1.5 ring-1 ring-muted-foreground' : 'size-2 bg-blue-500 dark:bg-blue-400',
+              )}
+            />
           )}
         </div>
         <div className={cn('order-3 absolute right-3 flex h-7 items-center justify-end', density.actions)}>

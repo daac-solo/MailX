@@ -596,6 +596,11 @@ impl MailxCore {
         self.accounts()?.select_emails(query)
     }
 
+    /// Everyone you have written to, newest first (lowercased addresses).
+    pub fn sent_recipient_addresses(&self) -> Result<Vec<String>, AppError> {
+        self.accounts()?.sent_recipient_addresses()
+    }
+
     /// The senders aggregated into one list row, with their visible message counts.
     pub fn list_contact_aggregations(&self) -> Result<Vec<ContactAggregation>, AppError> {
         self.accounts()?.list_contact_aggregations()

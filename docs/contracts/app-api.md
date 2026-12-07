@@ -681,6 +681,7 @@ MailxClient 额外表达 `hostUnavailable`（普通浏览器无桌面宿主）�
 - **全选。** `selectEmails` 在折叠生效时排除已聚合发件人的邮件（折叠行不可选择），其余与 `emails_list` 的独立行一致。
 - **规则列表。** `listContactAggregations()` 对应 `contacts_list_aggregations`（无参数），返回 `ContactAggregation[]`，`ContactAggregation { address, name: string | null, messageCount, latestReceivedAt: string | null, createdAt }`：`name` 取该地址最新一封可见邮件的发件人名，`messageCount` 为所有账号中该地址在垃圾邮件和已删除邮件之外的可见邮件数（与联系人视图一致），按名称（无名称时按地址）不区分大小写排序。
 - **设置规则。** `setContactAggregation(address, aggregated)` 对应 `contacts_set_aggregation`，`{ address, aggregated: boolean }`；地址校验同 `fromAddress`，失败返回 `validation`（字段 `address`）。幂等：重复添加或删除不存在的规则都成功。两个命令只开放给主窗口，参数拒绝未知字段。
+- **写过信的人。** `listSentRecipients()` 对应 `contacts_sent_to`（无参数），返回 `string[]`：所有账号中写过信的收件人地址（已发送角色文件夹邮件的 To 与 Cc、本机已发送副本的 SMTP 收件人，含密送），小写去重，按最近一次写信时间倒序、同时间按地址排序，最多 5000 个。只读本机已有邮件，不联系服务器。列表据此把来自这些人的邮件视为真人来信，与发件地址判断无关；读取失败时列表退回仅按发件地址判断。只开放给主窗口。
 - **TypeScript。** `EmailListQuery` 新增 `fromAddress: string | null` 与 `groupSenders: boolean`；`mock-client` 按同样语义实现。
 
 ### 收件人补全（主窗口与写信窗口）

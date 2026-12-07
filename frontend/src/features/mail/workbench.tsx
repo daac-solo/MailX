@@ -69,6 +69,7 @@ import { useSaveToLocal } from './use-save-to-local'
 import { SaveToLocalDialog } from './save-to-local-dialog'
 import type { MoveMenu } from './email-menu-actions'
 import { useContactAggregation } from './use-contact-aggregation'
+import { CorrespondentsProvider } from './correspondents'
 import { useMailStateChanges } from './use-mail-state-changes'
 import { ReaderAddons, ReaderAddonSources } from './reader-addons'
 import { NO_VERIFICATION_CODES, useReaderAddonSlots } from './reader-addon-slots'
@@ -1410,6 +1411,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               data-slot="list-pane"
               className={cn('h-full min-h-0', slide && !reducedMotion && listSlideClass(slide))}
             >
+            <CorrespondentsProvider client={client}>
             <ReaderAddons slots={addons}>{({ verification }) => (
             <EmailList
               verification={verification ?? undefined}
@@ -1502,6 +1504,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               })()}
             />
             )}</ReaderAddons>
+            </CorrespondentsProvider>
             </div>
             )}
           </ResizablePanel>
