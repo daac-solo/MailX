@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { act, render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
+import { i18n } from '@/i18n'
 import { Toaster } from '@/components/ui/toast'
 import { testClient } from '@/features/accounts/test-fixtures'
 import { withTitleBar } from '@/test/title-bar'
@@ -165,6 +166,71 @@ describe('the update flow', () => {
     expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
     expect(client.downloadUpdate).not.toHaveBeenCalled()
     expect(client.restartToUpdate).not.toHaveBeenCalled()
+  })
+
+  it('localizes bilingual release notes and dates to zh-CN / en, falls back for other languages, and shows byte progress', async () => {
+    const bilingual: UpdateSnapshot = {
+      canInstall: true,
+      phase: 'downloading',
+      version: '0.7.2',
+      current: '0.7.1',
+      date: 1767254400,
+      downloaded: Math.round(8.2 * 1024 * 1024),
+      total: Math.round(18.1 * 1024 * 1024),
+      notes: [
+        '### 🚀 Feature',
+        '- Show localized notes in the desktop updater. / 在桌面端更新器中按语言展示更新说明。 ([#380](https://github.com/GuqierMcl/MailX/pull/380), [#381](https://github.com/GuqierMcl/MailX/pull/381))',
+      ].join('\n'),
+    }
+    const client = testClient()
+    render(<UpdateDialog client={client} snapshot={bilingual} open onOpenChange={() => undefined} />)
+    try {
+      expect(screen.getByText('🚀 新功能')).toBeInTheDocument()
+      expect(screen.getByText('在桌面端更新器中按语言展示更新说明。')).toBeInTheDocument()
+      expect(screen.queryByText(/Show localized notes/)).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: '#380' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: '#381' })).toBeInTheDocument()
+      expect(screen.getByText('正在下载 45%（8.2 MB / 18.1 MB）')).toBeInTheDocument()
+
+      await act(async () => { await i18n.changeLanguage('en') })
+      expect(screen.getByText('🚀 New')).toBeInTheDocument()
+      expect(screen.getByText('Show localized notes in the desktop updater.')).toBeInTheDocument()
+      expect(screen.queryByText(/按语言展示更新说明/)).not.toBeInTheDocument()
+      expect(screen.getByText('Downloading 45% (8.2 MB / 18.1 MB)')).toBeInTheDocument()
+      expect(screen.getByText(/^Published /)).not.toHaveTextContent(/年|月|日/)
+
+      await userEvent.click(screen.getByRole('button', { name: '#381' }))
+      expect(client.openExternalLink).toHaveBeenCalledWith('https://github.com/GuqierMcl/MailX/pull/381')
+    } finally {
+      await act(async () => { await i18n.changeLanguage('zh-CN') })
+    }
+  })
+
+  it('uses sky blue for available/downloading, emerald for ready, and destructive for failed in the title bar', async () => {
+    const { emit } = setup(available)
+    const button = await screen.findByRole('button', { name: 'MailX 0.2.0 可用' })
+    expect(button.querySelector('svg')).toHaveClass('text-sky-600')
+    expect(button.querySelector('span[aria-hidden]')).toHaveClass('bg-sky-500')
+
+    act(() => emit({ ...available, phase: 'downloading', downloaded: 45, total: 100 }))
+    const downloadingButton = await screen.findByRole('button', { name: '正在下载 0.2.0（45%）' })
+    const circles = downloadingButton.querySelectorAll('circle')
+    expect(circles[0]).toHaveClass('stroke-sky-500/20')
+    expect(circles[1]).toHaveClass('stroke-sky-500')
+
+    act(() => emit({ ...available, phase: 'ready' }))
+    const readyButton = await screen.findByRole('button', { name: '重启以更新到 0.2.0' })
+    expect(readyButton).toHaveClass('bg-emerald-500/10')
+    expect(readyButton.querySelector('svg')).toHaveClass('text-emerald-600')
+
+    act(() => emit({ ...available, phase: 'failed', stage: 'download' }))
+    const failedButton = await screen.findByRole('button', { name: '更新至 0.2.0 需要处理' })
+    expect(failedButton.querySelector('svg')).toHaveClass('text-destructive')
+
+    act(() => emit({ ...available, canInstall: false, phase: 'ready' }))
+    const notifyOnlyButton = await screen.findByRole('button', { name: '重启以更新到 0.2.0' })
+    expect(notifyOnlyButton.querySelector('svg')).toHaveClass('text-sky-600')
+    expect(notifyOnlyButton.querySelector('span[aria-hidden]')).toHaveClass('bg-sky-500')
   })
 })
 

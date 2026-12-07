@@ -89,6 +89,13 @@ impl DesktopState {
             .is_ok_and(|snapshot| snapshot.settings.mcp.enabled)
     }
 
+    /// The persisted `mcp.allow_trash` switch; false when settings cannot be read.
+    pub(crate) fn mcp_allow_trash(&self) -> bool {
+        self.settings_store()
+            .and_then(|store| store.get())
+            .is_ok_and(|snapshot| snapshot.settings.mcp.allow_trash)
+    }
+
     /// Called from the login-startup blocking worker, never on the UI thread.
     pub(crate) fn startup_background_prefs(&self) -> (bool, bool) {
         self.settings_store()
@@ -360,6 +367,9 @@ impl DesktopState {
                         core.set_activity(*activity);
                     }
                     if let Some(snapshot) = self.notification_snapshot() {
+                        core.set_mark_read_on_archive_or_delete(
+                            snapshot.settings.mail.mark_read_on_archive_or_delete,
+                        );
                         let _ = core.set_sync_window(snapshot.settings.mail.sync_window);
                     }
                     *current = Some(core);

@@ -1,10 +1,10 @@
 import { useId, useState, type MouseEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { ArrowUpRight01Icon, Bug01Icon, BulbIcon, GithubIcon, News01Icon } from '@hugeicons/core-free-icons'
+import { ArrowRight01Icon, ArrowUpRight01Icon, Bug01Icon, BulbIcon, GithubIcon, News01Icon, SunriseIcon } from '@hugeicons/core-free-icons'
 import { Button } from '@/components/ui/button'
 import { FieldGroup } from '@/components/ui/field'
-import { AutoUpdateRow, UpdateStatusRow } from '@/features/updater/about-updates'
+import { AutoUpdateRow, InstalledReleaseNotesButton, UpdateStatusRow } from '@/features/updater/about-updates'
 import type { MailxClient } from '@/lib/mailx-client'
 import { SETTINGS_CARD_CLASS, SettingsPage } from './settings-layout'
 
@@ -15,7 +15,7 @@ const PROJECT_LINKS = [
   { key: 'releases', url: 'https://github.com/GuqierMcl/MailX/releases', icon: News01Icon },
 ] as const
 
-export function AboutPane({ client }: { client: MailxClient }) {
+export function AboutPane({ client, onReplayOnboarding }: { client: MailxClient; onReplayOnboarding?: () => void }) {
   const { t } = useTranslation('settings')
   const id = useId()
 
@@ -23,16 +23,17 @@ export function AboutPane({ client }: { client: MailxClient }) {
     <SettingsPage>
       <div className={`${SETTINGS_CARD_CLASS} flex items-center gap-4 p-4`}>
         <img src={`${import.meta.env.BASE_URL}logo.svg`} alt={t('aboutPage.logo')} width={64} height={64} className="size-16 shrink-0" />
-        <div className="min-w-0">
+        <div className="min-w-0 flex-1">
           <h3 className="text-2xl font-semibold tracking-tight">MailX</h3>
           <p className="mt-1 text-xs text-muted-foreground">{t('version')} <span className="select-text tabular-nums">{__APP_VERSION__}</span></p>
         </div>
+        <InstalledReleaseNotesButton />
       </div>
       <section aria-labelledby={`${id}-updates`} className="flex flex-col gap-2">
         <h3 id={`${id}-updates`} className="px-1 text-xs font-medium text-muted-foreground">{t('aboutPage.updates')}</h3>
         <div className={`${SETTINGS_CARD_CLASS} px-4`}>
           <FieldGroup className="settings-group-body gap-0">
-            <UpdateStatusRow />
+            <UpdateStatusRow client={client} />
             <AutoUpdateRow client={client} />
           </FieldGroup>
         </div>
@@ -46,6 +47,22 @@ export function AboutPane({ client }: { client: MailxClient }) {
         </div>
         <span id={`${id}-external`} className="sr-only">{t('aboutPage.external')}</span>
       </section>
+      {onReplayOnboarding && (
+        <div className={`${SETTINGS_CARD_CLASS} px-2 py-1.5`}>
+          <button
+            type="button"
+            onClick={onReplayOnboarding}
+            className="flex min-h-14 w-full items-center gap-3 rounded-lg px-2 py-2.5 text-left transition-colors hover:bg-muted/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          >
+            <HugeiconsIcon icon={SunriseIcon} size={18} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <span className="text-sm font-medium">{t('aboutPage.replayOnboarding.title')}</span>
+              <span className="text-xs text-muted-foreground">{t('aboutPage.replayOnboarding.description')}</span>
+            </span>
+            <HugeiconsIcon icon={ArrowRight01Icon} size={16} className="shrink-0 text-muted-foreground/70" aria-hidden="true" />
+          </button>
+        </div>
+      )}
     </SettingsPage>
   )
 }

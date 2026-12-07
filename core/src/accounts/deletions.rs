@@ -18,6 +18,7 @@ impl AccountService {
         self.schedule_deletion_with(message_ids, confirmed_permanent, false, now, delay)
     }
 
+    #[cfg(test)]
     pub(crate) fn schedule_deletion_with(
         &mut self,
         message_ids: &[String],
@@ -28,6 +29,25 @@ impl AccountService {
     ) -> Result<ScheduledDeletion, AppError> {
         self.storage
             .schedule_deletion_with(message_ids, confirmed_permanent, partial, now, delay)
+    }
+
+    pub(crate) fn schedule_deletion_with_mark_read(
+        &mut self,
+        message_ids: &[String],
+        confirmed_permanent: bool,
+        partial: bool,
+        mark_read_on_trash: bool,
+        now: DateTime<Utc>,
+        delay: Duration,
+    ) -> Result<ScheduledDeletion, AppError> {
+        self.storage.schedule_deletion_with_mark_read(
+            message_ids,
+            confirmed_permanent,
+            partial,
+            mark_read_on_trash,
+            now,
+            delay,
+        )
     }
 
     pub(crate) fn cancel_deletion(&mut self, batch_id: &str) -> Result<Vec<String>, AppError> {
@@ -48,6 +68,17 @@ impl AccountService {
         now: DateTime<Utc>,
     ) -> Result<LocalDeletionReport, AppError> {
         self.storage.execute_local_deletions(account_id, now)
+    }
+
+    /// Records CAPA for a POP3 account. UIDL support is durable: the worker
+    /// must not re-probe it every round to decide whether deleting is legal.
+    pub(crate) fn record_pop3_capabilities(
+        &self,
+        account_id: &str,
+        capabilities: crate::storage::pop3::Pop3ServerCapabilities,
+    ) -> Result<(), AppError> {
+        self.storage
+            .record_pop3_capabilities(account_id, capabilities)
     }
 
     pub(crate) fn next_deletion_due(

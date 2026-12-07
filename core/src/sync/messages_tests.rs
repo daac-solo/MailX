@@ -89,13 +89,14 @@ fn fixture_with(account_config: serde_json::Value, role: FolderRole) -> Fixture 
             | CoreEvent::Previews(_)
             | CoreEvent::AccountRemoved(_)
             | CoreEvent::MailStateChanged(_)
+            | CoreEvent::SnoozeDue(_)
             | CoreEvent::Backfill(_) => {}
         }),
     });
     let token = WorkerToken {
         account_id: account.id.clone(),
         source: account.mailbox_source_id.clone(),
-        is_ews: false,
+        backend: crate::accounts::backend::MailBackend::ImapSmtp,
         revision: account.revision,
         generation: 1,
     };
@@ -2861,7 +2862,7 @@ async fn ews_backfill_paginates_cursor_before_and_completes() {
     let token = WorkerToken {
         account_id: account_id.clone(),
         source: source.clone(),
-        is_ews: true,
+        backend: crate::accounts::backend::MailBackend::Ews,
         revision: account_revision,
         generation: 1,
     };

@@ -554,7 +554,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
             "settings": {
                 "ai": { "connections": [], "defaultModel": null, "translationModel": null, "route": { "kind": "direct" } },
                 "general": { "language": "system", "autoUpdate": true, "closeBehavior": "ask", "releaseUiInBackground": false, "showMenuBarIcon": true, "hideDockInBackground": false, "silentStart": false, "singleKeyShortcuts": true, "startupView": "now", "downloadDirectory": null, "askDownloadLocation": true },
-                "mail": { "autoCopyVerificationCodes": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "detectActionItems": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true },
+                "mail": { "autoCopyVerificationCodes": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "detectActionItems": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true, "markReadOnArchiveOrDelete": false },
                 "appearance": {
                     "theme": "system",
                     "accentColor": "",
@@ -585,7 +585,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                 "badge": { "enabled": true, "excludedAccounts": [] },
                 "now": { "arrangement": "auto", "order": [], "hidden": [] },
                 "compose": { "defaultAccountId": "", "undoSendSeconds": 0, "openMode": "window" },
-                "mcp": { "enabled": false },
+                "mcp": { "enabled": false, "allowTrash": false },
                 "assistant": {
                     "enabled": true,
                     "model": null,
@@ -1965,6 +1965,51 @@ fn auto_mark_as_read_defaults_on_repairs_invalid_values_and_persists() {
 }
 
 #[test]
+fn mark_read_on_archive_or_delete_defaults_off_repairs_invalid_values_and_persists() {
+    assert!(!MailSettings::default().mark_read_on_archive_or_delete);
+
+    for invalid in [
+        Some(serde_json::json!({"markReadOnArchiveOrDelete": null})),
+        Some(serde_json::json!({"markReadOnArchiveOrDelete": "yes"})),
+        Some(serde_json::json!({"markReadOnArchiveOrDelete": 1})),
+    ] {
+        let directory = TempDir::new().unwrap();
+        let raw = serde_json::json!({
+            "version": 1,
+            "settings": { "mail": invalid }
+        });
+        fs::write(directory.path().join(SETTINGS_FILE_NAME), raw.to_string()).unwrap();
+        let snapshot = SettingsStore::open(directory.path())
+            .unwrap()
+            .get()
+            .unwrap();
+        assert!(!snapshot.settings.mail.mark_read_on_archive_or_delete);
+    }
+
+    let directory = TempDir::new().unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+    let updated = store
+        .patch(SettingsPatch {
+            mail: Some(MailSettings {
+                mark_read_on_archive_or_delete: true,
+                ..MailSettings::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(updated.settings.mail.mark_read_on_archive_or_delete);
+    assert!(
+        SettingsStore::open(directory.path())
+            .unwrap()
+            .get()
+            .unwrap()
+            .settings
+            .mail
+            .mark_read_on_archive_or_delete
+    );
+}
+
+#[test]
 fn verification_mail_cleanup_defaults_off_repairs_invalid_values_and_persists() {
     assert!(!MailSettings::default().trash_verification_mail_after_copy);
     for value in [
@@ -2159,6 +2204,85 @@ fn mcp_is_off_by_default_and_only_its_own_setter_changes_it() {
         .unwrap();
     assert!(reopened.settings.mcp.enabled);
     assert!(!store.set_mcp_enabled(false).unwrap().settings.mcp.enabled);
+}
+
+#[test]
+fn mcp_allow_trash_is_off_by_default_and_only_its_own_setter_changes_it() {
+    let directory = TempDir::new().unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+    let initial = store.get().unwrap();
+    assert!(!initial.settings.mcp.allow_trash);
+
+    // Enabling allowTrash while MCP is off must be rejected without writing.
+    let denied = store.set_mcp_allow_trash(true).unwrap_err();
+    assert_eq!(denied.code, ErrorCode::Conflict);
+    assert_eq!(store.get().unwrap(), initial);
+
+    let mcp_on = store.set_mcp_enabled(true).unwrap();
+    let allowed = store.set_mcp_allow_trash(true).unwrap();
+    assert!(allowed.settings.mcp.allow_trash);
+    assert_eq!(allowed.revision, mcp_on.revision + 1);
+
+    let mut sent = allowed.settings.clone();
+    sent.mcp.allow_trash = false;
+    let saved = store.update(sent).unwrap();
+    assert!(saved.settings.mcp.allow_trash);
+
+    let reopened = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(reopened.settings.mcp.allow_trash);
+    assert!(
+        !store
+            .set_mcp_allow_trash(false)
+            .unwrap()
+            .settings
+            .mcp
+            .allow_trash
+    );
+
+    // Turning MCP off clears allowTrash so re-enabling MCP requires explicit re-confirmation.
+    let _ = store.set_mcp_allow_trash(true).unwrap();
+    let mcp_off = store.set_mcp_enabled(false).unwrap();
+    assert!(!mcp_off.settings.mcp.enabled);
+    assert!(!mcp_off.settings.mcp.allow_trash);
+    let re_enabled = store.set_mcp_enabled(true).unwrap();
+    assert!(re_enabled.settings.mcp.enabled);
+    assert!(!re_enabled.settings.mcp.allow_trash);
+
+    // Legacy settings.json without allowTrash loads with false.
+    let legacy_dir = TempDir::new().unwrap();
+    fs::write(
+        legacy_dir.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"mcp":{"enabled":true}}}"#,
+    )
+    .unwrap();
+    let legacy = SettingsStore::open(legacy_dir.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(legacy.settings.mcp.enabled && !legacy.settings.mcp.allow_trash);
+
+    // If a file already has enabled: false and allowTrash: true, turning allowTrash off still works.
+    let stale_dir = TempDir::new().unwrap();
+    fs::write(
+        stale_dir.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"mcp":{"enabled":false,"allowTrash":true}}}"#,
+    )
+    .unwrap();
+    let stale_store = SettingsStore::open(stale_dir.path()).unwrap();
+    assert!(stale_store.set_mcp_allow_trash(true).is_err());
+    let turned_off = stale_store.set_mcp_allow_trash(false).unwrap();
+    assert!(!turned_off.settings.mcp.enabled);
+    assert!(!turned_off.settings.mcp.allow_trash);
+
+    // A leftover allowTrash never becomes live: enabling MCP starts clean, so
+    // the Trash permission can only come back through its own confirmation.
+    let stale_again = SettingsStore::open(stale_dir.path()).unwrap();
+    let enabled_clean = stale_again.set_mcp_enabled(true).unwrap();
+    assert!(enabled_clean.settings.mcp.enabled);
+    assert!(!enabled_clean.settings.mcp.allow_trash);
 }
 
 fn translation(edit: impl FnOnce(&mut TranslationSettings)) -> TranslationSettings {

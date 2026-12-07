@@ -51,7 +51,11 @@ import type {
   EmailMove,
   MessagesMoved,
   MailStateChanged,
+  MarkReadScope,
+  MarkScopeReadOutcome,
   ArchiveOutcome,
+  SnoozeOutcome,
+  SnoozeDue,
   CreateAccountRequest,
   CreateDraftFromRequest,
   CreateDraftRequest,
@@ -177,6 +181,17 @@ export type AttachmentSaveOutcome =
     }
   | { status: 'cancelled' }
 
+export type OAuthDeviceCodePrompt = {
+  userCode: string
+  verificationUri: string
+  verificationUriComplete?: string | null
+  expiresInSecs: number
+}
+
+export type OAuthSessionStart = OAuthSessionHandle & {
+  deviceCode?: OAuthDeviceCodePrompt
+}
+
 export interface MailxClient {
   readonly available: boolean
   getStartupStatus(): Promise<StartupStatus>
@@ -196,7 +211,7 @@ export interface MailxClient {
    * There is no address yet: it is learned from the sign-in. Only an opaque
    * session handle comes back; the host never returns URLs or tokens.
    */
-  beginOAuthAccount(request: BeginOAuthAccount): Promise<OAuthSessionHandle>
+  beginOAuthAccount(request: BeginOAuthAccount): Promise<OAuthSessionStart>
   /**
    * Waits for the browser. `verified` says the provider's mail server opened a
    * mailbox with this sign-in; `needsMailbox` asks for the address (with the
@@ -215,7 +230,7 @@ export interface MailxClient {
   /** Abandons a pending or signed-in session and drops its tokens; unknown ones are ignored. */
   cancelOAuthAccount(sessionId: string): Promise<void>
   /** Starts signing an existing OAuth account in again; finish with `finishOAuthReauthorization`. */
-  reauthorizeOAuthAccount(request: BeginOAuthReauthorization): Promise<OAuthSessionHandle>
+  reauthorizeOAuthAccount(request: BeginOAuthReauthorization): Promise<OAuthSessionStart>
   /** Waits for the browser of a sign-in again and returns the renewed account. */
   finishOAuthReauthorization(sessionId: string): Promise<Account>
   /** Replaces the connection; the account's sync restarts with it right away. */
@@ -294,6 +309,8 @@ export interface MailxClient {
   unarchiveEmails(emailIds: string[], partial?: boolean): Promise<ArchiveOutcome>
   /** Read / starred for up to 500 messages at once; each reports its own outcome. */
   setFlags(emailIds: string[], flag: 'read' | 'starred', wanted: boolean): Promise<FlagBatchOutcome>
+  /** Marks every cached visible unread message in the given folder subtree, account, archived view, or unified role as read. */
+  markScopeRead(scope: MarkReadScope): Promise<MarkScopeReadOutcome>
   /** The first 500 messages a list query matches (same order), for selecting them all. */
   selectEmails(query: EmailListQuery): Promise<EmailSelection>
   /** The senders whose mail collapses into one row in inbox lists, with their visible message counts. */
@@ -307,6 +324,16 @@ export interface MailxClient {
   suggestContacts(query: string, limit?: number): Promise<ContactSuggestion[]>
   /** Restores only an archive operation's changes; newer changes are never overwritten. */
   undoArchive(undoToken: string): Promise<void>
+  /** Snoozes inbox emails locally until `snoozedUntil`; the server is not touched. */
+  snoozeEmails(emailIds: string[], snoozedUntil: string, partial?: boolean): Promise<SnoozeOutcome>
+  /** Cancels snooze and returns inbox emails immediately. */
+  unsnoozeEmails(emailIds: string[], partial?: boolean): Promise<SnoozeOutcome>
+  /** Restores only a snooze operation's changes; newer changes are never overwritten. */
+  undoSnooze(undoToken: string): Promise<void>
+  /** Dismisses the pending-reminder badge on awakened inbox emails without moving them. */
+  acknowledgeSnooze(emailIds: string[]): Promise<void>
+  /** Fires when one or more snoozed emails reach their reminder time. */
+  onSnoozeDue(listener: (due: SnoozeDue) => void): () => void
   /** Committed local flag/archive changes, including those made by agents. */
   onMailStateChanged(listener: (change: MailStateChanged) => void): () => void
   /** Hears when deletions reached the server or came back (`givenBack`). */
@@ -406,8 +433,9 @@ export interface MailxClient {
   bodyLinks(emailId: string, documentToken: string): Promise<BodyLinks>
   requestLink(request: BodyLinkIdentity): Promise<void>
   openLink(request: BodyLinkIdentity & { requestId: string }): Promise<void>
-  copyLink(request: BodyLinkIdentity): Promise<void>
-  openContextLink(request: BodyLinkIdentity): Promise<void>
+  /** Native actions for the desktop body context menu. */
+  copyLink?(request: BodyLinkIdentity): Promise<void>
+  openContextLink?(request: BodyLinkIdentity): Promise<void>
   onLinkRequest(listener: (request: BodyLinkRequest) => void): () => void
   /** L0 `.ics` calendar events extracted from a received email, merged with user states. */
   getCalendarItems(emailId: string): Promise<DetectedActionItem[]>
@@ -663,6 +691,8 @@ export interface MailxClient {
   getMcpStatus(): Promise<McpStatus>
   /** Persists `mcp.enabled`, starts or stops the server, and returns the resulting status. */
   setMcpEnabled(enabled: boolean): Promise<McpStatus>
+  /** Persists `mcp.allowTrash`, updates any running server, and returns the resulting status. */
+  setMcpAllowTrash(allowTrash: boolean): Promise<McpStatus>
   /** Command and arguments for a client's `mcpServers` entry; `--discovery` is always among them. */
   getMcpClientConfig(): Promise<McpClientConfig>
   /** Lists host-owned client adapters and their configuration state, not live connections. */
@@ -856,11 +886,19 @@ export function createDesktopClient(): MailxClient {
     archiveEmails: (emailIds, partial = false) => call<ArchiveOutcome>('emails_archive', { emailIds, partial }),
     unarchiveEmails: (emailIds, partial = false) => call<ArchiveOutcome>('emails_unarchive', { emailIds, partial }),
     setFlags: (emailIds, flag, wanted) => call<FlagBatchOutcome>('emails_set_flags', { emailIds, flag, wanted }),
+    markScopeRead: (scope) => call<MarkScopeReadOutcome>('emails_mark_scope_read', { scope }),
     selectEmails: (query) => call<EmailSelection>('emails_select', { query }),
     listContactAggregations: () => call<ContactAggregation[]>('contacts_list_aggregations', {}),
     setContactAggregation: (address, aggregated) => call<void>('contacts_set_aggregation', { address, aggregated }),
     suggestContacts: (query, limit) => call<ContactSuggestion[]>('contacts_suggest', limit === undefined ? { query } : { query, limit }),
     undoArchive: (undoToken) => call<void>('emails_undo_archive', { undoToken }),
+    snoozeEmails: (emailIds, snoozedUntil, partial = false) =>
+      call<SnoozeOutcome>('emails_snooze', { emailIds, snoozedUntil, partial }),
+    unsnoozeEmails: (emailIds, partial = false) =>
+      call<SnoozeOutcome>('emails_unsnooze', { emailIds, partial }),
+    undoSnooze: (undoToken) => call<void>('emails_undo_snooze', { undoToken }),
+    acknowledgeSnooze: (emailIds) => call<void>('emails_acknowledge_snooze', { emailIds }),
+    onSnoozeDue: (listener) => subscribe<SnoozeDue>('mailx://snooze-due', listener),
     onMailStateChanged: (listener) => subscribe<MailStateChanged>('mailx://mail-state-changed', listener),
     onDeletions(listener) {
       if (!available) return () => undefined
@@ -1151,6 +1189,7 @@ export function createDesktopClient(): MailxClient {
     onAssistantConversationsChanged: (listener) => subscribe<ConversationsChanged>(HOST_EVENTS.assistantConversations, listener),
     getMcpStatus: () => call<McpStatus>('mcp_get_status'),
     setMcpEnabled: (enabled) => call<McpStatus>('mcp_set_enabled', { enabled }),
+    setMcpAllowTrash: (allowTrash) => call<McpStatus>('mcp_set_allow_trash', { allowTrash }),
     getMcpClientConfig: () => call<McpClientConfig>('mcp_client_config'),
     getMcpAgents: () => call<McpAgent[]>('mcp_agents'),
     setupMcpAgent: (id, replace = false) => call<McpSetupResult>('mcp_agent_setup', { id, replace }),
@@ -1159,4 +1198,12 @@ export function createDesktopClient(): MailxClient {
     reportUiFailure: (area) => call<void>('diagnostics_report_ui_failure', { area }),
     onMcpStatus: (listener) => subscribe<McpStatus>(HOST_EVENTS.mcp, listener),
   }
+}
+
+export async function createAppClient(): Promise<MailxClient> {
+  if (isTauri()) {
+    return createDesktopClient()
+  }
+  const { createHttpClient } = await import('./http-client')
+  return createHttpClient()
 }

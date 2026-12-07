@@ -919,6 +919,9 @@ impl<'de> Deserialize<'de> for ComposeOpenMode {
 pub struct McpSettings {
     /// Off until the user turns it on.
     pub enabled: bool,
+    /// Lets connected MCP clients move mail to Trash (never permanent delete).
+    /// Off until the user explicitly turns it on in Settings.
+    pub allow_trash: bool,
 }
 
 impl ComposeSettings {
@@ -1051,6 +1054,7 @@ pub enum SwipeAction {
     None,
     Read,
     Archive,
+    Snooze,
     Delete,
     Star,
     Summary,
@@ -1099,6 +1103,8 @@ pub struct MailSettings {
     pub auto_mark_as_read: bool,
     /// Keyword-based notification triage for job-application accounts.
     pub triage: MailTriageSettings,
+    /// Automatically mark unread messages as read when archived locally or moved to Trash.
+    pub mark_read_on_archive_or_delete: bool,
 }
 
 impl Default for MailSettings {
@@ -1112,6 +1118,7 @@ impl Default for MailSettings {
             swipe_right: SwipeAction::Read,
             auto_mark_as_read: true,
             triage: MailTriageSettings::default(),
+            mark_read_on_archive_or_delete: false,
         }
     }
 }
@@ -1730,11 +1737,36 @@ impl SettingsStore {
     }
 
     /// Turns local MCP access on or off. This is the only writer of
-    /// `mcp.enabled`; `patch` and `update` keep the stored value.
+    /// `mcp.enabled`; `patch` and `update` keep the stored value. Every change
+    /// also clears `mcp.allowTrash`: turning MCP off revokes the Trash
+    /// permission at once, and turning it on starts from a clean state so the
+    /// user has to confirm Trash again (a leftover `allowTrash` in a hand-edited
+    /// file never becomes live without that confirmation).
     pub fn set_mcp_enabled(&self, enabled: bool) -> Result<SettingsSnapshot, AppError> {
         let mut state = self.state.lock().map_err(|_| storage_error())?;
         let mut settings = state.settings.clone();
         settings.mcp.enabled = enabled;
+        settings.mcp.allow_trash = false;
+        write_file(&self.directory, &settings)?;
+        *state = State {
+            revision: state.revision.saturating_add(1),
+            settings,
+            stored: true,
+            recovered: false,
+        };
+        Ok(state.snapshot(self.system_locale))
+    }
+
+    /// Turns MCP Trash access on or off. Only the desktop host's dedicated
+    /// command changes it; `patch` and `update` keep the stored value.
+    /// Enabling requires `mcp.enabled` to be on; disabling is always permitted.
+    pub fn set_mcp_allow_trash(&self, allow_trash: bool) -> Result<SettingsSnapshot, AppError> {
+        let mut state = self.state.lock().map_err(|_| storage_error())?;
+        let mut settings = state.settings.clone();
+        if allow_trash && !settings.mcp.enabled {
+            return Err(AppError::new(ErrorCode::Conflict));
+        }
+        settings.mcp.allow_trash = allow_trash;
         write_file(&self.directory, &settings)?;
         *state = State {
             revision: state.revision.saturating_add(1),
@@ -1883,6 +1915,7 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                     "autoCopyVerificationCodes",
                     "trashVerificationMailAfterCopy",
                     "autoMarkAsRead",
+                    "markReadOnArchiveOrDelete",
                 ] {
                     if mail.get(key).is_some_and(|value| !value.is_boolean()) {
                         mail.remove(key);
