@@ -12,7 +12,7 @@ type FogActionBarProps = {
 export function FogActionBar({ onDone, onLater, onStar, starred, onReply }: FogActionBarProps) {
   useTranslation()
   return (
-    <div className="pointer-events-none fixed inset-x-0 bottom-6 z-50 flex justify-center">
+    <div className="pointer-events-none absolute inset-x-0 bottom-6 z-50 flex justify-center">
       <div className="pointer-events-auto flex items-center gap-1 rounded-full bg-popover/95 px-2 py-1.5 shadow-lg ring-1 ring-border/30 backdrop-blur-md">
         {onDone && <Pill label={t('mail:fogActionDone')} hint="E" onClick={onDone} />}
         {onLater && <Pill label={t('mail:fogActionLater')} hint="L" onClick={onLater} />}

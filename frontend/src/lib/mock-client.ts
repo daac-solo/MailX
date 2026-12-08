@@ -2415,8 +2415,8 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     onAppClosing: () => () => undefined,
     onAppCloseCancelled: () => () => undefined,
     onComposerCloseRequested: () => () => undefined,
-    // The browser preview has no updater: it announces a version but cannot install one.
-    getUpdateState: async () => ({ canInstall: false, phase: 'available', version: PREVIEW_UPDATE.version, current: PREVIEW_UPDATE.current, notes: PREVIEW_UPDATE.notes, date: PREVIEW_UPDATE.date }),
+    // The browser preview has no updater: start idle to avoid a toast on load; show the update only when the user checks.
+    getUpdateState: async () => ({ canInstall: false, phase: 'idle' as const, version: null, current: PREVIEW_UPDATE.current, notes: null, date: null }),
     acknowledgeUpdateInstalled: async () => undefined,
     checkForUpdates: async () => ({ canInstall: false, phase: 'available', version: PREVIEW_UPDATE.version, current: PREVIEW_UPDATE.current, notes: PREVIEW_UPDATE.notes, date: PREVIEW_UPDATE.date }),
     downloadUpdate: async () => ({ canInstall: false, phase: 'available', version: PREVIEW_UPDATE.version, current: PREVIEW_UPDATE.current, notes: PREVIEW_UPDATE.notes, date: PREVIEW_UPDATE.date }),

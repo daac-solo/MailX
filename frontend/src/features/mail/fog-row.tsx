@@ -4,7 +4,6 @@ import { t } from '@/i18n'
 import type { EmailSummary, FogCategory } from '@/generated/accounts'
 import { cn } from '@/lib/utils'
 import { displayName, formatListTime } from './format'
-import { previewText } from './preview-text'
 import { SenderAvatar } from './sender-avatar'
 import { isAutomatedSender } from './classify-sender'
 
@@ -22,7 +21,8 @@ export function FogRow({ email, category, selected, onSelect, onDone, onLater }:
   const [hovered, setHovered] = useState(false)
   const name = displayName(email.from)
   const automated = isAutomatedSender(email.from.address)
-  const secondLine = category === 'people' ? previewText(email) || email.subject : email.subject
+  const snippet = email.bodyState === 'ready' || email.previewState === 'ready' ? email.preview : ''
+  const secondLine = category === 'people' ? snippet || email.subject : email.subject
   const returned = Boolean(email.snoozeAwakenedAt && email.snoozePending)
   const time = formatListTime(email.receivedAt)
 

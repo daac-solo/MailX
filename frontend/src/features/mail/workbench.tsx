@@ -74,6 +74,7 @@ import { CorrespondentsProvider } from './correspondents'
 import { useMailStateChanges } from './use-mail-state-changes'
 import { FogHome } from './fog-home'
 import { FogActionBar } from './fog-action-bar'
+import { FogListView } from './fog-list-view'
 import { ReaderAddons, ReaderAddonSources } from './reader-addons'
 import { NO_VERIFICATION_CODES, useReaderAddonSlots } from './reader-addon-slots'
 import { isMailView } from './mailbox'
@@ -462,6 +463,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   const inboxView = mailView && !archivedView && !snoozedView && !starredView && !contactView
     && (activeMailbox.kind === 'unified' ? activeMailbox.role === 'inbox' : activeMailbox.kind === 'folder' && activeMailbox.folder.role === 'inbox')
   const fogHomeActive = fogFocus && inboxView && activeMailbox.kind === 'unified' && !hasActiveSearch && !contact
+  const fogListActive = fogFocus && !fogHomeActive && !contactView && !hasActiveSearch && (archivedView || snoozedView || starredView || sentView)
   const scopedFolders = folders.filter((folder) => folder.selectable && (contactView
     ? !CONTACT_EXCLUDED_ROLES.includes(folder.role) && (!contactView.accountId || folder.accountId === contactView.accountId)
     : folderId ? folder.id === folderId
@@ -1515,6 +1517,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     onFoldersChanged: refreshAccounts,
     onMarkScopeRead: markScopeRead.requestMarkScopeRead,
     hideNow: fogFocus,
+    fogMode: fogFocus,
   }
 
   return (
@@ -1696,7 +1699,7 @@ export function Workbench({ client }: { client: MailxClient }) {
             <FogHome
               emails={emails}
               accounts={showAccountBadges ? accounts : null}
-              userName={accounts[0]?.displayName?.split(/\s/)[0]}
+              userName={accounts[0]?.senderName?.split(/\s/)[0] || undefined}
               narrow={Boolean(opened)}
               selectedId={highlighted}
               onFlag={(email, flag, wanted) => void setFlag(email, flag, wanted)}
@@ -1715,6 +1718,15 @@ export function Workbench({ client }: { client: MailxClient }) {
                   void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
                 })
               }}
+              onSelect={openEmail}
+              loading={treeLoading || list.isPending}
+            />
+            ) : fogListActive ? (
+            <FogListView
+              emails={emails}
+              selectedId={highlighted}
+              weekStartsOn={weekStartsOn}
+              category={snoozedView ? 'people' : sentView ? 'people' : 'people'}
               onSelect={openEmail}
               loading={treeLoading || list.isPending}
             />
@@ -1833,7 +1845,7 @@ export function Workbench({ client }: { client: MailxClient }) {
             minSize={READER_MIN}
             collapsible
             collapsedSize={0}
-            className={cn('isolate bg-background [contain:layout_paint]', fogReaderHidden && 'hidden!')}
+            className={cn('relative isolate bg-background [contain:layout_paint]', fogReaderHidden && 'hidden!')}
             onResize={() => {
               if (singlePane || fogHomeActive) return
               const collapsed = readerPanel.current?.isCollapsed() ?? false
@@ -1971,38 +1983,39 @@ export function Workbench({ client }: { client: MailxClient }) {
               onSnooze={body.email && canSnoozeEmail(body.email.summary, folders) ? handleSnoozeOne : undefined}
               onUnsnooze={body.email?.summary.snoozedUntil ? handleUnsnoozeOne : undefined}
               weekStartsOn={weekStartsOn}
+              fogMode={fogHomeActive}
             />
             )}</ReaderAddons>
             </FailureBoundary>
+            )}
+            {fogHomeActive && opened && body.email && (
+              <FogActionBar
+                onDone={() => {
+                  if (!body.email) return
+                  if (!body.email.summary.isRead) void setFlag(body.email.summary, 'read', true)
+                  void archiveEmail(body.email.summary, true)
+                  closeReader()
+                }}
+                onLater={() => {
+                  if (!body.email) return
+                  const s = body.email.summary
+                  setSnoozeDialog({
+                    emailIds: [s.id],
+                    currentUntil: s.snoozedUntil ?? null,
+                    initialMode: 'presets',
+                    onDone: () => { if (!snoozedView) letGo(s) },
+                  })
+                }}
+                onStar={() => body.email && void setFlag(body.email.summary, 'starred', !body.email.summary.isStarred)}
+                starred={body.email.summary.isStarred}
+                onReply={() => opened && void compose.respond(opened.id, 'reply', undefined)}
+              />
             )}
           </ResizablePanel>
         </ResizablePanelGroup>
         )}
         {/* The Now page has no reader to fold. */}
         {accounts.length > 0 && !nowPage && !singlePane && !fogHomeActive && <ReaderToggle collapsed={readerCollapsed} onToggle={toggleReader} />}
-        {fogHomeActive && opened && body.email && (
-          <FogActionBar
-            onDone={() => {
-              if (!body.email) return
-              if (!body.email.summary.isRead) void setFlag(body.email.summary, 'read', true)
-              void archiveEmail(body.email.summary, true)
-              closeReader()
-            }}
-            onLater={() => {
-              if (!body.email) return
-              const s = body.email.summary
-              setSnoozeDialog({
-                emailIds: [s.id],
-                currentUntil: s.snoozedUntil ?? null,
-                initialMode: 'presets',
-                onDone: () => { if (!snoozedView) letGo(s) },
-              })
-            }}
-            onStar={() => body.email && void setFlag(body.email.summary, 'starred', !body.email.summary.isStarred)}
-            starred={body.email.summary.isStarred}
-            onReply={() => opened && void compose.respond(opened.id, 'reply', undefined)}
-          />
-        )}
         {capsuleShown && <AssistantCapsule view={assistantView} onOpen={openAssistant} facts={capsuleFacts} onAsk={askAssistant} />}
       </ShellLayout>
       </AvatarSourceProvider>

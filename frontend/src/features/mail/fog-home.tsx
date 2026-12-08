@@ -38,6 +38,11 @@ function saveFoldState(state: Record<FogCategory, boolean>) {
   try { localStorage.setItem(FOLD_KEY, JSON.stringify(state)) } catch { /* empty */ }
 }
 
+function isCjk(): boolean {
+  const lang = document.documentElement.lang || navigator.language || ''
+  return /^(zh|ja|ko)/i.test(lang)
+}
+
 function timeGreeting(): string {
   const hour = new Date().getHours()
   if (hour < 12) return t('mail:fogGreetingMorning')
@@ -137,9 +142,10 @@ export function FogHome(props: FogHomeProps) {
         {!narrow && (
           <div className="mb-10 leading-relaxed">
             <div className="text-[15px] text-muted-foreground">
-              {greeting}
-              {userName && (
-                <span className="ml-1 text-foreground">{userName}。</span>
+              {userName ? (
+                <>{greeting}<span className="ml-1 text-foreground">{userName}{isCjk() ? '。' : '.'}</span></>
+              ) : (
+                <>{greeting.replace(/[,，]\s*$/, '')}{isCjk() ? '。' : '.'}</>
               )}
             </div>
             <div className="mt-1 text-[15px] text-muted-foreground">
@@ -152,7 +158,7 @@ export function FogHome(props: FogHomeProps) {
               )}
               {counts.reading > 0 && (
                 <>
-                  {counts.people > 0 ? '、' : ''}
+                  {counts.people > 0 ? (isCjk() ? '、' : ', ') : ''}
                   <StackedAvatars emails={sections.find((s) => s.category === 'reading')?.emails ?? []} />{' '}
                   <span className="text-foreground">{t('mail:fogGreetingReading', { count: counts.reading })}</span>
                 </>
@@ -160,13 +166,13 @@ export function FogHome(props: FogHomeProps) {
               {counts.notifications > 0 && (
                 <>
                   {(counts.people > 0 || counts.reading > 0) ? (
-                    <>{' '}{t('common:and', { defaultValue: 'and' })}{' '}</>
+                    <>{isCjk() ? '、' : ' '}{t('common:and', { defaultValue: isCjk() ? '' : 'and' })}{isCjk() ? '' : ' '}</>
                   ) : ''}
                   <StackedAvatars emails={sections.find((s) => s.category === 'notifications')?.emails ?? []} />{' '}
                   <span className="text-foreground">{t('mail:fogGreetingNotifications', { count: counts.notifications })}</span>
                 </>
               )}
-              。
+              {isCjk() ? '。' : '.'}
             </div>
           </div>
         )}

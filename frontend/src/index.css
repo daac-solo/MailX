@@ -956,6 +956,19 @@ html[data-translucent].dark .app-canvas {
   .onboarding-nav-enter {
     animation: none;}}
 
+/* ── Fog mode: sidebar warm gradient ──────────────────────────────── */
+.fog-sidebar {
+  background: linear-gradient(165deg, hsl(30 40% 96%) 0%, hsl(25 30% 93%) 40%, hsl(20 20% 90%) 100%);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .fog-sidebar {
+    background: linear-gradient(165deg, hsl(25 15% 14%) 0%, hsl(20 10% 11%) 40%, hsl(15 8% 9%) 100%);
+  }
+}
+:root[data-theme="dark"] .fog-sidebar {
+  background: linear-gradient(165deg, hsl(25 15% 14%) 0%, hsl(20 10% 11%) 40%, hsl(15 8% 9%) 100%);
+}
+
 /* ── Fog mode: row collapse, popover enter/exit, section fold ───────── */
 @keyframes fog-row-collapse {
   from { grid-template-rows: 1fr; opacity: 1; }
@@ -1000,6 +1013,16 @@ html[data-translucent].dark .app-canvas {
   animation: fog-section-unfold var(--motion-panel) var(--ease-settle, var(--ease-settle-fallback)) forwards;
 }
 .fog-section-fold > *, .fog-section-unfold > * { overflow: hidden; min-height: 0; }
+
+/* ── Fog mode: send pill ──────────────────────────────────────────── */
+@keyframes pill-enter {
+  from { opacity: 0; transform: translateX(-50%) translateY(-8px) scale(0.95); }
+  to   { opacity: 1; transform: translateX(-50%) translateY(0) scale(1); }
+}
+@keyframes plane-bob {
+  0%, 100% { transform: translateY(0); }
+  50%      { transform: translateY(-2px); }
+}
 
 /* When fog home is centered (no reader), the panel group shows only the list */
 .fog-home-centered {

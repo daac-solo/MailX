@@ -91,6 +91,8 @@ export type ReaderToolbarProps = {
   /** Pinned right-hand slot rendered immediately before the Close button (e.g., Single / Thread Tabs). */
   pinnedRight?: ReactNode
   report: (area: UiArea) => void
+  /** Fog design language: simplified header with × close, subject, unsubscribe pill, and ··· overflow. */
+  fogMode?: boolean
 }
 
 const RESPOND_ACTIONS = [
@@ -177,6 +179,7 @@ export function ReaderToolbar({
   threadControls,
   pinnedRight,
   report,
+  fogMode,
 }: ReaderToolbarProps) {
   useTranslation()
   const actionsAreaRef = useRef<HTMLDivElement>(null)
@@ -241,6 +244,23 @@ export function ReaderToolbar({
 
   const snoozePresets = useMemo(() => buildSnoozePresets(menuOpenedAt), [menuOpenedAt])
   const snoozeEnabled = Boolean(summary && onSnooze && !localOnly)
+
+  if (fogMode) {
+    return (
+      <FogReaderHeader
+        summary={summary}
+        onClose={onClose}
+        onFlag={onFlag}
+        onRespond={onRespond}
+        onDelete={onDelete}
+        onArchive={onArchive}
+        onSnooze={onSnooze}
+        onUnsnooze={onUnsnooze}
+        weekStartsOn={weekStartsOn}
+        onRemoveLocal={onRemoveLocal}
+      />
+    )
+  }
 
   return (
     <div
@@ -603,6 +623,160 @@ export function ReaderToolbar({
           </IconButton>
         )}
       </div>
+
+      {summary && onSnooze && (
+        <SnoozePickerDialog
+          open={customSnoozeOpen}
+          initialMode="custom"
+          currentUntil={summary.snoozedUntil ?? null}
+          weekStartsOn={weekStartsOn}
+          onOpenChange={setCustomSnoozeOpen}
+          onPick={(date) => onSnooze(summary, date)}
+          onUnsnooze={summary.snoozedUntil && onUnsnooze ? () => onUnsnooze(summary) : undefined}
+        />
+      )}
+    </div>
+  )
+}
+
+function FogReaderHeader({ summary, onClose, onFlag, onRespond, onDelete, onArchive, onSnooze, onUnsnooze, weekStartsOn, onRemoveLocal }: Pick<ReaderToolbarProps, 'summary' | 'onClose' | 'onFlag' | 'onRespond' | 'onDelete' | 'onArchive' | 'onSnooze' | 'onUnsnooze' | 'weekStartsOn' | 'onRemoveLocal'>) {
+  useTranslation()
+  const [menuOpenedAt, setMenuOpenedAt] = useState(() => new Date())
+  const snoozePresets = useMemo(() => buildSnoozePresets(menuOpenedAt), [menuOpenedAt])
+  const [customSnoozeOpen, setCustomSnoozeOpen] = useState(false)
+  const snoozeEnabled = Boolean(summary && onSnooze && !summary.localOnly)
+  const localOnly = summary?.localOnly === true
+
+  return (
+    <div className="flex h-12 shrink-0 items-center gap-2 px-3" role="toolbar" aria-label={t('mail:messageActions')}>
+      <button
+        type="button"
+        onClick={onClose}
+        className="flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
+        aria-label={t('mail:closeMessage')}
+      >
+        <svg viewBox="0 0 16 16" fill="none" className="size-4">
+          <path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+        </svg>
+      </button>
+
+      <span className="min-w-0 flex-1 truncate text-sm font-medium">
+        {summary?.subject || t('mail:noSubject')}
+      </span>
+
+      <DropdownMenu onOpenChange={(next) => { if (next) setMenuOpenedAt(new Date()) }}>
+        <DropdownMenuTrigger
+          render={<button
+            type="button"
+            className="flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
+            aria-label={t('mail:moreActions')}
+          />}
+        >
+          <HugeiconsIcon icon={MoreHorizontalIcon} className="size-4" />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-56">
+          {!localOnly && (
+            <>
+              <DropdownMenuItem
+                disabled={!summary || !onArchive}
+                onClick={() => summary && onArchive?.(summary, !summary.archived)}
+              >
+                <HugeiconsIcon icon={summary?.archived ? ArchiveRestoreIcon : Archive02Icon} />
+                <span>{summary?.archived ? t('mail:unarchive') : t('mail:archive')}</span>
+              </DropdownMenuItem>
+              {snoozeEnabled && summary ? (
+                <DropdownMenuSub>
+                  <DropdownMenuSubTrigger>
+                    <HugeiconsIcon icon={Clock01Icon} />
+                    <span>{summary.snoozedUntil ? t('mail:snoozeChange') : t('mail:snooze')}</span>
+                  </DropdownMenuSubTrigger>
+                  <DropdownMenuSubContent className="w-56">
+                    {snoozePresets.map((preset) => (
+                      <DropdownMenuItem
+                        key={preset.id}
+                        onClick={() => onSnooze?.(summary, preset.date)}
+                        className="justify-between"
+                      >
+                        <span>{t(snoozePresetLabelKey(preset.id))}</span>
+                        <span className="text-xs text-muted-foreground tabular-nums">
+                          {formatScheduledTime(preset.date, menuOpenedAt)}
+                        </span>
+                      </DropdownMenuItem>
+                    ))}
+                    <DropdownMenuItem onClick={() => setCustomSnoozeOpen(true)}>
+                      <HugeiconsIcon icon={Calendar03Icon} />
+                      <span>{t('mail:snoozeCustom')}</span>
+                    </DropdownMenuItem>
+                    {summary.snoozedUntil && onUnsnooze && (
+                      <>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem variant="destructive" onClick={() => onUnsnooze(summary)}>
+                          <HugeiconsIcon icon={Cancel01Icon} />
+                          <span>{t('mail:unsnooze')}</span>
+                        </DropdownMenuItem>
+                      </>
+                    )}
+                  </DropdownMenuSubContent>
+                </DropdownMenuSub>
+              ) : (
+                <DropdownMenuItem disabled>
+                  <HugeiconsIcon icon={Clock01Icon} />
+                  <span>{t('mail:snooze')}</span>
+                </DropdownMenuItem>
+              )}
+              <DropdownMenuItem
+                variant="destructive"
+                disabled={!summary || !onDelete}
+                onClick={() => summary && onDelete?.(summary)}
+              >
+                <HugeiconsIcon icon={Delete02Icon} />
+                <span>{t('mail:delete')}</span>
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+            </>
+          )}
+          {localOnly && onRemoveLocal && (
+            <>
+              <DropdownMenuItem variant="destructive" onClick={onRemoveLocal}>
+                <HugeiconsIcon icon={Delete02Icon} />
+                <span>{t('mail:removeLocalCopy')}</span>
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+            </>
+          )}
+          <DropdownMenuItem disabled={!summary} onClick={() => onRespond('reply')}>
+            <HugeiconsIcon icon={MailReply01Icon} />
+            <span>{t('mail:reply')}</span>
+          </DropdownMenuItem>
+          <DropdownMenuItem disabled={!summary} onClick={() => onRespond('replyAll')}>
+            <HugeiconsIcon icon={MailReplyAll01Icon} />
+            <span>{t('mail:replyAll')}</span>
+          </DropdownMenuItem>
+          <DropdownMenuItem disabled={!summary} onClick={() => onRespond('forward')}>
+            <HugeiconsIcon icon={Forward01Icon} />
+            <span>{t('mail:forward')}</span>
+          </DropdownMenuItem>
+          {!localOnly && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                disabled={!summary}
+                onClick={() => summary && onFlag(summary, 'read', !summary.isRead)}
+              >
+                <HugeiconsIcon icon={summary?.isRead ? Mail01Icon : MailOpen01Icon} />
+                <span>{summary?.isRead ? t('mail:markUnread') : t('mail:markRead')}</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                disabled={!summary}
+                onClick={() => summary && onFlag(summary, 'starred', !summary.isStarred)}
+              >
+                <HugeiconsIcon icon={summary?.isStarred ? StarOffIcon : StarIcon} fill={summary?.isStarred ? 'currentColor' : 'none'} />
+                <span>{summary?.isStarred ? t('mail:unstar') : t('mail:star')}</span>
+              </DropdownMenuItem>
+            </>
+          )}
+        </DropdownMenuContent>
+      </DropdownMenu>
 
       {summary && onSnooze && (
         <SnoozePickerDialog

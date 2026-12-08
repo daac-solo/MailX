@@ -1063,10 +1063,16 @@ pub enum SwipeAction {
 
 /// Fog-mode triage: `enabled` activates the focused Fog Home view and hides
 /// the AI assistant, Now page and translation from the UI.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct MailTriageSettings {
     pub enabled: bool,
+}
+
+impl Default for MailTriageSettings {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
 }
 
 /// Optional mail-workflow enhancements, independent of notification delivery.

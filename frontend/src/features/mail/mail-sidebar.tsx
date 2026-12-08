@@ -52,7 +52,120 @@ import { FolderContextMenu, type MarkAllReadMenuAction } from './folder-context-
 import { COMPOSE_SHORTCUT, type MailSidebarProps } from './sidebar-shared'
 import { LocalFolderDialog } from './local-folder-dialog'
 
-export function MailSidebar({ accounts, folders, syncStates, mailbox, onSelect, onOpenAccounts, onOpenSettings, onCompose, draftCount, outboxCount, client, onFoldersChanged, onMarkScopeRead, hideNow }: MailSidebarProps) {
+export function MailSidebar(props: MailSidebarProps) {
+  if (props.fogMode) return <FogSidebar {...props} />
+  return <StandardSidebar {...props} />
+}
+
+function FogSidebar({ accounts, folders, mailbox, onSelect, onOpenAccounts, onOpenSettings, onCompose: compose }: MailSidebarProps) {
+  useTranslation()
+  const inboxes = folders.filter((folder) => folder.selectable && folder.role === 'inbox')
+  const inboxUnread = inboxes.reduce((total, folder) => total + folder.unreadCount, 0)
+  const inboxCountsKnown = inboxes.every((folder) => folder.countsKnown)
+  const snoozedTotal = inboxes.reduce((total, folder) => total + (folder.snoozedCount ?? 0), 0)
+  const remoteAccounts = accounts.filter((account) => account.authentication.kind !== 'local')
+  const activeAccount = remoteAccounts[0]
+
+  type NavItem = { label: string; active: boolean; badge?: React.ReactNode; onClick: () => void; icon: React.ReactNode }
+
+  const homeIcon = <svg viewBox="0 0 20 20" fill="none" className="size-[18px]"><path d="M3 8.5 10 3l7 5.5V16a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8.5Z" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" /><path d="M8 17v-5h4v5" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" /></svg>
+  const laterIcon = <svg viewBox="0 0 20 20" fill="none" className="size-[18px]"><circle cx="10" cy="10" r="7" stroke="currentColor" strokeWidth="1.4" /><path d="M10 6.5V10l2.5 2" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" /></svg>
+  const starIcon = <svg viewBox="0 0 20 20" fill="none" className="size-[18px]"><path d="M10 3l2.1 4.3 4.7.7-3.4 3.3.8 4.7L10 13.6 5.8 16l.8-4.7L3.2 8l4.7-.7L10 3Z" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" /></svg>
+  const allMailIcon = <svg viewBox="0 0 20 20" fill="none" className="size-[18px]"><rect x="3" y="5" width="14" height="10" rx="1.5" stroke="currentColor" strokeWidth="1.4" /><path d="M3 7l7 4 7-4" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" /></svg>
+  const sentIcon = <svg viewBox="0 0 20 20" fill="none" className="size-[18px]"><path d="M3 10l14-6-4 14-3-6-7-2Z" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" /></svg>
+  const draftsIcon = <svg viewBox="0 0 20 20" fill="none" className="size-[18px]"><path d="M12 3H6a1.5 1.5 0 0 0-1.5 1.5v11A1.5 1.5 0 0 0 6 17h8a1.5 1.5 0 0 0 1.5-1.5V6.5L12 3Z" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" /><path d="M12 3v3.5h3.5" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" /></svg>
+  const spamIcon = <svg viewBox="0 0 20 20" fill="none" className="size-[18px]"><circle cx="10" cy="10" r="7" stroke="currentColor" strokeWidth="1.4" /><path d="M10 7v3M10 12.5v.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>
+  const trashIcon = <svg viewBox="0 0 20 20" fill="none" className="size-[18px]"><path d="M5 6h10l-.8 10a1.5 1.5 0 0 1-1.5 1.4H7.3A1.5 1.5 0 0 1 5.8 16L5 6ZM3.5 6h13M8 6V4.5a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1V6" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" /></svg>
+
+  const primary: NavItem[] = [
+    { label: t('mail:fogSidebarHome'), active: mailbox.kind === 'unified' && mailbox.role === 'inbox', badge: inboxCountsKnown && inboxUnread > 0 ? inboxUnread : null, onClick: () => onSelect({ kind: 'unified', role: 'inbox' }), icon: homeIcon },
+    { label: t('mail:fogSidebarLater'), active: mailbox.kind === 'snoozed' && !mailbox.accountId, badge: snoozedTotal > 0 ? snoozedTotal : null, onClick: () => onSelect({ kind: 'snoozed', accountId: null }), icon: laterIcon },
+    { label: t('mail:fogSidebarStarred'), active: mailbox.kind === 'starred', onClick: () => onSelect({ kind: 'starred' }), icon: starIcon },
+  ]
+  const secondary: NavItem[] = [
+    { label: t('mail:fogSidebarAllMail'), active: mailbox.kind === 'archived' && !mailbox.accountId, onClick: () => onSelect({ kind: 'archived', accountId: null }), icon: allMailIcon },
+    { label: t('mail:fogSidebarSent'), active: mailbox.kind === 'unified' && mailbox.role === 'sent', onClick: () => onSelect({ kind: 'unified', role: 'sent' }), icon: sentIcon },
+    { label: t('mail:fogSidebarDrafts'), active: mailbox.kind === 'drafts', onClick: () => onSelect({ kind: 'drafts' }), icon: draftsIcon },
+    { label: t('mail:fogSidebarSpam'), active: mailbox.kind === 'unified' && mailbox.role === 'junk', onClick: () => onSelect({ kind: 'unified', role: 'junk' }), icon: spamIcon },
+    { label: t('mail:fogSidebarTrash'), active: mailbox.kind === 'unified' && mailbox.role === 'trash', onClick: () => onSelect({ kind: 'unified', role: 'trash' }), icon: trashIcon },
+  ]
+
+  return (
+    <div data-slot="fog-sidebar" className="fog-sidebar flex h-full min-h-0 flex-col px-3 py-4">
+      <div className="flex items-center gap-2 px-1 pb-6">
+        <button type="button" onClick={() => compose()} className="flex size-9 items-center justify-center rounded-full bg-white/60 text-foreground/70 shadow-sm backdrop-blur transition-colors hover:bg-white/80 dark:bg-white/10 dark:hover:bg-white/15" title={t('mail:composeShortcut', { shortcut: COMPOSE_SHORTCUT })}>
+          <svg viewBox="0 0 18 18" fill="none" className="size-4"><path d="M2 13.5V16h2.5L13.1 7.4 10.6 4.9 2 13.5ZM15.7 4.8a.7.7 0 0 0 0-1L14.2 2.3a.7.7 0 0 0-1 0l-1.2 1.2 2.5 2.5 1.2-1.2Z" fill="currentColor" /></svg>
+        </button>
+        <button type="button" className="flex size-9 items-center justify-center rounded-full bg-white/60 text-foreground/70 shadow-sm backdrop-blur transition-colors hover:bg-white/80 dark:bg-white/10 dark:hover:bg-white/15">
+          <svg viewBox="0 0 18 18" fill="none" className="size-4"><circle cx="8" cy="8" r="5.5" stroke="currentColor" strokeWidth="1.5" /><path d="M12.5 12.5 16 16" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>
+        </button>
+      </div>
+      <nav className="flex flex-1 flex-col gap-0.5">
+        {primary.map((item) => (
+          <FogNavItem key={item.label} {...item} />
+        ))}
+        <div className="my-2 h-px bg-foreground/[0.08]" />
+        {secondary.map((item) => (
+          <FogNavItem key={item.label} {...item} />
+        ))}
+      </nav>
+      {activeAccount && (
+        <DropdownMenu>
+          <DropdownMenuTrigger className="flex items-center gap-2.5 rounded-xl px-2 py-2 outline-hidden transition-colors hover:bg-white/40 dark:hover:bg-white/8 focus-visible:ring-2 focus-visible:ring-primary/40">
+            <CuteAvatar index={0} color={activeAccount.color} className="size-7" />
+            <span className="truncate text-sm font-medium text-foreground/80">{shortName(activeAccount.displayName)}</span>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent side="top" align="start" className="min-w-48">
+            <DropdownMenuItem onClick={() => onOpenAccounts()}>
+              <HugeiconsIcon icon={UserAdd01Icon} className="mr-2 size-4" />
+              {t('mail:addAccount')}
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => onOpenSettings()}>
+              <HugeiconsIcon icon={Settings01Icon} className="mr-2 size-4" />
+              {t('mail:settings')}
+            </DropdownMenuItem>
+            {accounts.length > 1 && (
+              <>
+                <DropdownMenuSeparator />
+                {accounts.map((account, i) => (
+                  <DropdownMenuItem key={account.id} onClick={() => {
+                    const inbox = folders.find((f) => f.accountId === account.id && f.selectable && f.role === 'inbox')
+                    if (inbox) onSelect({ kind: 'folder', folder: inbox })
+                  }}>
+                    <CuteAvatar index={i} color={account.color} className="mr-2 size-5" />
+                    <span className="truncate">{shortName(account.displayName)}</span>
+                  </DropdownMenuItem>
+                ))}
+              </>
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
+    </div>
+  )
+}
+
+function FogNavItem({ label, active, badge, onClick, icon }: { label: string; active: boolean; badge?: React.ReactNode; onClick: () => void; icon: React.ReactNode }) {
+  return (
+    <button
+      type="button"
+      data-active={active || undefined}
+      onClick={onClick}
+      className={cn(
+        'flex items-center gap-3 rounded-xl px-3 py-2 text-[13px] font-medium transition-colors',
+        active
+          ? 'bg-white/50 text-foreground shadow-sm dark:bg-white/10'
+          : 'text-foreground/60 hover:bg-white/30 hover:text-foreground/80 dark:hover:bg-white/6',
+      )}
+    >
+      <span className="shrink-0">{icon}</span>
+      <span className="flex-1 truncate text-left">{label}</span>
+      {badge != null && <span className="text-xs tabular-nums text-foreground/40">{badge}</span>}
+    </button>
+  )
+}
+
+function StandardSidebar({ accounts, folders, syncStates, mailbox, onSelect, onOpenAccounts, onOpenSettings, onCompose, draftCount, outboxCount, client, onFoldersChanged, onMarkScopeRead, hideNow }: MailSidebarProps) {
   useTranslation()
   const [creatingLocalFolder, setCreatingLocalFolder] = useState(false)
   const [renamingLocal, setRenamingLocal] = useState<Folder | null>(null)

@@ -51,4 +51,6 @@ export type MailSidebarProps = {
   onMarkScopeRead?: (request: MarkScopeReadRequest) => void
   /** Focus mode: hides the Now page entry. */
   hideNow?: boolean
+  /** Fog design language: replaces the standard sidebar with the focused navigation. */
+  fogMode?: boolean
 }

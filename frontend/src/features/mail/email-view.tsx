@@ -114,6 +114,8 @@ type EmailViewProps = {
   verification?: VerificationCodes
   /** Wraps the reader's content (everything under the toolbar), e.g. with the rest of a conversation. */
   frame?: (content: ReactNode) => ReactNode
+  /** Fog design language: simplified reader header. */
+  fogMode?: boolean
 }
 
 /** Runs the dates and to-dos hook on its own, so a failure there only takes that add-on away. */
@@ -125,7 +127,7 @@ function ActionItemsSource({ slot, client, email, summaryWorking }: {
   return null
 }
 
-export function EmailView({ attachmentDisplay, email, providerId, loading, error, client, downloading, onDownload, onFlag, onClose, backButton, onRespond, onRemoveLocal, onDelete, onArchive, onSnooze, onUnsnooze, weekStartsOn, moving, hidden = false, frame, translation, verification, aiSummary, onAskAi, onOpenAiSettings }: EmailViewProps) {
+export function EmailView({ attachmentDisplay, email, providerId, loading, error, client, downloading, onDownload, onFlag, onClose, backButton, onRespond, onRemoveLocal, onDelete, onArchive, onSnooze, onUnsnooze, weekStartsOn, moving, hidden = false, frame, translation, verification, aiSummary, onAskAi, onOpenAiSettings, fogMode }: EmailViewProps) {
   useTranslation()
   const [confirmingRemove, setConfirmingRemove] = useState(false)
   const showSkeleton = useDelayedFlag(loading)
@@ -153,7 +155,7 @@ export function EmailView({ attachmentDisplay, email, providerId, loading, error
     </Empty>
   ) : email ? (
     <AddonValue slot={actionSlot}>{(actionItems) => (
-      <EmailContent attachmentDisplay={attachmentDisplay} email={email} providerId={providerId} client={client} downloading={downloading} onDownload={onDownload} translation={translation} verification={verification} aiSummary={aiSummary} actionItems={actionItems} onAskAi={onAskAi} onOpenAiSettings={onOpenAiSettings} onSnooze={onSnooze} onUnsnooze={onUnsnooze} weekStartsOn={weekStartsOn} />
+      <EmailContent attachmentDisplay={attachmentDisplay} email={email} providerId={providerId} client={client} downloading={downloading} onDownload={onDownload} translation={translation} verification={verification} aiSummary={aiSummary} actionItems={actionItems} onAskAi={onAskAi} onOpenAiSettings={onOpenAiSettings} onSnooze={onSnooze} onUnsnooze={onUnsnooze} weekStartsOn={weekStartsOn} fogMode={fogMode} />
     )}</AddonValue>
   ) : (
     <Empty>
@@ -189,6 +191,7 @@ export function EmailView({ attachmentDisplay, email, providerId, loading, error
           aiSummary={aiSummary}
           actionItems={actionItems ?? undefined}
           report={reportFailureTo(client)}
+          fogMode={fogMode}
         />
       )}</AddonValue>}
       {email?.summary && onRemoveLocal && (
@@ -219,9 +222,9 @@ function addressList(addresses: MailAddress[]) {
   return addresses.map((address) => (address.name ? `${address.name} <${address.address}>` : address.address)).join('，')
 }
 
-type ContentProps = Pick<EmailViewProps, 'attachmentDisplay' | 'client' | 'downloading' | 'onDownload' | 'providerId' | 'translation' | 'verification' | 'aiSummary' | 'onAskAi' | 'onOpenAiSettings' | 'onSnooze' | 'onUnsnooze' | 'weekStartsOn'> & { email: EmailDetail; actionItems: EmailActionItemsState | null }
+type ContentProps = Pick<EmailViewProps, 'attachmentDisplay' | 'client' | 'downloading' | 'onDownload' | 'providerId' | 'translation' | 'verification' | 'aiSummary' | 'onAskAi' | 'onOpenAiSettings' | 'onSnooze' | 'onUnsnooze' | 'weekStartsOn' | 'fogMode'> & { email: EmailDetail; actionItems: EmailActionItemsState | null }
 
-function EmailContent({ email, aiSummary, actionItems, onAskAi, onOpenAiSettings, onSnooze, onUnsnooze, weekStartsOn, ...props }: ContentProps) {
+function EmailContent({ email, aiSummary, actionItems, onAskAi, onOpenAiSettings, onSnooze, onUnsnooze, weekStartsOn, fogMode, ...props }: ContentProps) {
   useTranslation()
   const [imageDetailsSlot, setImageDetailsSlot] = useState<HTMLSpanElement | null>(null)
   const { summary, attachments } = email
@@ -258,7 +261,7 @@ function EmailContent({ email, aiSummary, actionItems, onAskAi, onOpenAiSettings
       )}
       <ScrollArea className="max-h-[35%] shrink-0">
         <header className="flex flex-col gap-4 p-4">
-          <h2 className="display-serif text-2xl leading-tight" title={props.translation?.subject ? summary.subject : undefined}>{props.translation?.subject ?? (summary.subject || t('mail:noSubject'))}</h2>
+          {!fogMode && <h2 className="display-serif text-2xl leading-tight" title={props.translation?.subject ? summary.subject : undefined}>{props.translation?.subject ?? (summary.subject || t('mail:noSubject'))}</h2>}
           <div className="flex items-start gap-3 text-sm">
             <SenderAvatar sender={summary.from} accountId={summary.accountId} size="lg" />
             <div className="grid min-w-0 flex-1 gap-0.5">
@@ -279,13 +282,13 @@ function EmailContent({ email, aiSummary, actionItems, onAskAi, onOpenAiSettings
         </header>
       </ScrollArea>
         <div className="flex min-h-0 flex-1 flex-col gap-2 p-4 text-sm">
-          {aiSummary && <FailureBoundary area="summary" onFailure={report} resetKey={summary.id}><SummaryCard summary={aiSummary} client={props.client} onAsk={onAskAi} onOpenSettings={onOpenAiSettings ?? (() => undefined)} /></FailureBoundary>}
-          {actionItems && <FailureBoundary area="actionItems" onFailure={report} resetKey={summary.id}>
+          {!fogMode && aiSummary && <FailureBoundary area="summary" onFailure={report} resetKey={summary.id}><SummaryCard summary={aiSummary} client={props.client} onAsk={onAskAi} onOpenSettings={onOpenAiSettings ?? (() => undefined)} /></FailureBoundary>}
+          {!fogMode && actionItems && <FailureBoundary area="actionItems" onFailure={report} resetKey={summary.id}>
             <ActionItemsPromptBanner state={actionItems} />
             <ActionItemsBar state={actionItems} client={props.client} suppressGlow={aiSummary?.phase === 'working'} onOpenSettings={onOpenAiSettings ?? (() => undefined)} />
           </FailureBoundary>}
           <FailureBoundary area="verificationCode" onFailure={report} resetKey={summary.id}><VerificationCodeBar emailId={summary.id} verification={summary.localOnly ? undefined : props.verification} /></FailureBoundary>
-          <ImageDetailsSlot.Provider value={imageDetailsSlot}><Body email={email} actionItems={actionItems} {...props} /></ImageDetailsSlot.Provider>
+          <ImageDetailsSlot.Provider value={imageDetailsSlot}><Body email={email} actionItems={actionItems} fogMode={fogMode} {...props} /></ImageDetailsSlot.Provider>
         </div>
         {attachments.some((attachment) => !attachment.isInline) && <AttachmentList key={summary.id} mode={props.attachmentDisplay} client={props.client} emailId={summary.id} attachments={attachments} />}
     </article>
@@ -303,11 +306,9 @@ const BODY_FAILURE: Record<BodyFailureCode, string> = {
   get storage() { return t('mail:bodyStorageFailed') },
 }
 
-function Body({ email, providerId, client, downloading, onDownload, translation, actionItems }: ContentProps) {
+function Body({ email, providerId, client, downloading, onDownload, translation, actionItems, fogMode }: ContentProps) {
   useTranslation()
   const { body, summary, bodyFailure } = email
-  // A body that can never arrive (`bodyUnavailable`) must not wait on a download:
-  // nothing would ever move it out of `missing`, so the skeleton would stay forever.
   const canRetry = summary.offlineState !== 'bodyUnavailable'
   if (downloading || (canRetry && !body && (summary.bodyState === 'missing' || summary.bodyState === 'fetching'))) return <BodySkeleton />
   if (!body) return (
@@ -319,9 +320,9 @@ function Body({ email, providerId, client, downloading, onDownload, translation,
   return <div className="flex min-h-0 flex-1 flex-col gap-3">
     {body.truncated && <Alert><AlertDescription>{t('mail:bodyTruncated')}</AlertDescription></Alert>}
     {body.hasHtml
-      ? <BodyDocument client={client} emailId={summary.id} hasRemoteImages={body.remoteImagesBlocked > 0}
+      ? <BodyDocument client={client} emailId={summary.id} hasRemoteImages={fogMode ? false : body.remoteImagesBlocked > 0}
         onDocumentActions={actionItems?.setL1Items} onActionItemClick={actionItems?.openItem}
-        banner={translation?.available ? <FailureBoundary area="translation" onFailure={reportFailureTo(client)} resetKey={summary.id}><TranslationBar translation={translation} /></FailureBoundary> : undefined}
+        banner={!fogMode && translation?.available ? <FailureBoundary area="translation" onFailure={reportFailureTo(client)} resetKey={summary.id}><TranslationBar translation={translation} /></FailureBoundary> : undefined}
         translated={translation?.available && translation.status?.translation ? {
           target: translation.status.targetLanguage, version: translation.generation, showing: translation.translationVisible, onFailed: translation.failBody,
         } : null} />

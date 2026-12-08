@@ -74,7 +74,7 @@ export function SendAnimation() {
 
   return (
     <div className="pointer-events-auto fixed top-3 left-1/2 z-[9999] -translate-x-1/2 animate-[pill-enter_300ms_cubic-bezier(.2,0,0,1)]">
-      <div className="flex items-center gap-2 rounded-full bg-popover px-4 py-1.5 text-[13px] font-medium text-popover-foreground shadow-lg ring-1 ring-border/50 backdrop-blur-sm">
+      <div className="flex items-center gap-2 rounded-full bg-sky-100/80 px-4 py-1.5 text-[13px] font-medium text-sky-900 shadow-lg ring-1 ring-sky-200/50 backdrop-blur-md dark:bg-sky-900/60 dark:text-sky-100 dark:ring-sky-700/40">
         {phase === 'queued' && (
           <>
             <Spinner />
