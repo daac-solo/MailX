@@ -7,6 +7,8 @@ import {
   AtSignIcon,
   Calendar03Icon,
   Cancel01Icon,
+  CircleArrowUp01Icon,
+  Clock01Icon,
   Delete02Icon,
   File01Icon,
   Folder01Icon,
@@ -37,6 +39,8 @@ import {
   CommandList,
 } from '@/components/ui/command'
 import { useShell } from '@/features/shell/shell-context'
+import { useOptionalUpdater } from '@/features/updater/updater-context'
+import { updateVersion } from '@/features/updater/types'
 import { useSettings, useUpdateAppearance } from '@/features/settings/settings-queries'
 import { useAssistantUsable } from '@/features/ai/use-assistant-usable'
 import type { SettingsTarget } from '@/features/settings/settings-dialog'
@@ -45,7 +49,7 @@ import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
 import { AccountBar } from '@/features/accounts/account-mark'
 import { displayName, emailQuery, formatListTime } from './format'
-import { folderLabel, type Mailbox } from './mailbox'
+import { folderLabel, totalSnoozedCount, type Mailbox } from './mailbox'
 import { DateSearchCalendar } from './date-search-calendar'
 import { dateSearchLabel, parseDateSearch, resolveDateSearch, type DateSearchFilter, type MailSearchQuery } from './date-search'
 
@@ -81,6 +85,12 @@ export type CommandPaletteProps = {
   onCompose: () => void
   /** "问 AI": the caller opens the Now page and focuses its input. Offered only while the assistant is usable. */
   onAskAi?: () => void
+  /** Opens the snooze picker for the currently open/selected inbox email(s). */
+  onSnoozeCurrent?: () => void
+  /** Cancels snooze on the currently open snoozed email. */
+  onUnsnoozeCurrent?: () => void
+  /** "连接 AI": offered while the assistant is enabled but no model is configured yet. */
+  onConnectAi?: () => void
   /** Translation of the open message; null when no translatable message is on screen. */
   translation?: EmailTranslation | null
 }
@@ -107,7 +117,7 @@ export function CommandPalette(props: CommandPaletteProps) {
 
 function PaletteBody({
   client, open, onOpenChange, scope, search, now, scopeQuery, sourceIdentity, accounts, folders,
-  onApplySearch, onOpenEmail, onSelectMailbox, onOpenAccounts, onAddAccount, onOpenSettings, onCompose, onAskAi, translation,
+  onApplySearch, onOpenEmail, onSelectMailbox, onOpenAccounts, onAddAccount, onOpenSettings, onCompose, onAskAi, onSnoozeCurrent, onUnsnoozeCurrent, onConnectAi, translation,
 }: CommandPaletteProps) {
   const { i18n } = useTranslation()
   const [text, setText] = useState('')
@@ -117,6 +127,7 @@ function PaletteBody({
   const [activeItem, setActiveItem] = useState<string>()
   const inputRef = useRef<HTMLInputElement>(null)
   const shell = useShell()
+  const updater = useOptionalUpdater()
   const settings = useSettings(client)
   const assistant = useAssistantUsable(client)
   const updateAppearance = useUpdateAppearance(client)
@@ -142,6 +153,7 @@ function PaletteBody({
   const query = emailQuery({
     ...scopeQuery,
     archive: scopeQuery.archive === 'only' ? 'only' : 'include',
+    snooze: scopeQuery.snooze === 'only' ? 'only' : 'include',
     text: primary.text || null,
     ...resolveDateSearch(primary.date, now, weekStartsOn),
     limit: RESULT_LIMIT,
@@ -176,11 +188,13 @@ function PaletteBody({
   const accountPosition = new Map(accounts.map((account, index) => [account.id, index]))
   const orderedFolders = [...folders].sort((left, right) =>
     (accountPosition.get(left.accountId) ?? accounts.length) - (accountPosition.get(right.accountId) ?? accounts.length))
+  const snoozedTotal = totalSnoozedCount(folders)
   // The same views, in the same order, as the top of the sidebar.
   const views: [string, string, Entry['icon'], Mailbox][] = [
     ['now', t('mail:nowView'), SunriseIcon, { kind: 'now' }],
     ['inbox', t('mail:allInboxes'), InboxIcon, { kind: 'unified', role: 'inbox' }],
     ['starred', t('mail:starredView'), StarIcon, { kind: 'starred' }],
+    ...(snoozedTotal > 0 ? [['snoozed', t('mail:allSnoozed'), Clock01Icon, { kind: 'snoozed', accountId: null }] as [string, string, Entry['icon'], Mailbox]] : []),
     ['drafts', t('mail:drafts'), File01Icon, { kind: 'drafts' }],
     ['sent', t('mail:allSent'), SentIcon, { kind: 'unified', role: 'sent' }],
     ['archived', t('mail:allArchived'), Archive03Icon, { kind: 'archived', accountId: null }],
@@ -211,15 +225,49 @@ function PaletteBody({
         // Without a service there is nothing to run: go to where it is set up.
         run: () => translation.configured ? translation.translate() : onOpenSettings({ section: 'translation' }),
       }]
+  const updateCommand: Entry[] = (() => {
+    if (!updater || updater.snapshot.phase === 'checking') return []
+    const version = updateVersion(updater.snapshot)
+    const keywords = 'update upgrade check version release changelog 更新 检查更新 升级 版本 更新日志'
+    if (updater.snapshot.phase === 'ready' && updater.snapshot.canInstall) {
+      return [{
+        id: 'cmd:update',
+        title: t('updater:indicatorReady', { version: updater.snapshot.version }),
+        keywords: `${keywords} restart 重启`,
+        icon: CircleArrowUp01Icon,
+        run: updater.openDialog,
+      }]
+    }
+    if (version) {
+      return [{
+        id: 'cmd:update',
+        title: t('mail:viewUpdateCommand', { version }),
+        keywords,
+        icon: CircleArrowUp01Icon,
+        run: updater.openDialog,
+      }]
+    }
+    return [{
+      id: 'cmd:update',
+      title: t('updater:checkNow'),
+      keywords,
+      icon: CircleArrowUp01Icon,
+      run: () => { void updater.check() },
+    }]
+  })()
   const commands: Entry[] = [
     ...(accounts.length > 0 && trimmed ? [{
       id: 'cmd:choose-date', title: t('mail:chooseSearchDate'), keywords: 'date calendar time 日期 日历 时间 筛选',
       icon: Calendar03Icon, keepOpen: true, run: () => setCalendarOpen(true),
     }] : []),
     ...(assistant.usable && onAskAi ? [{ id: 'cmd:ask-ai', title: t('mail:askAi'), keywords: 'ai ask assistant chat 助手 问', icon: SparklesIcon, run: onAskAi }] : []),
+    ...(!assistant.usable && (settings.data?.settings.assistant.enabled ?? true) && onConnectAi ? [{ id: 'cmd:connect-ai', title: t('mail:connectAi'), keywords: 'ai ask assistant chat connect setup 助手 连接 配置', icon: SparklesIcon, run: onConnectAi }] : []),
+    ...(onSnoozeCurrent ? [{ id: 'cmd:snooze', title: t('mail:snoozeCommand'), keywords: 'snooze remind later 延后 稍后提醒', icon: Clock01Icon, run: onSnoozeCurrent }] : []),
+    ...(onUnsnoozeCurrent ? [{ id: 'cmd:unsnooze', title: t('mail:unsnooze'), keywords: 'unsnooze cancel snooze 取消延后 移回收件箱', icon: Cancel01Icon, run: onUnsnoozeCurrent }] : []),
     ...translationCommand,
     ...(accounts.length > 0 ? [{ id: 'cmd:compose', title: t('mail:compose'), keywords: 'compose new mail 新邮件 撰写 发信', icon: PencilEdit02Icon, run: onCompose }] : []),
     { id: 'cmd:settings', title: t('mail:openSettings'), keywords: 'settings 偏好', icon: Settings01Icon, run: () => onOpenSettings({ section: 'general' }) },
+    ...updateCommand,
     { id: 'cmd:accounts', title: t('mail:manageAccounts'), keywords: 'account 账号 邮箱', icon: AtSignIcon, run: onOpenAccounts },
     { id: 'cmd:add-account', title: t('mail:addAccount'), keywords: 'account 新增', icon: UserAdd01Icon, run: onAddAccount },
     ...(['light', 'dark', 'system'] as const).filter((mode) => mode !== theme).map((mode): Entry => ({

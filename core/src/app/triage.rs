@@ -141,7 +141,10 @@ pub fn filter_for_notification(
         .iter()
         .filter(|msg| {
             let category = classify(msg);
-            settings.notify_categories.iter().any(|c| c == category.as_str())
+            settings
+                .notify_categories
+                .iter()
+                .any(|c| c == category.as_str())
         })
         .cloned()
         .collect()
@@ -175,10 +178,7 @@ mod tests {
 
     #[test]
     fn phone_screen() {
-        let m = msg(
-            "Phone Screen with Hiring Manager",
-            "hr@startup.io",
-        );
+        let m = msg("Phone Screen with Hiring Manager", "hr@startup.io");
         assert_eq!(classify(&m), TriageCategory::Interview);
     }
 
@@ -193,10 +193,7 @@ mod tests {
 
     #[test]
     fn unfortunately_rejection() {
-        let m = msg(
-            "Re: Software Engineer Role - Unfortunately",
-            "hr@co.com",
-        );
+        let m = msg("Re: Software Engineer Role - Unfortunately", "hr@co.com");
         assert_eq!(classify(&m), TriageCategory::Rejection);
     }
 
@@ -223,10 +220,7 @@ mod tests {
 
     #[test]
     fn interview_beats_unfortunately() {
-        let m = msg(
-            "Interview unfortunately rescheduled to Friday",
-            "hr@co.com",
-        );
+        let m = msg("Interview unfortunately rescheduled to Friday", "hr@co.com");
         assert_eq!(classify(&m), TriageCategory::Interview);
     }
 

@@ -465,14 +465,28 @@ fn sent_recipients_are_everyone_written_to_newest_first() {
         "Sent",
         &[
             sent_to(&[("Old.Friend@Example.Test", Some("Old"))], hours(1)),
-            sent_to(&[("recruiter@corp.test", None), ("old.friend@example.test", None)], hours(3)),
+            sent_to(
+                &[
+                    ("recruiter@corp.test", None),
+                    ("old.friend@example.test", None),
+                ],
+                hours(3),
+            ),
         ],
     );
-    f.put_at(1, "Sent", &[sent_to(&[("cousin@family.test", Some("Cousin"))], hours(2))]);
+    f.put_at(
+        1,
+        "Sent",
+        &[sent_to(&[("cousin@family.test", Some("Cousin"))], hours(2))],
+    );
     // Received mail never counts, addresses are lowercased and listed once,
     // and every account's Sent folder is included.
     assert_eq!(
         f.service.sent_recipient_addresses().unwrap(),
-        ["old.friend@example.test", "recruiter@corp.test", "cousin@family.test"]
+        [
+            "old.friend@example.test",
+            "recruiter@corp.test",
+            "cousin@family.test"
+        ]
     );
 }

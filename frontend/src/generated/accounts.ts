@@ -37,13 +37,53 @@ export type EwsBackend = "ews";
 
 export type LocalBackend = "local";
 
-export type MailConnection = { backend: EwsBackend, ews: EwsConnectionConfig, } | { backend: LocalBackend, } | { imap: ConnectionConfig, smtp: ConnectionConfig, };
+export type Pop3Backend = "pop3";
+
+export type LeaveOnServerPolicy = "keepForever" | "deleteAfterFetch" | "deleteAfterDays";
+
+export type Pop3Connection = { host: string, port: number, tls: TlsMode, username: string,
+/**
+ * SHA-256 (64 lower-case hex characters) of a server certificate the
+ * user chose to trust although the system refuses it. Only that exact
+ * certificate is accepted; absent means system verification only.
+ */
+trustedCertificate?: string,
+/**
+ * What happens to the server's copy after a message is stored locally.
+ */
+leaveOnServer: LeaveOnServerPolicy,
+/**
+ * Days the server keeps a message under [`LeaveOnServerPolicy::DeleteAfterDays`].
+ * Required by that policy and absent for every other one.
+ */
+leaveOnServerDays?: number,
+/**
+ * Delete the server's copy when the user deletes the local one.
+ */
+deleteOnServerWhenDeletedLocally: boolean,
+/**
+ * What the last CAPA probe said about `UIDL`. A probe result, not a
+ * setting: written by the sync round and ignored on input. Absent means
+ * not probed yet.
+ */
+supportsUidl?: boolean,
+/**
+ * What the last CAPA probe said about `TOP`. Same rules as `supports_uidl`.
+ */
+supportsTop?: boolean, };
+
+export type MailConnection = { backend: EwsBackend, ews: EwsConnectionConfig, } | { backend: LocalBackend, } | { backend: Pop3Backend, pop3: Pop3Connection,
+/**
+ * POP3 accounts may send through an optional SMTP server. Without one
+ * the account is receive-only and the outbox never starts.
+ */
+smtp?: ConnectionConfig, } | { imap: ConnectionConfig, smtp: ConnectionConfig, };
 
 export type SecretUpdate = { "action": "keep" } | { "action": "replace", value: string, };
 
 export type AuthenticationMode = "shared" | "separate";
 
-export type PasswordAuthenticationInput = { "mode": "shared", password: SecretUpdate, } | { "mode": "separate", imapPassword: SecretUpdate, smtpPassword: SecretUpdate, };
+export type PasswordAuthenticationInput = { "mode": "shared", password: SecretUpdate, } | { "mode": "separate", imapPassword: SecretUpdate, smtpPassword: SecretUpdate, } | { "mode": "pop3", password: SecretUpdate, smtpPassword: SecretUpdate | null, };
 
 export type OAuth2Configuration = { providerId: string, issuer: string, clientRegistrationId: string, authorizationSubject: string | null, targetMailboxResource: string | null, };
 
@@ -65,7 +105,7 @@ export type CreateOAuthAccount = { sessionId: string, requestId: string, profile
 
 export type OAuthSignInResult = { "kind": "verified", emailAddress: string, } | { "kind": "needsMailbox", suggestion: string | null, };
 
-export type AuthenticationInput = { "kind": "password", } & ({ "mode": "shared", password: SecretUpdate, } | { "mode": "separate", imapPassword: SecretUpdate, smtpPassword: SecretUpdate, }) | { "kind": "oauth2", configuration: OAuth2Configuration, };
+export type AuthenticationInput = { "kind": "password", } & ({ "mode": "shared", password: SecretUpdate, } | { "mode": "separate", imapPassword: SecretUpdate, smtpPassword: SecretUpdate, } | { "mode": "pop3", password: SecretUpdate, smtpPassword: SecretUpdate | null, }) | { "kind": "oauth2", configuration: OAuth2Configuration, };
 
 export type ProxyKind = "socks5" | "httpConnect";
 
@@ -102,7 +142,12 @@ useProviderIcon: boolean,
  */
 syncWindow: SyncWindow | null, };
 
-export type ConnectionInput = { emailAddress: string, providerId: string | null, authentication: AuthenticationInput, route: RouteInput, } & ({ backend: EwsBackend, ews: EwsConnectionConfig, } | { backend: LocalBackend, } | { imap: ConnectionConfig, smtp: ConnectionConfig, });
+export type ConnectionInput = { emailAddress: string, providerId: string | null, authentication: AuthenticationInput, route: RouteInput, } & ({ backend: EwsBackend, ews: EwsConnectionConfig, } | { backend: LocalBackend, } | { backend: Pop3Backend, pop3: Pop3Connection,
+/**
+ * POP3 accounts may send through an optional SMTP server. Without one
+ * the account is receive-only and the outbox never starts.
+ */
+smtp?: ConnectionConfig, } | { imap: ConnectionConfig, smtp: ConnectionConfig, });
 
 export type AccountConfigInput = { displayName: string,
 /**
@@ -120,7 +165,12 @@ useProviderIcon: boolean,
 /**
  * Optional per-account override of the global history sync window.
  */
-syncWindow: SyncWindow | null, emailAddress: string, providerId: string | null, authentication: AuthenticationInput, route: RouteInput, } & ({ backend: EwsBackend, ews: EwsConnectionConfig, } | { backend: LocalBackend, } | { imap: ConnectionConfig, smtp: ConnectionConfig, });
+syncWindow: SyncWindow | null, emailAddress: string, providerId: string | null, authentication: AuthenticationInput, route: RouteInput, } & ({ backend: EwsBackend, ews: EwsConnectionConfig, } | { backend: LocalBackend, } | { backend: Pop3Backend, pop3: Pop3Connection,
+/**
+ * POP3 accounts may send through an optional SMTP server. Without one
+ * the account is receive-only and the outbox never starts.
+ */
+smtp?: ConnectionConfig, } | { imap: ConnectionConfig, smtp: ConnectionConfig, });
 
 export type CreateAccountRequest = { requestId: string, config: AccountConfigInput, };
 
@@ -150,13 +200,15 @@ export type PasswordAuthenticationSummary = { mode: AuthenticationMode, imap: Au
 
 export type EwsAuthenticationSummary = { credential: AuthenticationSummary, };
 
+export type Pop3AuthenticationSummary = { pop3: ProtocolAuthenticationSummary, smtp?: ProtocolAuthenticationSummary, };
+
 export type ProtocolAuthenticationSummary = { id: string, generation: number, credentialConfigured: boolean, trust: CredentialTrust, };
 
 export type OAuthAuthenticationState = "connected" | "needsReauthorization";
 
 export type OAuthAuthenticationSummary = { configuration: OAuth2Configuration, state: OAuthAuthenticationState, imap: ProtocolAuthenticationSummary, smtp: ProtocolAuthenticationSummary, };
 
-export type AccountAuthenticationSummary = { "kind": "password" } & PasswordAuthenticationSummary | { "kind": "oauth2" } & OAuthAuthenticationSummary | { "kind": "ewsNtlm" } & EwsAuthenticationSummary | { "kind": "local" };
+export type AccountAuthenticationSummary = { "kind": "password" } & PasswordAuthenticationSummary | { "kind": "oauth2" } & OAuthAuthenticationSummary | { "kind": "ewsNtlm" } & EwsAuthenticationSummary | { "kind": "pop3" } & Pop3AuthenticationSummary | { "kind": "local" };
 
 export type ProxyAuthenticationSummary = { username: string, passwordConfigured: boolean, trust: CredentialTrust, };
 
@@ -193,7 +245,12 @@ syncWindow: SyncWindow | null, emailAddress: string, providerId: string | null, 
 /**
  * The initial application default is direct at revision 1.
  */
-defaultRouteRevision: number | null, connectionStatus: ConnectionStatus, createdAt: string, updatedAt: string, } & ({ backend: EwsBackend, ews: EwsConnectionConfig, } | { backend: LocalBackend, } | { imap: ConnectionConfig, smtp: ConnectionConfig, });
+defaultRouteRevision: number | null, connectionStatus: ConnectionStatus, createdAt: string, updatedAt: string, } & ({ backend: EwsBackend, ews: EwsConnectionConfig, } | { backend: LocalBackend, } | { backend: Pop3Backend, pop3: Pop3Connection,
+/**
+ * POP3 accounts may send through an optional SMTP server. Without one
+ * the account is receive-only and the outbox never starts.
+ */
+smtp?: ConnectionConfig, } | { imap: ConnectionConfig, smtp: ConnectionConfig, });
 
 export type DiscoverEwsSettings = { emailAddress: string, route: RouteInput, targetGrant: string | null, username: string | null, password: string | null, };
 
@@ -276,7 +333,15 @@ archivedCount: number,
 /**
  * Locally archived unread messages of this inbox (0 for other folders).
  */
-archivedUnreadCount: number, };
+archivedUnreadCount: number,
+/**
+ * Actively snoozed messages of this inbox (`None` when 0 or non-inbox).
+ */
+snoozedCount?: number,
+/**
+ * Actively snoozed unread messages of this inbox (`None` when 0 or non-inbox).
+ */
+snoozedUnreadCount?: number, };
 
 export type MailAddress = { name: string | null, address: string, };
 
@@ -325,6 +390,19 @@ localOnly: boolean,
  * Archived on this device only (inbox messages; the server still has it in INBOX).
  */
 archived: boolean,
+/**
+ * When actively snoozed, the RFC 3339 timestamp when the reminder is due.
+ */
+snoozedUntil?: string,
+/**
+ * When a snoozed message has woken back into the inbox, the RFC 3339 wake timestamp
+ * used to place it at the top of Today without changing `received_at`.
+ */
+snoozeAwakenedAt?: string,
+/**
+ * True while a woken snoozed message still awaits the user's attention (local-only).
+ */
+snoozePending?: boolean,
 /**
  * Plain-text excerpt around a full-text hit in the body or attachment
  * names; `None` when there is no text search or the hit is only in the
@@ -389,7 +467,11 @@ excludeFolderRoles: Array<FolderRole>,
 /**
  * `None` hides archived messages, except in a text search, which finds them.
  */
-archive: ArchiveScope | null, text: string | null, unread: boolean | null,
+archive: ArchiveScope | null,
+/**
+ * `None` hides actively snoozed messages, except in a text search, which finds them.
+ */
+snooze?: SnoozeScope, text: string | null, unread: boolean | null,
 /**
  * Messages that pass the `unread` filter whatever their read state, so
  * mail opened from an Unread view stays listed after it is read. Every
@@ -616,7 +698,7 @@ export type ConversationPage = { messages: Array<EmailSummary>,
  */
 possiblyIncomplete: boolean, };
 
-export type SelectedEmail = { id: string, accountId: string, folderId: string, isRead: boolean, isStarred: boolean, archived: boolean, localOnly: boolean, };
+export type SelectedEmail = { id: string, accountId: string, folderId: string, isRead: boolean, isStarred: boolean, archived: boolean, localOnly: boolean, snoozed?: boolean, };
 
 export type EmailSelection = { items: Array<SelectedEmail>, truncated: boolean, };
 
@@ -863,7 +945,12 @@ export type McpSettings = {
 /**
  * Off until the user turns it on.
  */
-enabled: boolean, };
+enabled: boolean,
+/**
+ * Lets connected MCP clients move mail to Trash (never permanent delete).
+ * Off until the user explicitly turns it on in Settings.
+ */
+allowTrash: boolean, };
 
 export type LanguagePreference = "system" | "zh-CN" | "en";
 
@@ -920,7 +1007,7 @@ downloadDirectory: string | null,
  */
 askDownloadLocation: boolean, };
 
-export type SwipeAction = "none" | "read" | "archive" | "delete" | "star" | "summary" | "aiTranslate";
+export type SwipeAction = "none" | "read" | "archive" | "snooze" | "delete" | "star" | "summary" | "aiTranslate";
 
 export type MailSettings = {
 /**
@@ -952,7 +1039,11 @@ swipeRight: SwipeAction,
 /**
  * Automatically mark unread messages as read when opened in the reader.
  */
-autoMarkAsRead: boolean, };
+autoMarkAsRead: boolean,
+/**
+ * Automatically mark unread messages as read when archived locally or moved to Trash.
+ */
+markReadOnArchiveOrDelete: boolean, };
 
 export type AppSettings = { general: GeneralSettings, mail: MailSettings, appearance: AppearanceSettings, security: SecuritySettings, layout: LayoutSettings, notifications: NotificationSettings, badge: BadgeSettings, compose: ComposeSettings, mcp: McpSettings, translation: TranslationSettings, assistant: AssistantSettings, now: NowSettings, };
 
@@ -989,7 +1080,7 @@ localOnlyStars: number, };
 
 export type MailChangeSource = "user" | "mcp" | "ai";
 
-export type MailStateChangeKind = "flags" | "archive" | "unarchive" | "undoArchive";
+export type MailStateChangeKind = "flags" | "archive" | "unarchive" | "undoArchive" | "snooze" | "unsnooze" | "undoSnooze" | "snoozeAwakened";
 
 export type MailStateChanged = { accountIds: Array<string>, emailIds: Array<string>, source: MailChangeSource, kind: MailStateChangeKind, changedCount: number,
 /**
@@ -1058,6 +1149,22 @@ undoToken: string | null,
  */
 skippedIds: Array<string>, };
 
+export type SnoozeScope = "exclude" | "only" | "include";
+
+export type SnoozeOutcome = { processedCount: number, changedCount: number,
+/**
+ * For the trusted host UI only.
+ */
+undoToken: string | null,
+/**
+ * Ids a `partial` request skipped, in input order; always empty otherwise.
+ */
+skippedIds: Array<string>, };
+
+export type SnoozeDueItem = { emailId: string, accountId: string, accountName: string, from: MailAddress, subject: string, };
+
+export type SnoozeDue = { count: number, items: Array<SnoozeDueItem>, };
+
 export type FlagBatchItemOutcome = "unchanged" | "queued" | "localOnly" | "failed";
 
 export type FlagBatchItem = { emailId: string, outcome: FlagBatchItemOutcome,
@@ -1067,6 +1174,10 @@ export type FlagBatchItem = { emailId: string, outcome: FlagBatchItemOutcome,
 code: ErrorCode | null, };
 
 export type FlagBatchOutcome = { results: Array<FlagBatchItem>, };
+
+export type MarkReadScope = { "kind": "folder", folderId: string, } | { "kind": "account", accountId: string, } | { "kind": "archived", accountId: string | null, } | { "kind": "unifiedRole", role: FolderRole, };
+
+export type MarkScopeReadOutcome = { changedCount: number, };
 
 export type NewMailMessage = { emailId: string, from: MailAddress, subject: string,
 /**

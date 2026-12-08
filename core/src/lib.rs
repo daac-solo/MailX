@@ -23,6 +23,7 @@ mod imap;
 pub mod localization;
 pub mod mail;
 mod net;
+mod pop3;
 mod providers;
 pub mod secrets;
 mod send;
@@ -42,6 +43,7 @@ pub use ai::{
     AiProtocol, AiProviderIcon, AiSettings, AiTestResult, ModelThinking, ThinkingCapabilities,
     ThinkingLevel,
 };
+pub use app::triage::filter_for_notification;
 pub use app::{
     AccountConnectionVerification, AccountMailCount, Activity, AiConnectionState, AiService,
     AiState, ArchiveOutcome, AttachmentFile, AttachmentInfo, AvatarImage, AvatarKind,
@@ -51,16 +53,15 @@ pub use app::{
     CreateOAuthAccount, DayActivity, DraftBodyBinding, DraftConnectionVerification,
     EmailFlagResult, FlagBatchItem, FlagBatchItemOutcome, FlagBatchOutcome, FlagChange,
     MailOverview, MailOverviewQuery, MailxCore, MessageFlag, NewMailOverview,
-    OAuthBrowserAuthorization, OAuthSessionHandle, OAuthSessionRequest, OAuthSignInResult,
-    OverviewActivity, OverviewCode, OverviewContact, OverviewSender, ProtocolVerification,
-    RecentAttachment, RemoteImageStatus, SaveAiConnection, SavedAiConnection, TodayActivity,
-    TranslationCacheStats, TranslationInfo, TranslationKeyState, TranslationProxyPasswordState,
-    TranslationStatus, TranslationTest, VerificationCodeCleanup, VerificationCodeCopyOutcome,
-    VerificationCodeState, VerificationCodeStatus, VerifyAccountConnection, VerifyDraftConnection,
-    VerifyIdentitySmtp,
+    OAuthBrowserAuthorization, OAuthDeviceAuthorization, OAuthSessionHandle, OAuthSessionRequest,
+    OAuthSignInResult, OverviewActivity, OverviewCode, OverviewContact, OverviewSender,
+    ProtocolVerification, RecentAttachment, RemoteImageStatus, SaveAiConnection, SavedAiConnection,
+    SnoozeOutcome, TodayActivity, TranslationCacheStats, TranslationInfo, TranslationKeyState,
+    TranslationProxyPasswordState, TranslationStatus, TranslationTest, VerificationCodeCleanup,
+    VerificationCodeCopyOutcome, VerificationCodeState, VerificationCodeStatus,
+    VerifyAccountConnection, VerifyDraftConnection, VerifyIdentitySmtp,
 };
 pub use app::{DiscoverEwsSettings, EwsDiscoveryStatus, EwsSettingsDiscovery};
-pub use app::triage::filter_for_notification;
 pub use assistant::{
     Assistant, AssistantEvent, AssistantEventKind, CachedEmailActionItems, CachedEmailSummary,
     ChatContext, ComposeAssistState, ComposeTask, ConfirmAction, ConfirmAttachment,
@@ -101,7 +102,8 @@ pub use drafts::variables::TemplateVariable;
 pub use error::{ApiFailure, ApiResult, ApiSuccess, AppError, ErrorCode};
 pub use events::{
     CoreEvent, EmailPreviewItem, EmailPreviews, EventSink, Events, MailChangeSource,
-    MailStateChangeKind, MailStateChanged, NewMail, NewMailMessage, SentCopiesChanged,
+    MailStateChangeKind, MailStateChanged, NewMail, NewMailMessage, SentCopiesChanged, SnoozeDue,
+    SnoozeDueItem,
 };
 pub use fonts::SystemFont;
 pub use identities::{
@@ -116,6 +118,7 @@ pub use mail::action_items::{
 pub use mail::*;
 pub use net::certificate::{CertificateDetails, CertificateProblem};
 pub use net::images::ImageFetchError;
+pub use net::{OutboundPolicy, connect_outbound_tcp, set_outbound_policy};
 pub use send::types::*;
 pub use settings::{
     ActionItemSettings, AiConsent, AppSettings, AppearanceSettings, AssistantMode,

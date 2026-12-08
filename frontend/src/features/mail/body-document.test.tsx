@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { testClient } from '@/features/accounts/test-fixtures'
 import type { BodyLinkRequest } from '@/lib/mailx-client'
 import { DEFAULT_APPEARANCE } from '@/lib/appearance'
+import { setActiveWebBodyOrigin } from '@/features/web-auth/auth-api'
+import { isTauri } from '@tauri-apps/api/core'
 import { BodyDocument } from './body-document'
 import { AUTOSIZE_TIMEOUT_MS, FALLBACK_AUTO_HEIGHT, MAX_AUTO_HEIGHT, createHeightGuard } from './body-height'
 import { ImageDetailsSlot, summarizeImageFailures } from './image-status'
@@ -15,7 +17,7 @@ import { DEFAULT_BADGE, DEFAULT_NOTIFICATIONS } from '@/features/notifications/d
 import { DEFAULT_NOW } from '@/features/now/modules/defaults'
 import { DEFAULT_LAYOUT } from '@/features/shell/layout-defaults'
 
-vi.mock('@tauri-apps/api/core', () => ({ isTauri: () => true, convertFileSrc: () => 'mailx-body://localhost/' }))
+vi.mock('@tauri-apps/api/core', () => ({ isTauri: vi.fn(() => true), convertFileSrc: () => 'mailx-body://localhost/' }))
 const url = 'https://example.com/a/long/path?destination=complete&x=1#fragment'
 function setup() {
   const client = testClient()
@@ -228,7 +230,7 @@ describe('isolated body, inline links and image policy', () => {
       render(<BodyDocument client={client} emailId="one" />)
       expect(await frame()).toHaveAttribute('src', 'mailx-body://localhost/document/one?token=token-1&scheme=dark')
       vi.mocked(client.getSettings).mockResolvedValue({
-        settings: { general: { language: 'zh-CN', autoUpdate: true, closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: false, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox', downloadDirectory: null, askDownloadLocation: true }, mail: DEFAULT_MAIL_SETTINGS, appearance: { ...DEFAULT_APPEARANCE, mailTheme: 'light' }, security: { remoteImages: 'ask', senderAvatars: false }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window' }, mcp: { enabled: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: null, microsoftRegion: '', route: { kind: 'direct' }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, consentedProvider: null, consentedAi: null } },
+        settings: { general: { language: 'zh-CN', autoUpdate: true, closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: false, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox', downloadDirectory: null, askDownloadLocation: true }, mail: DEFAULT_MAIL_SETTINGS, appearance: { ...DEFAULT_APPEARANCE, mailTheme: 'light' }, security: { remoteImages: 'ask', senderAvatars: false }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window' }, mcp: { enabled: false, allowTrash: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: null, microsoftRegion: '', route: { kind: 'direct' }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, consentedProvider: null, consentedAi: null } },
         effectiveLocale: 'zh-CN', revision: 0, stored: true, recovered: false,
       })
     } finally {
@@ -251,6 +253,22 @@ describe('isolated body, inline links and image policy', () => {
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
     expect(screen.queryByRole('region', { name: '正文链接' })).not.toBeInTheDocument()
     expect(client.bodyLinks).not.toHaveBeenCalled()
+  })
+
+  it('loads the Web body on its isolated origin with scripts disabled', async () => {
+    vi.mocked(isTauri).mockReturnValue(false)
+    setActiveWebBodyOrigin('https://body.example.test')
+    try {
+      const { client } = setup()
+      render(<BodyDocument client={client} emailId="one" />)
+      const iframe = await frame()
+      expect(iframe).toHaveAttribute('src', 'https://body.example.test/body/one/token-1/document')
+      expect(iframe).toHaveAttribute('sandbox', 'allow-same-origin')
+      expect(iframe).toHaveAttribute('referrerpolicy', 'no-referrer')
+    } finally {
+      setActiveWebBodyOrigin(null)
+      vi.mocked(isTauri).mockReturnValue(true)
+    }
   })
 
   it('rejects events before loading, from previous selections, hidden views and reloaded documents', async () => {

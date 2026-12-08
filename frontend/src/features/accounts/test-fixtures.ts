@@ -3,7 +3,7 @@ import { vi } from 'vitest'
 import type { Account, AccountSyncState, FolderSyncState } from '@/generated/accounts'
 import type { StartupStatus } from '@/generated/startup'
 import { DEFAULT_APPEARANCE } from '@/lib/appearance'
-import type { MailxClient } from '@/lib/mailx-client'
+import { MailxClientError, type MailxClient } from '@/lib/mailx-client'
 import { DEFAULT_BADGE, DEFAULT_NOTIFICATIONS } from '@/features/notifications/defaults'
 import { DEFAULT_NOW } from '@/features/now/modules/defaults'
 import { DEFAULT_LAYOUT } from '@/features/shell/layout-defaults'
@@ -35,7 +35,7 @@ export function exampleSyncState(overrides: Partial<AccountSyncState> = {}): Acc
 }
 
 export function testClient(rows: Account[] = [], startup: StartupStatus = { state: 'ready', revision: 1 }) {
-  let preferences: import('@/generated/accounts').AppSettings = { general: { language: 'zh-CN', autoUpdate: true, closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox', downloadDirectory: null, askDownloadLocation: true }, mail: DEFAULT_MAIL_SETTINGS, appearance: DEFAULT_APPEARANCE, security: { remoteImages: 'ask', senderAvatars: false }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window' }, mcp: { enabled: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: null, microsoftRegion: '', route: { kind: 'direct' }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, consentedProvider: null, consentedAi: null } }
+  let preferences: import('@/generated/accounts').AppSettings = { general: { language: 'zh-CN', autoUpdate: true, closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox', downloadDirectory: null, askDownloadLocation: true }, mail: DEFAULT_MAIL_SETTINGS, appearance: DEFAULT_APPEARANCE, security: { remoteImages: 'ask', senderAvatars: false }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window' }, mcp: { enabled: false, allowTrash: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: null, microsoftRegion: '', route: { kind: 'direct' }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, consentedProvider: null, consentedAi: null } }
   let settingsRevision = 0
   let autostart = { enabled: false, available: true }
   const settingsSnapshot = () => ({ settings: preferences, effectiveLocale: preferences.general.language === 'en' ? 'en' as const : 'zh-CN' as const, revision: settingsRevision, stored: true, recovered: false })
@@ -96,12 +96,18 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     archiveEmails: vi.fn<MailxClient['archiveEmails']>().mockResolvedValue({ processedCount: 1, changedCount: 1, undoToken: 'archive-1', skippedIds: [] }),
     unarchiveEmails: vi.fn<MailxClient['unarchiveEmails']>().mockResolvedValue({ processedCount: 1, changedCount: 1, undoToken: 'unarchive-1', skippedIds: [] }),
     setFlags: vi.fn<MailxClient['setFlags']>().mockImplementation(async (emailIds) => ({ results: emailIds.map((emailId) => ({ emailId, outcome: 'queued' as const, code: null })) })),
+    markScopeRead: vi.fn<MailxClient['markScopeRead']>().mockResolvedValue({ changedCount: 0 }),
     selectEmails: vi.fn<MailxClient['selectEmails']>().mockResolvedValue({ items: [], truncated: false }),
     listContactAggregations: vi.fn<MailxClient['listContactAggregations']>().mockResolvedValue([]),
     setContactAggregation: vi.fn<MailxClient['setContactAggregation']>().mockResolvedValue(undefined),
     suggestContacts: vi.fn<MailxClient['suggestContacts']>().mockResolvedValue([]),
     listSentRecipients: vi.fn<MailxClient['listSentRecipients']>().mockResolvedValue([]),
     undoArchive: vi.fn<MailxClient['undoArchive']>().mockResolvedValue(undefined),
+    snoozeEmails: vi.fn<MailxClient['snoozeEmails']>().mockResolvedValue({ processedCount: 1, changedCount: 1, undoToken: 'snooze-1', skippedIds: [] }),
+    unsnoozeEmails: vi.fn<MailxClient['unsnoozeEmails']>().mockResolvedValue({ processedCount: 1, changedCount: 1, undoToken: 'unsnooze-1', skippedIds: [] }),
+    undoSnooze: vi.fn<MailxClient['undoSnooze']>().mockResolvedValue(undefined),
+    acknowledgeSnooze: vi.fn<MailxClient['acknowledgeSnooze']>().mockResolvedValue(undefined),
+    onSnoozeDue: vi.fn<MailxClient['onSnoozeDue']>().mockReturnValue(() => undefined),
     onMailStateChanged: vi.fn<MailxClient['onMailStateChanged']>().mockReturnValue(() => undefined),
     onDeletions: vi.fn<MailxClient['onDeletions']>().mockReturnValue(() => undefined),
     onMoves: vi.fn<MailxClient['onMoves']>().mockReturnValue(() => undefined),
@@ -166,8 +172,8 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     bodyLinks: vi.fn<MailxClient['bodyLinks']>().mockImplementation(async (_id, documentToken) => ({ documentToken, links: [] })),
     requestLink: vi.fn<MailxClient['requestLink']>().mockResolvedValue(undefined),
     openLink: vi.fn<MailxClient['openLink']>().mockResolvedValue(undefined),
-    copyLink: vi.fn<MailxClient['copyLink']>().mockResolvedValue(undefined),
-    openContextLink: vi.fn<MailxClient['openContextLink']>().mockResolvedValue(undefined),
+    copyLink: vi.fn<NonNullable<MailxClient['copyLink']>>().mockResolvedValue(undefined),
+    openContextLink: vi.fn<NonNullable<MailxClient['openContextLink']>>().mockResolvedValue(undefined),
     onLinkRequest: vi.fn<MailxClient['onLinkRequest']>().mockReturnValue(() => undefined),
     getCalendarItems: vi.fn<MailxClient['getCalendarItems']>().mockResolvedValue([]),
     listDocumentActions: vi.fn<MailxClient['listDocumentActions']>().mockImplementation(async (_id, documentToken) => ({ documentToken, items: [] })),
@@ -302,9 +308,20 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     openExternalLink: vi.fn<MailxClient['openExternalLink']>().mockResolvedValue(undefined),
     getMcpStatus: vi.fn<MailxClient['getMcpStatus']>().mockResolvedValue({ state: 'off' }),
     setMcpEnabled: vi.fn<MailxClient['setMcpEnabled']>().mockImplementation(async (enabled) => {
-      preferences = { ...preferences, mcp: { enabled } }
+      preferences = {
+        ...preferences,
+        mcp: { ...preferences.mcp, enabled, ...(enabled ? {} : { allowTrash: false }) },
+      }
       settingsRevision += 1
       return enabled ? { state: 'running', clients: [] } : { state: 'off' }
+    }),
+    setMcpAllowTrash: vi.fn<MailxClient['setMcpAllowTrash']>().mockImplementation(async (allowTrash) => {
+      if (allowTrash && !preferences.mcp.enabled) {
+        throw new MailxClientError({ code: 'conflict', message: '', field: null })
+      }
+      preferences = { ...preferences, mcp: { ...preferences.mcp, allowTrash } }
+      settingsRevision += 1
+      return preferences.mcp.enabled ? { state: 'running', clients: [] } : { state: 'off' }
     }),
     getMcpClientConfig: vi.fn<MailxClient['getMcpClientConfig']>().mockResolvedValue({ command: '/opt/MailX/mailx-mcp', args: ['--discovery', '/data/mcp-discovery.json'], display: { command: '/opt/MailX/mailx-mcp', discovery: '~/data/mcp-discovery.json' } }),
     getMcpAgents: vi.fn<MailxClient['getMcpAgents']>().mockImplementation(async () => structuredClone(mcpAgents)),
