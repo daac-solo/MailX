@@ -134,7 +134,7 @@ export function useComposeEvents(
    * `onChange` sees every outbox event; `onReopen` opens a draft whose send was undone
    * (where the open-mode setting says; a composer window when absent).
    */
-  opts: { onChange?: (change: OutboxChanged) => void; onReopen?: (draftId: string) => Promise<void> } = {},
+  opts: { onChange?: (change: OutboxChanged) => void; onReopen?: (draftId: string) => Promise<void>; onSendProgress?: (phase: 'queued' | 'sending' | 'sent', payload?: { seconds: number; onUndo: () => void }) => void } = {},
 ) {
   const queryClient = useQueryClient()
   const open = useRef(onOpenOutbox)
@@ -143,6 +143,8 @@ export function useComposeEvents(
   useEffect(() => { changed.current = opts.onChange })
   const reopen = useRef(opts.onReopen)
   useEffect(() => { reopen.current = opts.onReopen })
+  const progress = useRef(opts.onSendProgress)
+  useEffect(() => { progress.current = opts.onSendProgress })
   const undoToasts = useRef(new Map<string, string>())
 
   useEffect(() => {
@@ -174,19 +176,31 @@ export function useComposeEvents(
             return
           }
           // No undo window (the default) means nothing to announce beyond "正在发送".
-          if (new Date(item.notBefore).getTime() - new Date(item.firstQueuedAt).getTime() < 1000) return
+          if (new Date(item.notBefore).getTime() - new Date(item.firstQueuedAt).getTime() < 1000) {
+            if (progress.current) progress.current('sending')
+            return
+          }
           const seconds = Math.ceil((new Date(item.notBefore).getTime() - Date.now()) / 1000)
           if (seconds <= 0) return
-          undoToasts.current.set(item.id, toast.info(t('composer:toast.sendAfter', { count: seconds }), {
-            timeout: seconds * 1000,
-            action: { label: t('composer:action.undo'), onClick: () => void undo(item.id, item.draftId) },
-          }))
+          if (progress.current) {
+            progress.current('queued', { seconds, onUndo: () => void undo(item.id, item.draftId) })
+          } else {
+            undoToasts.current.set(item.id, toast.info(t('composer:toast.sendAfter', { count: seconds }), {
+              timeout: seconds * 1000,
+              action: { label: t('composer:action.undo'), onClick: () => void undo(item.id, item.draftId) },
+            }))
+          }
         }, () => undefined)
         return
       }
       forget(change.outboxId)
-      if (change.state === 'sending') toast.info(t('composer:send.sending'), { timeout: 2000 })
-      else if (change.state === 'accepted') toast.success(t('composer:toast.sent'))
+      if (change.state === 'sending') {
+        if (progress.current) progress.current('sending')
+        else toast.info(t('composer:send.sending'), { timeout: 2000 })
+      } else if (change.state === 'accepted') {
+        if (progress.current) progress.current('sent')
+        else toast.success(t('composer:toast.sent'))
+      }
       else if (change.state === 'failed') {
         toast.error(t('composer:toast.sendFailed', { reason: reasonText(change.errorReason) }), { action: { label: t('composer:action.view'), onClick: () => open.current(change.outboxId) } })
       } else if (change.state === 'unknown') {

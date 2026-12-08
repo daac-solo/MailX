@@ -1,4 +1,4 @@
-import { useCallback, useContext, useMemo, useState } from 'react'
+import { useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { t } from '@/i18n'
 import type { Account, EmailSummary, FogCategory } from '@/generated/accounts'
@@ -224,6 +224,29 @@ function FogSectionView({ section, folded, onToggle, selectedId, collapsing, onS
 }) {
   const { category, emails } = section
   const label = SECTION_LABELS[category]()
+  const listRef = useRef<HTMLDivElement>(null)
+  const prevRects = useRef(new Map<string, DOMRect>())
+
+  useLayoutEffect(() => {
+    const el = listRef.current
+    if (!el || folded) return
+    const old = prevRects.current
+    const next = new Map<string, DOMRect>()
+    for (const child of el.children) {
+      const key = (child as HTMLElement).dataset.flipKey
+      if (!key) continue
+      next.set(key, child.getBoundingClientRect())
+      const prev = old.get(key)
+      if (!prev) continue
+      const dy = prev.top - child.getBoundingClientRect().top
+      if (Math.abs(dy) < 1) continue
+      ;(child as HTMLElement).animate(
+        [{ transform: `translateY(${dy}px)` }, { transform: 'translateY(0)' }],
+        { duration: 300, easing: 'cubic-bezier(.2,0,0,1)' },
+      )
+    }
+    prevRects.current = next
+  })
 
   if (emails.length === 0) return null
 
@@ -239,11 +262,12 @@ function FogSectionView({ section, folded, onToggle, selectedId, collapsing, onS
         <span className="tabular-nums">{emails.length}</span>
       </button>
       {!folded && (
-        <div role="list" className="animate-[fog-section-unfold] [animation-duration:var(--motion-panel)]">
+        <div ref={listRef} role="list" className="animate-[fog-section-unfold] [animation-duration:var(--motion-panel)]">
           {emails.map((email) => (
             <div
               key={email.id}
               role="listitem"
+              data-flip-key={email.id}
               className={collapsing.has(email.id) ? 'fog-row-collapse' : undefined}
             >
               {onMoveSender ? (

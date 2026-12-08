@@ -83,7 +83,7 @@ function FogSidebar({ accounts, folders, mailbox, onSelect, onOpenAccounts, onOp
     { label: t('mail:fogSidebarStarred'), active: mailbox.kind === 'starred', onClick: () => onSelect({ kind: 'starred' }), icon: starIcon },
   ]
   const secondary: NavItem[] = [
-    { label: t('mail:fogSidebarAllMail'), active: mailbox.kind === 'archived' && !mailbox.accountId, onClick: () => onSelect({ kind: 'archived', accountId: null }), icon: allMailIcon },
+    { label: t('mail:fogSidebarAllMail'), active: mailbox.kind === 'allMail', onClick: () => onSelect({ kind: 'allMail' }), icon: allMailIcon },
     { label: t('mail:fogSidebarSent'), active: mailbox.kind === 'unified' && mailbox.role === 'sent', onClick: () => onSelect({ kind: 'unified', role: 'sent' }), icon: sentIcon },
     { label: t('mail:fogSidebarDrafts'), active: mailbox.kind === 'drafts', onClick: () => onSelect({ kind: 'drafts' }), icon: draftsIcon },
     { label: t('mail:fogSidebarSpam'), active: mailbox.kind === 'unified' && mailbox.role === 'junk', onClick: () => onSelect({ kind: 'unified', role: 'junk' }), icon: spamIcon },

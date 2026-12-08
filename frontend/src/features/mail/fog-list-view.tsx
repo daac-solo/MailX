@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useLayoutEffect, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { t } from '@/i18n'
 import type { EmailSummary, FogCategory, WeekStartsOn } from '@/generated/accounts'
@@ -42,6 +42,29 @@ export function FogListView({ emails, selectedId, weekStartsOn = 'monday', categ
     return GROUP_ORDER.filter((g) => map.has(g)).map((g) => ({ group: g, emails: map.get(g)! }))
   }, [emails, weekStartsOn])
 
+  const containerRef = useRef<HTMLDivElement>(null)
+  const prevRects = useRef(new Map<string, DOMRect>())
+
+  useLayoutEffect(() => {
+    const el = containerRef.current
+    if (!el) return
+    const old = prevRects.current
+    const next = new Map<string, DOMRect>()
+    for (const item of el.querySelectorAll<HTMLElement>('[data-flip-key]')) {
+      const key = item.dataset.flipKey!
+      next.set(key, item.getBoundingClientRect())
+      const prev = old.get(key)
+      if (!prev) continue
+      const dy = prev.top - item.getBoundingClientRect().top
+      if (Math.abs(dy) < 1) continue
+      item.animate(
+        [{ transform: `translateY(${dy}px)` }, { transform: 'translateY(0)' }],
+        { duration: 300, easing: 'cubic-bezier(.2,0,0,1)' },
+      )
+    }
+    prevRects.current = next
+  })
+
   if (loading) {
     return (
       <div className="flex h-full items-center justify-center text-muted-foreground">
@@ -60,7 +83,7 @@ export function FogListView({ emails, selectedId, weekStartsOn = 'monday', categ
 
   return (
     <ScrollArea className="h-full min-h-0">
-      <div className="mx-auto max-w-[800px] px-6 pb-12 pt-4">
+      <div ref={containerRef} className="mx-auto max-w-[800px] px-6 pb-12 pt-4">
         {groups.map(({ group, emails: groupEmails }) => (
           <div key={group}>
             <div className="pb-1 pt-6 text-xs text-muted-foreground/70 first:pt-2">
@@ -68,7 +91,7 @@ export function FogListView({ emails, selectedId, weekStartsOn = 'monday', categ
             </div>
             <div role="list">
               {groupEmails.map((email) => (
-                <div key={email.id} role="listitem">
+                <div key={email.id} role="listitem" data-flip-key={email.id}>
                   <FogRow
                     email={email}
                     category={category}

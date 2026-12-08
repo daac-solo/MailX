@@ -78,6 +78,7 @@ import { FogListView } from './fog-list-view'
 import { ReaderAddons, ReaderAddonSources } from './reader-addons'
 import { NO_VERIFICATION_CODES, useReaderAddonSlots } from './reader-addon-slots'
 import { isMailView } from './mailbox'
+import { SendAnimation, triggerSendPhase } from '@/features/outbox/send-animation'
 import { DraftList, OutboxList } from '@/features/outbox/compose-lists'
 import { DraftDetail, DraftPlaceholder, OutboxDetail } from '@/features/outbox/compose-details'
 import { useComposeActions, useComposeEvents, useDrafts, useOutbox, type OpenIntent } from '@/features/outbox/use-compose'
@@ -257,10 +258,10 @@ export function Workbench({ client }: { client: MailxClient }) {
   const nowPage = mailbox.kind === 'now'
   useLayoutEffect(() => {
     const reader = readerPanel.current
-    if (!layoutReady || !reader || nowPage || singlePane) return
+    if (!layoutReady || !reader || nowPage || singlePane || fogFocus) return
     if (readerCollapsed && !reader.isCollapsed()) reader.collapse()
     else if (!readerCollapsed && reader.isCollapsed()) reader.expand()
-  }, [layoutReady, readerCollapsed, readerPanel, nowPage, singlePane])
+  }, [layoutReady, readerCollapsed, readerPanel, nowPage, singlePane, fogFocus])
   // Each change is handed over as it happens; the debounce keeps only the last. Comparing
   // with the saved value here would let an earlier queued value win after a quick toggle back.
   useEffect(() => {
@@ -334,6 +335,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     onChange: refetchSentLists,
     // Undoing a send reopens the draft where the setting says.
     onReopen: (draftId) => composeActions.current ? composeActions.current.openDraft(draftId) : client.openComposer(draftId),
+    onSendProgress: fogFocus ? (phase, payload) => triggerSendPhase(phase, payload) : undefined,
   })
   useEffect(() => client.onSentCopiesChanged(() => {
     refetchSentLists()
@@ -436,6 +438,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   const archivedView = activeMailbox.kind === 'archived'
   const snoozedView = activeMailbox.kind === 'snoozed'
   const starredView = activeMailbox.kind === 'starred'
+  const allMailView = activeMailbox.kind === 'allMail'
   const folderRole = activeMailbox.kind === 'unified' ? activeMailbox.role : (archivedView || snoozedView) ? 'inbox' : null
   const selectedAccountId = activeMailbox.kind === 'folder' ? activeMailbox.folder.accountId : (activeMailbox.kind === 'archived' || activeMailbox.kind === 'snoozed') ? activeMailbox.accountId : null
   const openMode = settingsQuery.data?.settings.compose.openMode ?? 'window'
@@ -463,10 +466,11 @@ export function Workbench({ client }: { client: MailxClient }) {
   const inboxView = mailView && !archivedView && !snoozedView && !starredView && !contactView
     && (activeMailbox.kind === 'unified' ? activeMailbox.role === 'inbox' : activeMailbox.kind === 'folder' && activeMailbox.folder.role === 'inbox')
   const fogHomeActive = fogFocus && inboxView && activeMailbox.kind === 'unified' && !hasActiveSearch && !contact
-  const fogListActive = fogFocus && !fogHomeActive && !contactView && !hasActiveSearch && (archivedView || snoozedView || starredView || sentView)
+  const fogListActive = fogFocus && !fogHomeActive && !contactView && !hasActiveSearch && (archivedView || snoozedView || starredView || sentView || allMailView)
   const scopedFolders = folders.filter((folder) => folder.selectable && (contactView
     ? !CONTACT_EXCLUDED_ROLES.includes(folder.role) && (!contactView.accountId || folder.accountId === contactView.accountId)
     : folderId ? folder.id === folderId
+      : allMailView ? !STARRED_EXCLUDED_ROLES.includes(folder.role)
       : starredView ? !STARRED_EXCLUDED_ROLES.includes(folder.role)
         : folder.role === folderRole && (!(archivedView || snoozedView) || !selectedAccountId || folder.accountId === selectedAccountId)))
   const scopeRevision = JSON.stringify(scopedFolders.map((folder) => [
@@ -491,10 +495,10 @@ export function Workbench({ client }: { client: MailxClient }) {
     folderId,
     folderRole,
     accountIds: (archivedView || snoozedView) && selectedAccountId ? [selectedAccountId] : null,
-    archive: archivedView ? 'only' : (starredView || hasActiveSearch) ? 'include' : null,
-    ...(snoozedView ? { snooze: 'only' as const } : (starredView || hasActiveSearch) ? { snooze: 'include' as const } : {}),
+    archive: archivedView ? 'only' : (allMailView || starredView || hasActiveSearch) ? 'include' : null,
+    ...(snoozedView ? { snooze: 'only' as const } : (allMailView || starredView || hasActiveSearch) ? { snooze: 'include' as const } : {}),
     starred: starredView ? true : null,
-    excludeFolderRoles: starredView ? STARRED_EXCLUDED_ROLES : [],
+    excludeFolderRoles: (allMailView || starredView) ? STARRED_EXCLUDED_ROLES : [],
     unread: filter === 'unread' ? true : null,
     text: queryText || null,
     receivedAfter,
@@ -502,7 +506,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     // Grouped senders collapse into one row, in inbox views only.
     groupSenders: inboxView && !hasActiveSearch,
     limit: PAGE_SIZE,
-  }), [contactView, folderId, folderRole, archivedView, snoozedView, starredView, inboxView, selectedAccountId, filter, queryText, hasActiveSearch, receivedAfter, receivedBefore])
+  }), [contactView, folderId, folderRole, archivedView, snoozedView, starredView, allMailView, inboxView, selectedAccountId, filter, queryText, hasActiveSearch, receivedAfter, receivedBefore])
   const listKey = useMemo(() => mailKeys.emails(sourceIdentity, listQuery), [sourceIdentity, listQuery])
   // Mail opened from the Unread view stays listed, now read, until the view
   // changes (mailbox, filter or search), so rows do not vanish under the reader.
@@ -1426,7 +1430,7 @@ export function Workbench({ client }: { client: MailxClient }) {
       </>
     )
   }
-  const showAccountBadges = (activeMailbox.kind === 'unified' || activeMailbox.kind === 'starred' || ((activeMailbox.kind === 'archived' || activeMailbox.kind === 'snoozed') && !activeMailbox.accountId)) && accounts.length > 1
+  const showAccountBadges = (activeMailbox.kind === 'unified' || activeMailbox.kind === 'starred' || activeMailbox.kind === 'allMail' || ((activeMailbox.kind === 'archived' || activeMailbox.kind === 'snoozed') && !activeMailbox.accountId)) && accounts.length > 1
   // Drafts and outbox are not searched; the title-bar search then speaks for the inbox.
   const searchScope = !mailView ? mailboxTitle({ kind: 'unified', role: 'inbox' }) : contactView
     ? contactView.name ?? contactView.address
@@ -1640,7 +1644,7 @@ export function Workbench({ client }: { client: MailxClient }) {
         ) : (
         <ResizablePanelGroup
           orientation="horizontal"
-          disabled={singlePane || fogHomeActive}
+          disabled={singlePane || fogReaderHidden}
           className={cn(
             'min-h-0',
             // Both panels keep their layout and scroll containers in single-pane mode.
@@ -1838,7 +1842,7 @@ export function Workbench({ client }: { client: MailxClient }) {
             </div>
             )}
           </ResizablePanel>
-          <ResizableHandle disabled={singlePane || readerCollapsed || fogHomeActive} className={cn((singlePane || fogReaderHidden) && 'hidden!', readerCollapsed && 'pointer-events-none opacity-0')} />
+          <ResizableHandle disabled={singlePane || readerCollapsed || fogReaderHidden} className={cn((singlePane || fogReaderHidden) && 'hidden!', readerCollapsed && 'pointer-events-none opacity-0')} />
           <ResizablePanel
             data-slot="workbench-reader"
             panelRef={readerPanel}
@@ -2068,6 +2072,7 @@ export function Workbench({ client }: { client: MailxClient }) {
         onCancel={markScopeRead.cancel}
         onConfirm={markScopeRead.confirm}
       />
+      {fogFocus && <SendAnimation />}
       </AssistantChatProvider>
     </>
   )

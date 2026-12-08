@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { t } from '@/i18n'
+import { cn } from '@/lib/utils'
 
 type SendPhase = 'queued' | 'sending' | 'sent' | null
+type Transition = 'enter' | 'shrink' | 'crossfade' | null
 
 interface QueuedPayload { seconds: number; onUndo: () => void }
 
@@ -14,6 +16,7 @@ export function triggerSendAnimation() {
 export function triggerSendPhase(phase: SendPhase, payload?: QueuedPayload) {
   for (const fn of phaseListeners) fn(phase, payload)
 }
+
 
 const PaperPlane = () => (
   <svg viewBox="0 0 24 24" fill="none" className="size-4 animate-[plane-bob_1s_ease-in-out_infinite]">
@@ -38,18 +41,37 @@ const Check = () => (
 
 export function SendAnimation() {
   const [phase, setPhase] = useState<SendPhase>(null)
+  const [transition, setTransition] = useState<Transition>(null)
+  const [exiting, setExiting] = useState(false)
   const [countdown, setCountdown] = useState(0)
   const undoRef = useRef<(() => void) | null>(null)
   const timerRef = useRef(0)
 
   useEffect(() => {
+    let prev: SendPhase = null
     const handler = (p: SendPhase, payload?: QueuedPayload) => {
       if (p === 'queued' && payload) {
         undoRef.current = payload.onUndo
         setCountdown(payload.seconds)
+        setExiting(false)
+        setTransition(prev === null ? 'enter' : null)
         setPhase('queued')
+        prev = 'queued'
+      } else if (p === 'sending') {
+        setExiting(false)
+        setTransition(prev === 'queued' ? 'shrink' : prev === null ? 'enter' : null)
+        setPhase('sending')
+        prev = 'sending'
+      } else if (p === 'sent') {
+        setExiting(false)
+        setTransition(prev === 'sending' ? 'crossfade' : prev === null ? 'enter' : null)
+        setPhase('sent')
+        prev = 'sent'
       } else {
-        setPhase(p)
+        setExiting(false)
+        setTransition(null)
+        setPhase(null)
+        prev = null
       }
     }
     phaseListeners.push(handler)
@@ -65,21 +87,42 @@ export function SendAnimation() {
 
   useEffect(() => {
     if (phase === 'sent') {
-      const id = setTimeout(() => setPhase(null), 2000)
+      const id = setTimeout(() => setExiting(true), 1400)
       return () => clearTimeout(id)
     }
   }, [phase])
 
+  useEffect(() => {
+    if (exiting) {
+      const id = setTimeout(() => { setPhase(null); setExiting(false); setTransition(null) }, 500)
+      return () => clearTimeout(id)
+    }
+  }, [exiting])
+
   if (!phase) return null
 
   return (
-    <div className="pointer-events-auto fixed top-3 left-1/2 z-[9999] -translate-x-1/2 animate-[pill-enter_300ms_cubic-bezier(.2,0,0,1)]">
-      <div className="flex items-center gap-2 rounded-full bg-sky-100/80 px-4 py-1.5 text-[13px] font-medium text-sky-900 shadow-lg ring-1 ring-sky-200/50 backdrop-blur-md dark:bg-sky-900/60 dark:text-sky-100 dark:ring-sky-700/40">
+    <div
+      className={cn(
+        'pointer-events-auto fixed top-3 left-1/2 z-[9999] -translate-x-1/2',
+        transition === 'enter' && 'animate-[pill-enter_300ms_cubic-bezier(.2,0,0,1)]',
+        exiting && 'animate-[pill-exit_500ms_cubic-bezier(.4,0,1,1)_forwards]',
+      )}
+    >
+      <div
+        className={cn(
+          'flex items-center gap-2 rounded-full px-4 py-1.5 text-[13px] font-medium shadow-lg backdrop-blur-md',
+          'bg-sky-100/80 text-sky-900 ring-1 ring-sky-200/50',
+          'dark:bg-sky-900/60 dark:text-sky-100 dark:ring-sky-700/40',
+          transition === 'shrink' && 'animate-[pill-shrink_400ms_cubic-bezier(.34,1.56,.64,1)]',
+          transition === 'crossfade' && 'animate-[pill-crossfade_350ms_ease]',
+        )}
+      >
         {phase === 'queued' && (
           <>
             <Spinner />
             <span>{t('composer:send.sending')}</span>
-            <span className="mx-0.5 h-3 w-px bg-border" />
+            <span className="mx-0.5 h-3 w-px bg-sky-300/50 dark:bg-sky-500/40" />
             <button
               type="button"
               className="font-medium text-primary hover:text-primary/80 transition-colors"
