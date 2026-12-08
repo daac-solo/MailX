@@ -7,6 +7,7 @@ import {
   MailOpen01Icon,
 } from '@hugeicons/core-free-icons'
 import type { BodyFailureCode, EmailDetail, EmailSummary, MailAddress, WeekStartsOn } from '@/generated/accounts'
+import { cn } from '@/lib/utils'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import {
   AlertDialog,
@@ -116,6 +117,8 @@ type EmailViewProps = {
   frame?: (content: ReactNode) => ReactNode
   /** Fog design language: simplified reader header. */
   fogMode?: boolean
+  /** User's own email addresses — used to collapse "To" into "To me" in fog mode. */
+  userAddresses?: ReadonlySet<string>
 }
 
 /** Runs the dates and to-dos hook on its own, so a failure there only takes that add-on away. */
@@ -127,7 +130,7 @@ function ActionItemsSource({ slot, client, email, summaryWorking }: {
   return null
 }
 
-export function EmailView({ attachmentDisplay, email, providerId, loading, error, client, downloading, onDownload, onFlag, onClose, backButton, onRespond, onRemoveLocal, onDelete, onArchive, onSnooze, onUnsnooze, weekStartsOn, moving, hidden = false, frame, translation, verification, aiSummary, onAskAi, onOpenAiSettings, fogMode }: EmailViewProps) {
+export function EmailView({ attachmentDisplay, email, providerId, loading, error, client, downloading, onDownload, onFlag, onClose, backButton, onRespond, onRemoveLocal, onDelete, onArchive, onSnooze, onUnsnooze, weekStartsOn, moving, hidden = false, frame, translation, verification, aiSummary, onAskAi, onOpenAiSettings, fogMode, userAddresses }: EmailViewProps) {
   useTranslation()
   const [confirmingRemove, setConfirmingRemove] = useState(false)
   const showSkeleton = useDelayedFlag(loading)
@@ -155,7 +158,7 @@ export function EmailView({ attachmentDisplay, email, providerId, loading, error
     </Empty>
   ) : email ? (
     <AddonValue slot={actionSlot}>{(actionItems) => (
-      <EmailContent attachmentDisplay={attachmentDisplay} email={email} providerId={providerId} client={client} downloading={downloading} onDownload={onDownload} translation={translation} verification={verification} aiSummary={aiSummary} actionItems={actionItems} onAskAi={onAskAi} onOpenAiSettings={onOpenAiSettings} onSnooze={onSnooze} onUnsnooze={onUnsnooze} weekStartsOn={weekStartsOn} fogMode={fogMode} />
+      <EmailContent attachmentDisplay={attachmentDisplay} email={email} providerId={providerId} client={client} downloading={downloading} onDownload={onDownload} translation={translation} verification={verification} aiSummary={aiSummary} actionItems={actionItems} onAskAi={onAskAi} onOpenAiSettings={onOpenAiSettings} onSnooze={onSnooze} onUnsnooze={onUnsnooze} weekStartsOn={weekStartsOn} fogMode={fogMode} userAddresses={userAddresses} />
     )}</AddonValue>
   ) : (
     <Empty>
@@ -222,9 +225,24 @@ function addressList(addresses: MailAddress[]) {
   return addresses.map((address) => (address.name ? `${address.name} <${address.address}>` : address.address)).join('，')
 }
 
-type ContentProps = Pick<EmailViewProps, 'attachmentDisplay' | 'client' | 'downloading' | 'onDownload' | 'providerId' | 'translation' | 'verification' | 'aiSummary' | 'onAskAi' | 'onOpenAiSettings' | 'onSnooze' | 'onUnsnooze' | 'weekStartsOn' | 'fogMode'> & { email: EmailDetail; actionItems: EmailActionItemsState | null }
+function FogToLine({ to, userAddresses }: { to: MailAddress[]; userAddresses?: ReadonlySet<string> }) {
+  const [expanded, setExpanded] = useState(false)
+  if (to.length === 0) return null
+  const isAllMe = userAddresses && userAddresses.size > 0 && to.every((a) => userAddresses.has(a.address.toLowerCase()))
+  if (isAllMe && !expanded) {
+    return (
+      <button type="button" onClick={() => setExpanded(true)} className="flex items-baseline gap-0.5 text-xs text-muted-foreground hover:text-foreground/70">
+        <span>{t('mail:toMe')}</span>
+        <svg viewBox="0 0 10 6" className="mt-px size-2.5 shrink-0 fill-current"><path d="M1 1l4 4 4-4" stroke="currentColor" strokeWidth="1.2" fill="none" strokeLinecap="round" strokeLinejoin="round" /></svg>
+      </button>
+    )
+  }
+  return <div className="text-xs text-muted-foreground">{t('mail:toLabel')}{addressList(to)}</div>
+}
 
-function EmailContent({ email, aiSummary, actionItems, onAskAi, onOpenAiSettings, onSnooze, onUnsnooze, weekStartsOn, fogMode, ...props }: ContentProps) {
+type ContentProps = Pick<EmailViewProps, 'attachmentDisplay' | 'client' | 'downloading' | 'onDownload' | 'providerId' | 'translation' | 'verification' | 'aiSummary' | 'onAskAi' | 'onOpenAiSettings' | 'onSnooze' | 'onUnsnooze' | 'weekStartsOn' | 'fogMode' | 'userAddresses'> & { email: EmailDetail; actionItems: EmailActionItemsState | null }
+
+function EmailContent({ email, aiSummary, actionItems, onAskAi, onOpenAiSettings, onSnooze, onUnsnooze, weekStartsOn, fogMode, userAddresses, ...props }: ContentProps) {
   useTranslation()
   const [imageDetailsSlot, setImageDetailsSlot] = useState<HTMLSpanElement | null>(null)
   const { summary, attachments } = email
@@ -265,12 +283,18 @@ function EmailContent({ email, aiSummary, actionItems, onAskAi, onOpenAiSettings
           <div className="flex items-start gap-3 text-sm">
             <SenderAvatar sender={summary.from} accountId={summary.accountId} size="lg" />
             <div className="grid min-w-0 flex-1 gap-0.5">
-              <div className="flex min-w-0 items-baseline font-medium" title={summary.from.address}>
-                <span className="max-w-full shrink-0 truncate">{displayName(summary.from)}</span>
-                {summary.from.name && <span className="ml-1 min-w-0 truncate font-normal text-muted-foreground">&lt;{summary.from.address}&gt;</span>}
+              <div className={cn('flex min-w-0 items-baseline font-medium', !fogMode && '[&>span]:truncate')} title={summary.from.address}>
+                <span className={cn('shrink-0', fogMode ? 'break-all' : 'max-w-full')}>{displayName(summary.from)}</span>
+                {summary.from.name && <span className={cn('ml-1 font-normal text-muted-foreground', fogMode ? 'break-all text-xs' : 'min-w-0')}>&lt;{summary.from.address}&gt;</span>}
               </div>
-              {email.to.length > 0 && <div className="truncate text-xs text-muted-foreground">{t('mail:toLabel')}{addressList(email.to)}</div>}
-              {email.cc.length > 0 && <div className="truncate text-xs text-muted-foreground">{t('mail:ccLabel')}{addressList(email.cc)}</div>}
+              {fogMode ? (
+                <FogToLine to={email.to} userAddresses={userAddresses} />
+              ) : (
+                <>
+                  {email.to.length > 0 && <div className="truncate text-xs text-muted-foreground">{t('mail:toLabel')}{addressList(email.to)}</div>}
+                  {email.cc.length > 0 && <div className="truncate text-xs text-muted-foreground">{t('mail:ccLabel')}{addressList(email.cc)}</div>}
+                </>
+              )}
               <ReceivedAs email={email} client={props.client} />
             </div>
             {summary.localOnly && <LocalOnlyMarker />}

@@ -132,6 +132,7 @@
   "backToMessageList": "Back to message list",
   "closeMessageShortcut": "Close message (Esc)",
   "toLabel": "To:",
+  "toMe": "To me",
   "ccLabel": "Cc:",
   "receivedAs": "Sent to {{address}}",
   "messageTooLarge": "Messages larger than 100 MB cannot be downloaded yet",

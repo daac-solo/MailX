@@ -132,6 +132,7 @@
   "backToMessageList": "返回邮件列表",
   "closeMessageShortcut": "关闭邮件（Esc）",
   "toLabel": "收件人：",
+  "toMe": "收件人 我",
   "ccLabel": "抄送：",
   "receivedAs": "发给 {{address}}",
   "messageTooLarge": "邮件超过 100 MB，暂不支持下载",

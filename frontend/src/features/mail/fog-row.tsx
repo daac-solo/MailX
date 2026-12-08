@@ -35,7 +35,7 @@ export function FogRow({ email, category, selected, onSelect, onDone, onLater }:
       data-selected={selected ? '' : undefined}
       className={cn(
         'fog-row group/fog-row flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors',
-        'hover:bg-foreground/[0.04] data-selected:bg-foreground/[0.06]',
+        'hover:bg-foreground/[0.04] data-[selected]:bg-foreground/[0.08] dark:data-[selected]:bg-foreground/[0.12]',
       )}
     >
       <SenderAvatar

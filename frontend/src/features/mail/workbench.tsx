@@ -278,6 +278,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   }
   const accountOrder = settingsQuery.data?.settings.layout.accountOrder
   const displayAccounts = useMemo(() => sortAccountsForDisplay(accounts, accountOrder ?? []), [accounts, accountOrder])
+  const userAddresses = useMemo(() => new Set(accounts.map((a) => a.emailAddress.toLowerCase())), [accounts])
   const folders = useMemo(() => tree.data?.folders ?? [], [tree.data])
 
   const drafts = useDrafts(client)
@@ -597,9 +598,11 @@ export function Workbench({ client }: { client: MailxClient }) {
   useLayoutEffect(() => {
     const reader = readerPanel.current
     if (!fogHomeActive || !layoutReady || !reader) return
-    if (opened && reader.isCollapsed()) reader.expand()
-    else if (!opened && !reader.isCollapsed()) reader.collapse()
-  }, [fogHomeActive, opened, readerPanel, layoutReady])
+    if (opened && reader.isCollapsed()) {
+      reader.expand()
+      listPanel.current?.resize(420)
+    } else if (!opened && !reader.isCollapsed()) reader.collapse()
+  }, [fogHomeActive, opened, readerPanel, listPanel, layoutReady])
   const singleMessage = singlePane && opened && !inlineShown ? anchorId ?? opened.id : null
   useLayoutEffect(() => {
     const previous = lastSingleMessage.current
@@ -1988,6 +1991,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               onUnsnooze={body.email?.summary.snoozedUntil ? handleUnsnoozeOne : undefined}
               weekStartsOn={weekStartsOn}
               fogMode={fogHomeActive}
+              userAddresses={fogHomeActive ? userAddresses : undefined}
             />
             )}</ReaderAddons>
             </FailureBoundary>
