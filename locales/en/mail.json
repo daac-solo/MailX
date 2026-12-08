@@ -657,5 +657,15 @@
   "markScopeReadConfirmDescriptionUnknown": "This will mark all synced unread messages in “{{label}}” (including subfolders) as read.",
   "markScopeReadConfirmScopeDescription_one": "This will mark {{count}} unread message in “{{label}}” as read.",
   "markScopeReadConfirmScopeDescription_other": "This will mark {{count}} unread messages in “{{label}}” as read.",
-  "markScopeReadConfirmScopeDescriptionUnknown": "This will mark all synced unread messages in “{{label}}” as read."
+  "markScopeReadConfirmScopeDescriptionUnknown": "This will mark all synced unread messages in “{{label}}” as read.",
+  "fogHome": "Home",
+  "fogPeople": "People",
+  "fogReading": "Reading",
+  "fogNotifications": "Notifications",
+  "fogEmpty": "Nothing here",
+  "fogMoveSender": "Move sender to…",
+  "fogMoveToPeople": "People",
+  "fogMoveToReading": "Reading",
+  "fogMoveToNotifications": "Notifications",
+  "shortcutLater": "Snooze (Later)"
 }

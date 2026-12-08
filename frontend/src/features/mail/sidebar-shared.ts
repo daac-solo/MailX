@@ -49,4 +49,6 @@ export type MailSidebarProps = {
   onFoldersChanged?: () => void
   /** Marks all unread mail in a folder subtree, account, archived view, or unified role as read. */
   onMarkScopeRead?: (request: MarkScopeReadRequest) => void
+  /** Focus mode: hides the Now page entry. */
+  hideNow?: boolean
 }

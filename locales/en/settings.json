@@ -837,5 +837,8 @@
   "webMcpOAuthLastUsed": "Last used: {{time}}",
   "webMcpOAuthNeverUsed": "Never used",
   "webMcpOAuthRevoke": "Revoke",
-  "webMcpOAuthNeedRedirect": "Enter both a client name and a valid redirect URL"
+  "webMcpOAuthNeedRedirect": "Enter both a client name and a valid redirect URL",
+
+  "fogFocus": "Focus mode",
+  "fogFocusDescription": "Hide the Now page, AI assistant, translation and templates to keep the interface focused on mail."
 }

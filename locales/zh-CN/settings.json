@@ -830,5 +830,8 @@
   "webMcpOAuthLastUsed": "最近使用：{{time}}",
   "webMcpOAuthNeverUsed": "尚未使用",
   "webMcpOAuthRevoke": "吊销",
-  "webMcpOAuthNeedRedirect": "请填写客户端名称与有效的回调 URL"
+  "webMcpOAuthNeedRedirect": "请填写客户端名称与有效的回调 URL",
+
+  "fogFocus": "专注模式",
+  "fogFocusDescription": "隐藏「此刻」页面、AI 助手、翻译和模板入口，让界面专注于邮件处理。"
 }

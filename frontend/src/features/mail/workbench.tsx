@@ -72,6 +72,8 @@ import type { MoveMenu } from './email-menu-actions'
 import { useContactAggregation } from './use-contact-aggregation'
 import { CorrespondentsProvider } from './correspondents'
 import { useMailStateChanges } from './use-mail-state-changes'
+import { FogHome } from './fog-home'
+import { isFogFocusOn } from './fog-focus'
 import { ReaderAddons, ReaderAddonSources } from './reader-addons'
 import { NO_VERIFICATION_CODES, useReaderAddonSlots } from './reader-addon-slots'
 import { isMailView } from './mailbox'
@@ -193,6 +195,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   const [restoreScroll, setRestoreScroll] = useState(0)
   const trackScroll = useCallback((offset: number) => { liveScroll.current = offset }, [])
   const reducedMotion = usePrefersReducedMotion()
+  const [fogFocus] = useState(isFogFocusOn)
   // The draft or outbox item shown in the reader while those views are open.
   const [draftChoice, setDraftChoice] = useState<string | null>(null)
   const [outboxChoice, setOutboxChoice] = useState<string | null>(null)
@@ -240,7 +243,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   } else if (mailbox.kind !== 'now' && nowHandoff) {
     setNowHandoff(false)
   }
-  const assistantShown = assistantOpen && assistant.usable && mailbox.kind !== 'now'
+  const assistantShown = assistantOpen && assistant.usable && mailbox.kind !== 'now' && !fogFocus
   const assistantWidth = clampAssistantWidth(settingsQuery.data?.settings.layout.assistantWidth ?? ASSISTANT_DEFAULT)
   const singleReading = settingsQuery.data?.settings.layout.readingMode === 'single'
   // With the island open, list and reader take turns as in single-pane mode, without touching the saved choice.
@@ -458,6 +461,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   const contactView = mailView ? contact : null
   const inboxView = mailView && !archivedView && !snoozedView && !starredView && !contactView
     && (activeMailbox.kind === 'unified' ? activeMailbox.role === 'inbox' : activeMailbox.kind === 'folder' && activeMailbox.folder.role === 'inbox')
+  const fogHomeActive = inboxView && activeMailbox.kind === 'unified' && !hasActiveSearch && !contact
   const scopedFolders = folders.filter((folder) => folder.selectable && (contactView
     ? !CONTACT_EXCLUDED_ROLES.includes(folder.role) && (!contactView.accountId || folder.accountId === contactView.accountId)
     : folderId ? folder.id === folderId
@@ -1147,7 +1151,7 @@ export function Workbench({ client }: { client: MailxClient }) {
       const state = selectionState
       if (state.none) return false
       if (id === 'archive' && !state.archiveBlocked) selectionActions.onArchive()
-      else if (id === 'snooze' && !state.snoozeBlocked) {
+      else if ((id === 'snooze' || id === 'later') && !state.snoozeBlocked) {
         if (selectionActions.snoozeMode === 'unsnooze') {
           selectionActions.onUnsnooze?.()
         } else {
@@ -1209,6 +1213,7 @@ export function Workbench({ client }: { client: MailxClient }) {
         void archiveEmail(summary, !summary.archived)
         return true
       case 'snooze':
+      case 'later':
         if (!canSnoozeEmail(summary, folders)) return false
         setSnoozeDialog({
           emailIds: [summary.id],
@@ -1441,7 +1446,7 @@ export function Workbench({ client }: { client: MailxClient }) {
           ? { context: { type: 'email', emailId: opened.id }, label: body.email?.summary.subject.trim() || t('mail:noSubject') }
           : null
   // The inline composer has its own AI button and the capsule would cover its attachments, so it steps aside.
-  const capsuleShown = assistant.usable && !nowPage && !assistantShown && layoutReady && !inlineShown
+  const capsuleShown = assistant.usable && !nowPage && !assistantShown && layoutReady && !inlineShown && !fogFocus
   // What the capsule's suggestions may name: the sender of the open email, else of the newest unread one listed.
   const capsuleFacts = {
     sender: assistantView?.context.type === 'email'
@@ -1501,6 +1506,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     client,
     onFoldersChanged: refreshAccounts,
     onMarkScopeRead: markScopeRead.requestMarkScopeRead,
+    hideNow: fogFocus,
   }
 
   return (
@@ -1590,7 +1596,7 @@ export function Workbench({ client }: { client: MailxClient }) {
           onOpenAccounts={() => setAccountsTarget({})}
           onAddAccount={() => setAddingAccount(true)}
           onOpenSettings={setSettings}
-          translation={mailView && !selecting && !readerHidden && !inlineShown && translation?.available ? translation : null}
+          translation={mailView && !selecting && !readerHidden && !inlineShown && !fogFocus && translation?.available ? translation : null}
         />
         )}</ReaderAddons>
         {activeMailbox.kind === 'now' ? (
@@ -1677,6 +1683,28 @@ export function Workbench({ client }: { client: MailxClient }) {
               className={cn('h-full min-h-0', slide && !reducedMotion && listSlideClass(slide))}
             >
             <CorrespondentsProvider client={client}>
+            {fogHomeActive ? (
+            <FogHome
+              emails={emails}
+              accounts={showAccountBadges ? accounts : null}
+              selectedId={highlighted}
+              listDensity={listDensity}
+              previewLines={previewLines}
+              showOfflineMarker={showOfflineMarker}
+              mailboxLabel={mailboxLabel}
+              weekStartsOn={weekStartsOn}
+              onFlag={(email, flag, wanted) => void setFlag(email, flag, wanted)}
+              onArchive={(email, archive) => void archiveEmail(email, archive)}
+              onSnooze={handleSnoozeOne}
+              onUnsnooze={handleUnsnoozeOne}
+              canSnooze={(email) => canSnoozeEmail(email, folders)}
+              onDelete={deleteEmail.request}
+              onRemoveLocal={requestRemoveLocal}
+              canArchive={(email) => canArchive(email, folders)}
+              onSelect={openEmail}
+              loading={treeLoading || list.isPending}
+            />
+            ) : (
             <ReaderAddons slots={addons}>{({ verification }) => (
             <EmailList
               verification={verification ?? undefined}
@@ -1779,6 +1807,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               })()}
             />
             )}</ReaderAddons>
+            )}
             </CorrespondentsProvider>
             </div>
             )}

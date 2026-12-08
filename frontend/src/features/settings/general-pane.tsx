@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next'
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import { ErrorNotice } from '@/components/error-notice'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -12,6 +12,7 @@ import { useLifecycle } from '@/features/lifecycle/lifecycle-context'
 import { SettingsGroup, SettingsPage, SettingsRow, SettingsSaveError, SettingsSegmentedControl } from './settings-layout'
 import { useClearDownloadDirectory, usePickDownloadDirectory, useSettings, useUpdateGeneral } from './settings-queries'
 import { AutostartSettings } from './autostart-settings'
+import { isFogFocusOn, setFogFocus } from '@/features/mail/fog-focus'
 
 export function GeneralPane({ client }: { client: MailxClient }) {
   const { t } = useTranslation('settings')
@@ -58,6 +59,7 @@ export function GeneralPane({ client }: { client: MailxClient }) {
           onChange={(startupView) => update.mutate({ startupView })}
         />
       </SettingsRow>
+      <FogFocusRow />
       {settings.isError && <ErrorNotice message={t('readFailed')} detail={errorText(settings.error)} actionLabel={t('retry')}
         onAction={() => void settings.refetch()} actionDisabled={settings.isFetching} />}
       <SettingsSaveError update={update} fields={['language', 'startupView']} />
@@ -130,4 +132,15 @@ export function GeneralPane({ client }: { client: MailxClient }) {
       {quitError !== null && <ErrorNotice message={errorText(quitError)} />}
     </SettingsGroup>}
   </SettingsPage>
+}
+
+function FogFocusRow() {
+  const { t } = useTranslation('settings')
+  const [on, setOn] = useState(isFogFocusOn)
+  const toggle = useCallback((next: boolean) => { setFogFocus(next); setOn(next) }, [])
+  return (
+    <SettingsRow label={t('fogFocus')} description={t('fogFocusDescription')} htmlFor="general.fogFocus">
+      <Switch id="general.fogFocus" checked={on} onCheckedChange={toggle} />
+    </SettingsRow>
+  )
 }

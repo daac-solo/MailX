@@ -609,5 +609,15 @@
   "markScopeReadConfirmDescription_other": "这将把“{{label}}”（含子文件夹）中的 {{count}} 封未读邮件标为已读。",
   "markScopeReadConfirmDescriptionUnknown": "这将把“{{label}}”（含子文件夹）中的全部已同步未读邮件标为已读。",
   "markScopeReadConfirmScopeDescription_other": "这将把“{{label}}”中的 {{count}} 封未读邮件标为已读。",
-  "markScopeReadConfirmScopeDescriptionUnknown": "这将把“{{label}}”中的全部已同步未读邮件标为已读。"
+  "markScopeReadConfirmScopeDescriptionUnknown": "这将把“{{label}}”中的全部已同步未读邮件标为已读。",
+  "fogHome": "主页",
+  "fogPeople": "来自人",
+  "fogReading": "阅读",
+  "fogNotifications": "通知",
+  "fogEmpty": "暂无内容",
+  "fogMoveSender": "将发件人移至…",
+  "fogMoveToPeople": "来自人",
+  "fogMoveToReading": "阅读",
+  "fogMoveToNotifications": "通知",
+  "shortcutLater": "延后（稍后处理）"
 }

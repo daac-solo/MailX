@@ -52,7 +52,7 @@ import { FolderContextMenu, type MarkAllReadMenuAction } from './folder-context-
 import { COMPOSE_SHORTCUT, type MailSidebarProps } from './sidebar-shared'
 import { LocalFolderDialog } from './local-folder-dialog'
 
-export function MailSidebar({ accounts, folders, syncStates, mailbox, onSelect, onOpenAccounts, onOpenSettings, onCompose, draftCount, outboxCount, client, onFoldersChanged, onMarkScopeRead }: MailSidebarProps) {
+export function MailSidebar({ accounts, folders, syncStates, mailbox, onSelect, onOpenAccounts, onOpenSettings, onCompose, draftCount, outboxCount, client, onFoldersChanged, onMarkScopeRead, hideNow }: MailSidebarProps) {
   useTranslation()
   const [creatingLocalFolder, setCreatingLocalFolder] = useState(false)
   const [renamingLocal, setRenamingLocal] = useState<Folder | null>(null)
@@ -251,12 +251,12 @@ export function MailSidebar({ accounts, folders, syncStates, mailbox, onSelect, 
             </SidebarMenuButton>
           </SidebarMenuItem>
           {/* No count: the page itself is the summary. */}
-          <SidebarMenuItem>
+          {!hideNow && <SidebarMenuItem>
             <SidebarMenuButton isActive={mailbox.kind === 'now'} onClick={() => onSelect({ kind: 'now' })}>
               <HugeiconsIcon icon={SunriseIcon} />
               <span>{t('mail:nowView')}</span>
             </SidebarMenuButton>
-          </SidebarMenuItem>
+          </SidebarMenuItem>}
         </SidebarMenu>
       </SidebarHeader>
       <SidebarContent ref={scroller} onScroll={updateFade} style={fadeMask(fade)}>
