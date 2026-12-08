@@ -4,21 +4,15 @@ import { errorText } from '@/i18n/errors'
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
 import {
-  Add01Icon,
-  Alert02Icon,
   Archive03Icon,
   ArrowRight01Icon,
-  AtSignIcon,
   Clock01Icon,
   Delete02Icon,
   File01Icon,
-  Folder01Icon,
-  FolderExportIcon,
   InboxIcon,
   MailUpload01Icon,
   MoreHorizontalIcon,
   PencilEdit02Icon,
-  RefreshIcon,
   SentIcon,
   Settings01Icon,
   SpamIcon,
@@ -26,92 +20,46 @@ import {
   SunriseIcon,
   UserAdd01Icon,
 } from '@hugeicons/core-free-icons'
-import type { Account, AccountSyncState, Folder, FolderRole, SyncFailure } from '@/generated/accounts'
+import type { Account, AccountSyncState, Folder, FolderRole } from '@/generated/accounts'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import {
   SidebarContent,
   SidebarFooter,
   SidebarGroup,
   SidebarGroupContent,
-  SidebarGroupLabel,
   SidebarHeader,
   SidebarMenu,
-  SidebarMenuAction,
   SidebarMenuBadge,
   SidebarMenuButton,
   SidebarMenuItem,
-  SidebarMenuSkeleton,
   SidebarMenuSub,
 } from '@/components/ui/sidebar'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
-import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from '@/components/ui/context-menu'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { toast } from '@/components/ui/toast'
-import { useDelayedFlag } from '@/hooks/use-delayed-flag'
 import { cn } from '@/lib/utils'
-import { buildFolderTree, countedUnread, countsUnread, findFolderNode, folderMarkReadStats, loadCollapsed, loadExpanded, saveCollapsed, saveExpanded, type FolderNode } from './folder-tree'
+import { buildFolderTree, findFolderNode, folderMarkReadStats, loadExpanded, saveExpanded } from './folder-tree'
 import { folderLabel, type Mailbox } from './mailbox'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
 import { CuteAvatar } from '@/features/accounts/cute-avatar'
 import { AccountBar } from '@/features/accounts/account-mark'
 import { visibleSyncFailure } from '@/features/accounts/sync-quiet'
-import { formatFullTime } from './format'
-import { useManualSync } from './use-manual-sync'
 import { openIntent } from '@/features/outbox/use-compose'
-import { AccountContextMenu } from './account-context-menu'
 import { FolderContextMenu, type MarkAllReadMenuAction } from './folder-context-menu'
-import { COMPOSE_SHORTCUT, ROLE_ICONS, type MailSidebarProps } from './sidebar-shared'
-import type { MarkScopeReadRequest } from './use-mark-scope-read'
+import { COMPOSE_SHORTCUT, type MailSidebarProps } from './sidebar-shared'
 import { LocalFolderDialog } from './local-folder-dialog'
-import { exportLocalFolder, importIntoLocalFolder } from './local-folder-actions'
 
-/** What the right-click menu can do with a local folder. */
-type LocalFolderAction = 'import' | 'export' | 'rename' | 'delete'
-
-export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, onSelect, onOpenAccounts, onOpenSettings, onCompose, draftCount, outboxCount, onRefresh, onChangeAccountColor, client, onFoldersChanged, onMarkScopeRead }: MailSidebarProps) {
+export function MailSidebar({ accounts, folders, syncStates, mailbox, onSelect, onOpenAccounts, onOpenSettings, onCompose, draftCount, outboxCount, client, onFoldersChanged, onMarkScopeRead }: MailSidebarProps) {
   useTranslation()
   const [creatingLocalFolder, setCreatingLocalFolder] = useState(false)
   const [renamingLocal, setRenamingLocal] = useState<Folder | null>(null)
   const [removingLocal, setRemovingLocal] = useState<Folder | null>(null)
   const [busyLocal, setBusyLocal] = useState(false)
-  const [busyFolder, setBusyFolder] = useState<string | null>(null)
   // The local container has no inbox and its own group at the foot of the list.
   const remoteAccounts = accounts.filter((account) => account.authentication.kind !== 'local')
-  const localAccounts = accounts.filter((account) => account.authentication.kind === 'local')
-  const [collapsed, setCollapsed] = useState(loadCollapsed)
-  const toggle = (id: string, open: boolean) => {
-    const next = new Set(collapsed)
-    if (open) next.delete(id)
-    else next.add(id)
-    setCollapsed(next)
-    saveCollapsed(next)
-  }
-
-  // Rename and delete stay in the dialogs below; import and export run here so
-  // the sidebar can offer them without a detour through settings.
-  const runLocalFolderAction = (folder: Folder, action: LocalFolderAction) => {
-    if (action === 'rename') {
-      setRenamingLocal(folder)
-      return
-    }
-    if (action === 'delete') {
-      setRemovingLocal(folder)
-      return
-    }
-    if (!client || busyFolder) return
-    setBusyFolder(folder.id)
-    const refresh = onFoldersChanged ?? (() => {})
-    const work = action === 'import'
-      ? importIntoLocalFolder(client, folder, refresh)
-      : exportLocalFolder(client, folder)
-    void work
-      .catch((cause) => toast.error(t('mail:localFolderFailed'), { description: errorText(cause) }))
-      .finally(() => setBusyFolder(null))
-  }
 
   const scroller = useRef<HTMLDivElement>(null)
   const [fade, setFade] = useState({ top: false, bottom: false })
@@ -167,7 +115,6 @@ export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, o
   const trashUnreadCount = trashFolders.reduce((total, folder) => total + folder.unreadCount, 0)
   const trashCountsKnown = trashFolders.every((folder) => folder.countsKnown)
   const selectedId = mailbox.kind === 'folder' ? mailbox.folder.id : null
-  const hasSyncFailure = accounts.some((account) => visibleSyncFailure(syncStates[account.id]))
   const accountTrees = new Map(remoteAccounts.map((account) => [account.id, buildFolderTree(folders.filter((folder) => folder.accountId === account.id))]))
 
   /** Each account's folder of this role, in the user's account order. */
@@ -562,209 +509,6 @@ function fadeMask({ top, bottom }: { top: boolean; bottom: boolean }): React.CSS
   return { maskImage: mask, WebkitMaskImage: mask }
 }
 
-/** Only a user-requested refresh animates this glyph. */
-function SyncIcon({ spinning, className }: { spinning: boolean; className?: string }) {
-  return (
-    <HugeiconsIcon
-      icon={RefreshIcon}
-      strokeWidth={2}
-      className={cn(className, spinning && 'animate-spin [animation-duration:1.4s] motion-reduce:animate-none')}
-    />
-  )
-}
-
-/**
- * One slot at the end of the account row, shared by the unread count, the
- * refresh button and the spinner of a refresh the user started. The count
- * shows at rest; hovering or focusing this row puts the refresh button in its
- * place, and a manual refresh keeps the turning button there until it ends.
- * Automatic rounds never animate or announce a status, so the count stays.
- * `--show` is local to this row because the account's `li` also contains its
- * whole folder subtree.
- */
-function AccountSyncSlot({ unread, countsKnown, sync, label, onRefresh, className }: {
-  unread: number
-  countsKnown: boolean
-  sync: AccountSyncState | undefined
-  label: string
-  onRefresh: () => Promise<void>
-  className?: string
-}) {
-  useTranslation()
-  const { refreshing, refresh } = useManualSync(sync, onRefresh)
-  const turning = useDelayedFlag(refreshing, 400, 700)
-  const busy = sync?.phase === 'syncing' || refreshing || turning
-  const showCount = !countsKnown || unread > 0
-  const actionLabel = busy ? t('mail:syncingAccount', { label }) : t('mail:syncAccount', { label })
-  return (
-    <div
-      data-slot="account-sync"
-      className={cn(
-        'absolute top-1.5 right-1 flex h-5 min-w-5 items-center justify-center text-xs font-medium tabular-nums text-sidebar-foreground select-none group-data-[collapsible=icon]:hidden peer-hover/menu-button:text-sidebar-accent-foreground peer-hover/menu-button:[--show:1] hover:[--show:1] focus-within:[--show:1]',
-        refreshing || turning ? '[--show:1]' : '[--show:0]',
-        className,
-      )}
-    >
-      <span className="pointer-events-none flex items-center px-1 opacity-[calc(1-var(--show))] transition-opacity motion-reduce:transition-none">
-        {showCount && (
-          <span aria-label={!countsKnown ? t('mail:unreadCountUnknown') : undefined}>{countsKnown ? unread : '—'}</span>
-        )}
-      </span>
-      <Tooltip>
-        <TooltipTrigger
-          render={(
-            <button
-              type="button"
-              aria-label={actionLabel}
-              aria-disabled={busy}
-              onClick={() => { if (!busy) refresh() }}
-              className="absolute inset-0 flex items-center justify-center rounded-md opacity-(--show) outline-hidden transition-opacity motion-reduce:transition-none hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring"
-            />
-          )}
-        >
-          {turning ? (
-            <span role="status" aria-label={t('mail:syncing')}><SyncIcon className="size-3.5" spinning /></span>
-          ) : <SyncIcon className="size-3.5" spinning={false} />}
-        </TooltipTrigger>
-        <TooltipContent side="right" className="flex-col items-start">
-          <p>{actionLabel}</p>
-          {sync?.lastSyncedAt && <p>{t('mail:lastSyncSucceededAt', { time: formatFullTime(sync.lastSyncedAt) })}</p>}
-        </TooltipContent>
-      </Tooltip>
-    </div>
-  )
-}
-
-type FolderItemProps = {
-  node: FolderNode
-  selectedId: string | null
-  collapsed: Set<string>
-  onToggle: (id: string, open: boolean) => void
-  onSelect: (folder: Folder) => void
-  /** Right-click actions, set for folders of the local container only. */
-  onLocalAction?: (folder: Folder, action: LocalFolderAction) => void
-  onMarkScopeRead?: (request: MarkScopeReadRequest) => void
-}
-
-function FolderItem({ node, selectedId, collapsed, onToggle, onSelect, onLocalAction, onMarkScopeRead }: FolderItemProps) {
-  useTranslation()
-  const { folder, children } = node
-  const hasChildren = children.length > 0
-  const open = hasChildren && !collapsed.has(folder.id)
-  // A collapsed parent carries its children's unread mail so nothing is hidden,
-  // except junk, trash, drafts, and sent, which never add to a number.
-  const isJunk = folder.role === 'junk'
-  const own = open || !hasChildren
-  const unread = own ? countedUnread(folder) : node.unreadWithChildren
-  const countsKnown = own ? !countsUnread(folder) || folder.countsKnown : node.countsKnown
-  // Junk shows a dot, not a number. A collapsed parent shows one when junk below it
-  // has unread mail, so the signal is not hidden by folding the tree.
-  const junkDot = own ? isJunk && folder.selectable && folder.countsKnown && folder.unreadCount > 0 : node.junkUnread
-  const label = (
-    <>
-      <HugeiconsIcon icon={ROLE_ICONS[folder.role]} />
-      <span>{folderLabel(folder)}</span>
-    </>
-  )
-  const button = (
-    <SidebarMenuButton
-      isActive={folder.id === selectedId}
-      onClick={() => onSelect(folder)}
-      className={cn(hasChildren && unread > 0 && 'group-has-data-[sidebar=menu-action]/menu-item:pr-14')}
-    >
-      {label}
-    </SidebarMenuButton>
-  )
-  const markReadStats = folderMarkReadStats(node)
-  const markAllRead: MarkAllReadMenuAction | undefined = onMarkScopeRead && markReadStats ? {
-    enabled: !markReadStats.countsKnown || markReadStats.unreadCount > 0,
-    onTrigger: () => onMarkScopeRead({
-      scope: { kind: 'folder', folderId: folder.id },
-      label: folderLabel(folder),
-      unreadCount: markReadStats.unreadCount,
-      countsKnown: markReadStats.countsKnown,
-      alwaysConfirm: false,
-    }),
-  } : undefined
-  const localActions = folder.selectable && folder.origin === 'local' && onLocalAction ? (
-    <>
-      {folder.role !== 'trash' && (
-        <ContextMenuItem onClick={() => onLocalAction(folder, 'import')}>
-          <HugeiconsIcon icon={MailUpload01Icon} />
-          {t('mail:localFolderMenuImport')}
-        </ContextMenuItem>
-      )}
-      <ContextMenuItem onClick={() => onLocalAction(folder, 'export')}>
-        <HugeiconsIcon icon={FolderExportIcon} />
-        {t('mail:exportFolder')}
-      </ContextMenuItem>
-      {folder.role !== 'trash' && (
-        <>
-          <ContextMenuSeparator />
-          <ContextMenuItem onClick={() => onLocalAction(folder, 'rename')}>
-            <HugeiconsIcon icon={PencilEdit02Icon} />
-            {t('mail:localFolderMenuRename')}
-          </ContextMenuItem>
-          <ContextMenuItem variant="destructive" onClick={() => onLocalAction(folder, 'delete')}>
-            <HugeiconsIcon icon={Delete02Icon} />
-            {t('mail:localFolderMenuDelete')}
-          </ContextMenuItem>
-        </>
-      )}
-    </>
-  ) : undefined
-
-  return (
-    <Collapsible open={open} onOpenChange={(next) => onToggle(folder.id, next)} render={<SidebarMenuItem />}>
-      {folder.selectable ? (
-        <FolderContextMenu
-          label={folderLabel(folder)}
-          onOpen={() => onSelect(folder)}
-          markAllRead={markAllRead}
-          localActions={localActions}
-        >
-          {button}
-        </FolderContextMenu>
-      ) : (
-        // IMAP \Noselect containers only group their children, yet can still mark their subtree read.
-        <FolderContextMenu label={folderLabel(folder)} markAllRead={markAllRead}>
-          <CollapsibleTrigger render={<SidebarMenuButton className="text-sidebar-foreground/70" />}>{label}</CollapsibleTrigger>
-        </FolderContextMenu>
-      )}
-      {junkDot && countsKnown && unread === 0 ? (
-        <SidebarMenuBadge aria-label={t('mail:hasUnread')} className={cn(hasChildren && 'right-7')}>
-          <span className="size-1.5 rounded-full bg-current" />
-        </SidebarMenuBadge>
-      ) : (!countsKnown || unread > 0) && (!own || countsUnread(folder)) && (
-        <SidebarMenuBadge aria-label={!countsKnown ? t('mail:unreadCountUnknown') : undefined} className={cn(hasChildren && 'right-7')}>{countsKnown ? unread : '—'}</SidebarMenuBadge>
-      )}
-      {hasChildren && (
-        <>
-          <CollapsibleTrigger render={<SidebarMenuAction aria-label={t('mail:toggleFolder', { action: open ? t('mail:collapse') : t('mail:expand'), folder: folderLabel(folder) })} />}>
-            <HugeiconsIcon icon={ArrowRight01Icon} className={cn('transition-transform', open && 'rotate-90')} />
-          </CollapsibleTrigger>
-          <CollapsibleContent>
-            <SidebarMenuSub>
-              {children.map((child) => (
-                <FolderItem
-                  key={child.folder.id}
-                  node={child}
-                  selectedId={selectedId}
-                  collapsed={collapsed}
-                  onToggle={onToggle}
-                  onSelect={onSelect}
-                  onLocalAction={onLocalAction}
-                  onMarkScopeRead={onMarkScopeRead}
-                />
-              ))}
-            </SidebarMenuSub>
-          </CollapsibleContent>
-        </>
-      )}
-    </Collapsible>
-  )
-}
-
 function shortName(name: string): string {
   if (name.includes('@')) return name.split('@')[0].split('.')[0]
   return name.split(/\s+/)[0]
@@ -869,21 +613,5 @@ function AccountSwitcher({ accounts, inboxes, syncStates, mailbox, onSelect, onO
         <HugeiconsIcon icon={Settings01Icon} className="size-4" />
       </button>
     </div>
-  )
-}
-
-function SyncFailureAction({ failure }: { failure: SyncFailure }) {
-  useTranslation()
-  return (
-    <Tooltip>
-      <TooltipTrigger render={<SidebarMenuAction aria-label={t('mail:syncFailure', { reason: errorText(failure) })} className="text-destructive" />}>
-        <HugeiconsIcon icon={Alert02Icon} />
-      </TooltipTrigger>
-      <TooltipContent side="right" className="max-w-72">
-        <p>{errorText(failure)}</p>
-        {failure.detail && <p className="mt-1 opacity-70">{failure.detail}</p>}
-        <p className="mt-1 opacity-70">{failure.willRetry ? t('mail:willRetryAutomatically') : failure.code === 'providerPolicy' ? t('mail:retryAfterProviderPolicy') : failure.code === 'signInRequired' ? t('mail:retryAfterSignIn') : t('mail:retryAfterAccountChange')}</p>
-      </TooltipContent>
-    </Tooltip>
   )
 }
