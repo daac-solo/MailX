@@ -17,6 +17,11 @@ describe('isAutomatedSender', () => {
     'subscriptions@message.bloomberg.com',
     'CalJOBS@edd.ca.gov',
     'dse_NA3@docusign.net',
+    'notifications@github.com',
+    'notification@service.com',
+    'donotreply@example.com',
+    'mailer-daemon@mail.example.com',
+    'postmaster@example.com',
   ])('treats %s as automated', (address) => {
     expect(isAutomatedSender(address)).toBe(true)
   })

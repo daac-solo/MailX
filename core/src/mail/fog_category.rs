@@ -28,11 +28,11 @@ pub fn classify(
     if hints & HINT_LIST_HEADER != 0 || hints & HINT_PRECEDENCE_BULK != 0 {
         return FogCategory::Reading;
     }
-    if sent_to(from_address) {
-        return FogCategory::People;
-    }
     if is_automated_address(from_address) {
         return FogCategory::Notifications;
+    }
+    if sent_to(from_address) {
+        return FogCategory::People;
     }
     FogCategory::People
 }
@@ -275,10 +275,19 @@ mod tests {
     }
 
     #[test]
-    fn sent_to_overrides_automated_address() {
+    fn sent_to_does_not_override_automated_address() {
         let sent_to = |addr: &str| addr == "support@company.com";
         assert_eq!(
             classify("support@company.com", 0, &sent_to, None),
+            FogCategory::Notifications
+        );
+    }
+
+    #[test]
+    fn sent_to_promotes_non_automated_address() {
+        let sent_to = |addr: &str| addr == "alice@example.com";
+        assert_eq!(
+            classify("alice@example.com", 0, &sent_to, None),
             FogCategory::People
         );
     }
@@ -308,6 +317,47 @@ mod tests {
     fn bulk_subdomain_means_notifications() {
         assert_eq!(
             classify("hello@email.brand.com", 0, &no_sent_to, None),
+            FogCategory::Notifications
+        );
+    }
+
+    #[test]
+    fn notification_at_github_is_notifications() {
+        assert_eq!(
+            classify("notifications@github.com", 0, &no_sent_to, None),
+            FogCategory::Notifications
+        );
+    }
+
+    #[test]
+    fn notification_at_is_notifications() {
+        assert_eq!(
+            classify("notification@service.com", 0, &no_sent_to, None),
+            FogCategory::Notifications
+        );
+    }
+
+    #[test]
+    fn donotreply_is_notifications() {
+        assert_eq!(
+            classify("donotreply@example.com", 0, &no_sent_to, None),
+            FogCategory::Notifications
+        );
+    }
+
+    #[test]
+    fn postmaster_is_notifications() {
+        assert_eq!(
+            classify("postmaster@mail.example.com", 0, &no_sent_to, None),
+            FogCategory::Notifications
+        );
+    }
+
+    #[test]
+    fn automated_sender_not_promoted_by_sent_to() {
+        let sent_to = |addr: &str| addr == "notifications@github.com";
+        assert_eq!(
+            classify("notifications@github.com", 0, &sent_to, None),
             FogCategory::Notifications
         );
     }

@@ -460,7 +460,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   const contactView = mailView ? contact : null
   const inboxView = mailView && !archivedView && !snoozedView && !starredView && !contactView
     && (activeMailbox.kind === 'unified' ? activeMailbox.role === 'inbox' : activeMailbox.kind === 'folder' && activeMailbox.folder.role === 'inbox')
-  const fogHomeActive = inboxView && activeMailbox.kind === 'unified' && !hasActiveSearch && !contact
+  const fogHomeActive = fogFocus && inboxView && activeMailbox.kind === 'unified' && !hasActiveSearch && !contact
   const scopedFolders = folders.filter((folder) => folder.selectable && (contactView
     ? !CONTACT_EXCLUDED_ROLES.includes(folder.role) && (!contactView.accountId || folder.accountId === contactView.accountId)
     : folderId ? folder.id === folderId

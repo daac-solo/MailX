@@ -107,6 +107,8 @@ type EmailCardProps = {
   timeLabel?: string
   dateGroupLabel?: string
   style: React.CSSProperties
+  /** Renders the row in normal document flow instead of absolute positioning. */
+  inFlow?: boolean
   ref: React.Ref<HTMLDivElement>
   onFlag?: (email: EmailSummary, flag: 'read' | 'starred', wanted: boolean) => void
   onArchive?: (email: EmailSummary, archive: boolean) => void
@@ -140,7 +142,7 @@ type EmailCardProps = {
 export type RowClick = { toggle: boolean; range: boolean }
 
 /** A message row with its state slot and quick actions kept outside the main link. */
-export function EmailCard({ email, swipes, sentView, account, selected: opened, listDensity = 'default', previewLines, showOfflineMarker = true, mailboxLabel = 'name', index, position = index, count, timeLabel, dateGroupLabel, style, ref, onFlag, onArchive, onSnooze, onUnsnooze, canSnooze, snoozedView = false, weekStartsOn = 'monday', onDelete, onRemoveLocal, canArchive, verification, canSelect = false, selectionMode = false, picked = false, menuOpen = false, registerHover, onPointerHoverStart, onPointerHoverEnd, onSelect }: EmailCardProps) {
+export function EmailCard({ email, swipes, sentView, account, selected: opened, listDensity = 'default', previewLines, showOfflineMarker = true, mailboxLabel = 'name', index, position = index, count, timeLabel, dateGroupLabel, style, inFlow = false, ref, onFlag, onArchive, onSnooze, onUnsnooze, canSnooze, snoozedView = false, weekStartsOn = 'monday', onDelete, onRemoveLocal, canArchive, verification, canSelect = false, selectionMode = false, picked = false, menuOpen = false, registerHover, onPointerHoverStart, onPointerHoverEnd, onSelect }: EmailCardProps) {
   useTranslation()
   const density = ROW_DENSITY[listDensity]
   // In a sent view the row is about who the mail went to. The avatar follows
@@ -431,7 +433,8 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
       data-important={important ? '' : undefined}
       data-automated={automated ? '' : undefined}
       className={cn(
-        'mail-row group/row absolute inset-x-3 cursor-pointer rounded-lg text-left text-sm transition-colors focus-within:bg-foreground/5',
+        'mail-row group/row cursor-pointer rounded-lg text-left text-sm transition-colors focus-within:bg-foreground/5',
+        inFlow ? 'relative mx-3' : 'absolute inset-x-3',
         selectionMode && !group
           ? 'mail-pick has-focus-visible:outline-2 has-focus-visible:outline-ring has-focus-visible:-outline-offset-1'
           : 'hover:bg-foreground/5',

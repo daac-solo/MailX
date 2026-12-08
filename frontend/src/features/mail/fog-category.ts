@@ -9,9 +9,9 @@ import { isAutomatedSender } from './classify-sender'
  */
 export function fogCategoryOf(email: EmailSummary, correspondents: ReadonlySet<string>): FogCategory {
   if (email.fogCategory) return email.fogCategory
+  if (isAutomatedSender(email.from.address)) return 'notifications'
   const address = email.from.address.trim().toLowerCase()
   if (correspondents.has(address)) return 'people'
-  if (isAutomatedSender(email.from.address)) return 'notifications'
   return 'people'
 }
 

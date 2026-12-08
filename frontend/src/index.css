@@ -958,13 +958,8 @@ html[data-translucent].dark .app-canvas {
 
 /* ── Fog mode: row collapse, popover enter/exit, section fold ───────── */
 @keyframes fog-row-collapse {
-  to {
-    height: 0;
-    padding-block: 0;
-    margin-block: 0;
-    opacity: 0;
-    overflow: hidden;
-  }
+  from { grid-template-rows: 1fr; opacity: 1; }
+  to   { grid-template-rows: 0fr; opacity: 0; }
 }
 @keyframes fog-popover-in {
   from { opacity: 0; transform: scale(0.9); }
@@ -983,7 +978,12 @@ html[data-translucent].dark .app-canvas {
   to   { grid-template-rows: 1fr; }
 }
 .fog-row-collapse {
-  animation: fog-row-collapse var(--motion-panel) var(--ease-settle, var(--ease-settle-fallback)) forwards;
+  display: grid;
+  animation: fog-row-collapse var(--motion-panel) var(--ease-glide, var(--ease-glide-fallback, ease)) forwards;
+}
+.fog-row-collapse > * {
+  overflow: hidden;
+  min-height: 0;
 }
 .fog-popover-in {
   animation: fog-popover-in var(--motion-quick) var(--ease-glide) both;

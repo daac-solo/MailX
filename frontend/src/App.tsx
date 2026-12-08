@@ -52,6 +52,7 @@ import { WebAuthGate } from '@/features/web-auth/web-auth-gate'
 const client: MailxClient = mockBackend
   ? createMockClient({
     seed: mockSeed(),
+    triage: { enabled: true },
     resolveDraft: () => null,
     onOpenComposer: (draft, fresh, scheduledAt) => {
       const params = new URLSearchParams(window.location.search)

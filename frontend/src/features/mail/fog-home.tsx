@@ -221,6 +221,7 @@ function FogSection({ section, folded, onToggle, accounts, selectedId, listDensi
                   index={i}
                   count={emails.length}
                   style={{}}
+                  inFlow
                   ref={undefined as unknown as React.Ref<HTMLDivElement>}
                   onFlag={onFlag}
                   onArchive={onArchive ? (e, a) => {
