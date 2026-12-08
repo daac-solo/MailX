@@ -73,6 +73,7 @@ import { useContactAggregation } from './use-contact-aggregation'
 import { CorrespondentsProvider } from './correspondents'
 import { useMailStateChanges } from './use-mail-state-changes'
 import { FogHome } from './fog-home'
+import { FogActionBar } from './fog-action-bar'
 import { ReaderAddons, ReaderAddonSources } from './reader-addons'
 import { NO_VERIFICATION_CODES, useReaderAddonSlots } from './reader-addon-slots'
 import { isMailView } from './mailbox'
@@ -585,7 +586,14 @@ export function Workbench({ client }: { client: MailxClient }) {
   const compose = useComposeActions(client, accounts, composeAccountId, { mode: openMode, inline })
   useEffect(() => { composeActions.current = compose })
   const listHidden = singlePane && Boolean(opened || inlineShown)
-  const readerHidden = singlePane ? !listHidden : readerCollapsed
+  const fogReaderHidden = fogHomeActive && !opened && !inlineShown
+  const readerHidden = fogReaderHidden || (singlePane ? !listHidden : readerCollapsed)
+  useLayoutEffect(() => {
+    const reader = readerPanel.current
+    if (!fogHomeActive || !layoutReady || !reader) return
+    if (opened && reader.isCollapsed()) reader.expand()
+    else if (!opened && !reader.isCollapsed()) reader.collapse()
+  }, [fogHomeActive, opened, readerPanel, layoutReady])
   const singleMessage = singlePane && opened && !inlineShown ? anchorId ?? opened.id : null
   useLayoutEffect(() => {
     const previous = lastSingleMessage.current
@@ -1629,11 +1637,12 @@ export function Workbench({ client }: { client: MailxClient }) {
         ) : (
         <ResizablePanelGroup
           orientation="horizontal"
-          disabled={singlePane}
+          disabled={singlePane || fogHomeActive}
           className={cn(
             'min-h-0',
             // Both panels keep their layout and scroll containers in single-pane mode.
             singlePane && 'grid! grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] [&>[data-panel]]:col-start-1 [&>[data-panel]]:row-start-1 [&>[aria-hidden=true]]:invisible',
+            fogReaderHidden && 'fog-home-centered',
           )}
           onLayoutChanged={saveListWidth}
         >
@@ -1645,7 +1654,7 @@ export function Workbench({ client }: { client: MailxClient }) {
             minSize={LIST_MIN}
             // Dedicated opaque compositing layer so reader mount/iframe/animation
             // churn inside the shared Island does not flip list font smoothing on 1x macOS displays.
-            className="isolate bg-mail-list [contain:layout_paint] [transform:translateZ(0)]"
+            className={cn('isolate [contain:layout_paint] [transform:translateZ(0)]', fogHomeActive ? 'bg-background' : 'bg-mail-list')}
             tabIndex={singlePane ? -1 : undefined}
             inert={listHidden || undefined}
             aria-hidden={listHidden || undefined}
@@ -1687,12 +1696,9 @@ export function Workbench({ client }: { client: MailxClient }) {
             <FogHome
               emails={emails}
               accounts={showAccountBadges ? accounts : null}
+              userName={accounts[0]?.displayName?.split(/\s/)[0]}
+              narrow={Boolean(opened)}
               selectedId={highlighted}
-              listDensity={listDensity}
-              previewLines={previewLines}
-              showOfflineMarker={showOfflineMarker}
-              mailboxLabel={mailboxLabel}
-              weekStartsOn={weekStartsOn}
               onFlag={(email, flag, wanted) => void setFlag(email, flag, wanted)}
               onArchive={(email, archive) => {
                 if (archive && !email.isRead) void setFlag(email, 'read', true)
@@ -1820,22 +1826,21 @@ export function Workbench({ client }: { client: MailxClient }) {
             </div>
             )}
           </ResizablePanel>
-          <ResizableHandle disabled={singlePane || readerCollapsed} className={cn(singlePane && 'hidden!', readerCollapsed && 'pointer-events-none opacity-0')} />
+          <ResizableHandle disabled={singlePane || readerCollapsed || fogHomeActive} className={cn((singlePane || fogReaderHidden) && 'hidden!', readerCollapsed && 'pointer-events-none opacity-0')} />
           <ResizablePanel
             data-slot="workbench-reader"
             panelRef={readerPanel}
             minSize={READER_MIN}
             collapsible
             collapsedSize={0}
-            className="isolate bg-background [contain:layout_paint]"
+            className={cn('isolate bg-background [contain:layout_paint]', fogReaderHidden && 'hidden!')}
             onResize={() => {
-              if (singlePane) return
+              if (singlePane || fogHomeActive) return
               const collapsed = readerPanel.current?.isCollapsed() ?? false
               if (collapsed !== readerCollapsed) setReaderCollapsed(collapsed)
             }}
-            // Folded away, the reader is out of reach for Tab and screen readers too.
             inert={readerHidden}
-            aria-hidden={(singlePane && readerHidden) || undefined}
+            aria-hidden={(singlePane && readerHidden) || fogReaderHidden || undefined}
           >
             {inlineShown ? (
               <InlineComposerPane client={client} accounts={displayAccounts} inline={inline} onAskAi={assistant.usable ? openAssistant : undefined} />
@@ -1974,7 +1979,30 @@ export function Workbench({ client }: { client: MailxClient }) {
         </ResizablePanelGroup>
         )}
         {/* The Now page has no reader to fold. */}
-        {accounts.length > 0 && !nowPage && !singlePane && <ReaderToggle collapsed={readerCollapsed} onToggle={toggleReader} />}
+        {accounts.length > 0 && !nowPage && !singlePane && !fogHomeActive && <ReaderToggle collapsed={readerCollapsed} onToggle={toggleReader} />}
+        {fogHomeActive && opened && body.email && (
+          <FogActionBar
+            onDone={() => {
+              if (!body.email) return
+              if (!body.email.summary.isRead) void setFlag(body.email.summary, 'read', true)
+              void archiveEmail(body.email.summary, true)
+              closeReader()
+            }}
+            onLater={() => {
+              if (!body.email) return
+              const s = body.email.summary
+              setSnoozeDialog({
+                emailIds: [s.id],
+                currentUntil: s.snoozedUntil ?? null,
+                initialMode: 'presets',
+                onDone: () => { if (!snoozedView) letGo(s) },
+              })
+            }}
+            onStar={() => body.email && void setFlag(body.email.summary, 'starred', !body.email.summary.isStarred)}
+            starred={body.email.summary.isStarred}
+            onReply={() => opened && void compose.respond(opened.id, 'reply', undefined)}
+          />
+        )}
         {capsuleShown && <AssistantCapsule view={assistantView} onOpen={openAssistant} facts={capsuleFacts} onAsk={askAssistant} />}
       </ShellLayout>
       </AvatarSourceProvider>

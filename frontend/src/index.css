@@ -1001,6 +1001,16 @@ html[data-translucent].dark .app-canvas {
 }
 .fog-section-fold > *, .fog-section-unfold > * { overflow: hidden; min-height: 0; }
 
+/* When fog home is centered (no reader), the panel group shows only the list */
+.fog-home-centered {
+  display: flex !important;
+  justify-content: center;
+}
+.fog-home-centered > [data-panel] {
+  flex: 0 1 auto !important;
+  max-width: 100%;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .fog-row-collapse,
   .fog-popover-in,

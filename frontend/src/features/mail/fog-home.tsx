@@ -1,20 +1,14 @@
-import { useCallback, useContext, useMemo, useRef, useState } from 'react'
+import { useCallback, useContext, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { t } from '@/i18n'
-import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
-import { ArrowDown01Icon, ArrowRight01Icon, UserMultipleIcon, BookOpen01Icon, Notification03Icon } from '@hugeicons/core-free-icons'
-import type { Account, EmailSummary, FogCategory, ListDensity, MailboxLabel, PreviewLines, WeekStartsOn } from '@/generated/accounts'
+import type { Account, EmailSummary, FogCategory } from '@/generated/accounts'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from '@/components/ui/context-menu'
+import { cn } from '@/lib/utils'
 import { CorrespondentsContext } from './correspondents-context'
 import { groupByFogCategory, type FogSection as FogSectionData } from './fog-category'
-import { EmailCard, type RowClick } from './email-card'
-
-const SECTION_ICONS: Record<FogCategory, IconSvgElement> = {
-  people: UserMultipleIcon,
-  reading: BookOpen01Icon,
-  notifications: Notification03Icon,
-}
+import { FogRow } from './fog-row'
+import { SenderAvatar } from './sender-avatar'
 
 const SECTION_LABELS: Record<FogCategory, () => string> = {
   people: () => t('mail:fogPeople'),
@@ -44,15 +38,40 @@ function saveFoldState(state: Record<FogCategory, boolean>) {
   try { localStorage.setItem(FOLD_KEY, JSON.stringify(state)) } catch { /* empty */ }
 }
 
-type FogHomeProps = {
+function timeGreeting(): string {
+  const hour = new Date().getHours()
+  if (hour < 12) return t('mail:fogGreetingMorning')
+  if (hour < 18) return t('mail:fogGreetingAfternoon')
+  return t('mail:fogGreetingEvening')
+}
+
+function StackedAvatars({ emails, limit = 3 }: { emails: EmailSummary[]; limit?: number }) {
+  const unique = new Map<string, EmailSummary>()
+  for (const email of emails) {
+    const key = email.from.address.toLowerCase()
+    if (!unique.has(key)) unique.set(key, email)
+    if (unique.size >= limit) break
+  }
+  const items = Array.from(unique.values())
+  return (
+    <span className="inline-flex items-center -space-x-1.5 align-middle">
+      {items.map((email) => (
+        <SenderAvatar
+          key={email.from.address}
+          sender={email.from}
+          accountId={email.accountId}
+          className="size-5 shrink-0 rounded-full ring-2 ring-background text-[9px]"
+        />
+      ))}
+    </span>
+  )
+}
+
+export type FogHomeProps = {
   emails: EmailSummary[]
   accounts: Account[] | null
+  userName?: string
   selectedId: string | null
-  listDensity?: ListDensity
-  previewLines: PreviewLines
-  showOfflineMarker?: boolean
-  mailboxLabel?: MailboxLabel
-  weekStartsOn?: WeekStartsOn
   onFlag?: (email: EmailSummary, flag: 'read' | 'starred', wanted: boolean) => void
   onArchive?: (email: EmailSummary, archive: boolean) => void
   onSnooze?: (email: EmailSummary, until: Date) => void
@@ -64,15 +83,15 @@ type FogHomeProps = {
   onMoveSender?: (address: string, category: FogCategory) => void
   onSelect: (email: EmailSummary) => void
   loading?: boolean
+  narrow?: boolean
 }
 
 export function FogHome(props: FogHomeProps) {
   useTranslation()
   const {
-    emails, accounts, selectedId, listDensity, previewLines,
-    showOfflineMarker, mailboxLabel, weekStartsOn,
-    onFlag, onArchive, onSnooze, onUnsnooze, canSnooze,
-    onDelete, onRemoveLocal, canArchive, onMoveSender, onSelect, loading,
+    emails, userName, selectedId,
+    onArchive, onSnooze,
+    onMoveSender, onSelect, loading, narrow,
   } = props
 
   const correspondents = useContext(CorrespondentsContext)
@@ -87,186 +106,178 @@ export function FogHome(props: FogHomeProps) {
     })
   }, [])
 
-  const handleSelect = useCallback((email: EmailSummary): ((intent: RowClick) => void) => () => {
-    onSelect(email)
-  }, [onSelect])
-
-  if (loading) {
-    return (
-      <div className="flex h-full flex-col">
-        <div className="flex h-12 shrink-0 items-center px-3">
-          <h1 className="display-serif text-xl">{t('mail:fogHome')}</h1>
-        </div>
-        <div className="flex flex-1 items-center justify-center text-muted-foreground">
-          {t('common:loading')}
-        </div>
-      </div>
-    )
-  }
-
-  return (
-    <div className="flex h-full min-h-0 flex-col">
-      <div className="flex h-12 shrink-0 items-center px-3">
-        <h1 className="display-serif text-xl">{t('mail:fogHome')}</h1>
-      </div>
-      <ScrollArea className="min-h-0 flex-1">
-        <div role="list" className="pb-4">
-          {sections.map((section) => (
-            <FogSection
-              key={section.category}
-              section={section}
-              folded={fold[section.category]}
-              onToggle={() => toggle(section.category)}
-              accounts={accounts}
-              selectedId={selectedId}
-              listDensity={listDensity}
-              previewLines={previewLines}
-              showOfflineMarker={showOfflineMarker}
-              mailboxLabel={mailboxLabel}
-              weekStartsOn={weekStartsOn}
-              onFlag={onFlag}
-              onArchive={onArchive}
-              onSnooze={onSnooze}
-              onUnsnooze={onUnsnooze}
-              canSnooze={canSnooze}
-              onDelete={onDelete}
-              onRemoveLocal={onRemoveLocal}
-              canArchive={canArchive}
-              onMoveSender={onMoveSender}
-              onSelectEmail={handleSelect}
-            />
-          ))}
-        </div>
-      </ScrollArea>
-    </div>
-  )
-}
-
-function FogSection({ section, folded, onToggle, accounts, selectedId, listDensity, previewLines, showOfflineMarker, mailboxLabel, weekStartsOn, onFlag, onArchive, onSnooze, onUnsnooze, canSnooze, onDelete, onRemoveLocal, canArchive, onMoveSender, onSelectEmail }: {
-  section: FogSectionData
-  folded: boolean
-  onToggle: () => void
-  accounts: Account[] | null
-  selectedId: string | null
-  listDensity?: ListDensity
-  previewLines: PreviewLines
-  showOfflineMarker?: boolean
-  mailboxLabel?: MailboxLabel
-  weekStartsOn?: WeekStartsOn
-  onFlag?: FogHomeProps['onFlag']
-  onArchive?: FogHomeProps['onArchive']
-  onSnooze?: FogHomeProps['onSnooze']
-  onUnsnooze?: FogHomeProps['onUnsnooze']
-  canSnooze?: FogHomeProps['canSnooze']
-  onDelete?: FogHomeProps['onDelete']
-  onRemoveLocal?: FogHomeProps['onRemoveLocal']
-  canArchive?: FogHomeProps['canArchive']
-  onMoveSender?: FogHomeProps['onMoveSender']
-  onSelectEmail: (email: EmailSummary) => (click: RowClick) => void
-}) {
-  const { category, emails } = section
-  const unread = emails.filter((e) => !e.isRead).length
-  const icon = SECTION_ICONS[category]
-  const label = SECTION_LABELS[category]()
-  const sectionRef = useRef<HTMLDivElement>(null)
   const [collapsing, setCollapsing] = useState<Set<string>>(() => new Set())
-
   const collapseRow = useCallback((emailId: string, then: () => void) => {
     setCollapsing((prev) => new Set(prev).add(emailId))
     setTimeout(then, 280)
   }, [])
 
+  if (loading) {
+    return (
+      <div className="flex h-full items-center justify-center text-muted-foreground">
+        {t('common:loading')}
+      </div>
+    )
+  }
+
+  const greeting = timeGreeting()
+  const counts = {
+    people: sections.find((s) => s.category === 'people')?.emails.length ?? 0,
+    reading: sections.find((s) => s.category === 'reading')?.emails.length ?? 0,
+    notifications: sections.find((s) => s.category === 'notifications')?.emails.length ?? 0,
+  }
+
   return (
-    <div ref={sectionRef} role="listitem">
+    <ScrollArea className="h-full min-h-0">
+      <div className={cn(
+        'mx-auto pb-12 pt-10',
+        narrow ? 'max-w-full px-4' : 'max-w-[800px] px-6',
+      )}>
+        {/* Greeting */}
+        {!narrow && (
+          <div className="mb-10 leading-relaxed">
+            <div className="text-[15px] text-muted-foreground">
+              {greeting}
+              {userName && (
+                <span className="ml-1 text-foreground">{userName}。</span>
+              )}
+            </div>
+            <div className="mt-1 text-[15px] text-muted-foreground">
+              {t('mail:fogGreetingSummary')}{' '}
+              {counts.people > 0 && (
+                <>
+                  <StackedAvatars emails={sections.find((s) => s.category === 'people')?.emails ?? []} />{' '}
+                  <span className="text-foreground">{t('mail:fogGreetingLetters', { count: counts.people })}</span>
+                </>
+              )}
+              {counts.reading > 0 && (
+                <>
+                  {counts.people > 0 ? '、' : ''}
+                  <StackedAvatars emails={sections.find((s) => s.category === 'reading')?.emails ?? []} />{' '}
+                  <span className="text-foreground">{t('mail:fogGreetingReading', { count: counts.reading })}</span>
+                </>
+              )}
+              {counts.notifications > 0 && (
+                <>
+                  {(counts.people > 0 || counts.reading > 0) ? (
+                    <>{' '}{t('common:and', { defaultValue: 'and' })}{' '}</>
+                  ) : ''}
+                  <StackedAvatars emails={sections.find((s) => s.category === 'notifications')?.emails ?? []} />{' '}
+                  <span className="text-foreground">{t('mail:fogGreetingNotifications', { count: counts.notifications })}</span>
+                </>
+              )}
+              。
+            </div>
+          </div>
+        )}
+
+        {/* Sections */}
+        <div className="space-y-1">
+          {sections.map((section) => (
+            <FogSectionView
+              key={section.category}
+              section={section}
+              folded={fold[section.category]}
+              onToggle={() => toggle(section.category)}
+              selectedId={selectedId}
+              collapsing={collapsing}
+              onSelect={onSelect}
+              onDone={(email) => {
+                if (!email.isRead && props.onFlag) props.onFlag(email, 'read', true)
+                if (onArchive && !collapsing.has(email.id)) {
+                  collapseRow(email.id, () => onArchive(email, true))
+                } else if (onArchive) onArchive(email, true)
+              }}
+              onLater={(email) => {
+                if (onSnooze && !collapsing.has(email.id)) {
+                  const tomorrow = new Date()
+                  tomorrow.setDate(tomorrow.getDate() + 1)
+                  tomorrow.setHours(9, 0, 0, 0)
+                  collapseRow(email.id, () => onSnooze(email, tomorrow))
+                }
+              }}
+              onMoveSender={onMoveSender}
+            />
+          ))}
+        </div>
+      </div>
+    </ScrollArea>
+  )
+}
+
+function FogSectionView({ section, folded, onToggle, selectedId, collapsing, onSelect, onDone, onLater, onMoveSender }: {
+  section: FogSectionData
+  folded: boolean
+  onToggle: () => void
+  selectedId: string | null
+  collapsing: Set<string>
+  onSelect: (email: EmailSummary) => void
+  onDone: (email: EmailSummary) => void
+  onLater: (email: EmailSummary) => void
+  onMoveSender?: (address: string, category: FogCategory) => void
+}) {
+  const { category, emails } = section
+  const label = SECTION_LABELS[category]()
+
+  if (emails.length === 0) return null
+
+  return (
+    <div>
       <button
         type="button"
         onClick={onToggle}
         aria-expanded={!folded}
-        className="flex h-10 w-full items-center gap-2 px-4 text-sm font-medium text-muted-foreground transition-colors duration-[var(--motion-quick)] hover:text-foreground"
+        className="flex items-baseline gap-2 pb-1 pt-6 text-xs text-muted-foreground/70 transition-colors hover:text-muted-foreground"
       >
-        <HugeiconsIcon
-          icon={folded ? ArrowRight01Icon : ArrowDown01Icon}
-          className="size-3.5 shrink-0"
-        />
-        <HugeiconsIcon icon={icon} className="size-4 shrink-0" />
-        <span className="flex-1 text-left">{label}</span>
-        {unread > 0 && (
-          <span className="rounded-full bg-primary px-1.5 py-0.5 text-[10px] leading-none font-medium tabular-nums text-primary-foreground">
-            {unread > 99 ? '99+' : unread}
-          </span>
-        )}
-        <span className="text-xs tabular-nums text-muted-foreground/60">
-          {emails.length}
-        </span>
+        <span>{label}</span>
+        <span className="tabular-nums">{emails.length}</span>
       </button>
-      {!folded && emails.length > 0 && (
+      {!folded && (
         <div role="list" className="animate-[fog-section-unfold] [animation-duration:var(--motion-panel)]">
-          {emails.map((email, i) => (
+          {emails.map((email) => (
             <div
               key={email.id}
+              role="listitem"
               className={collapsing.has(email.id) ? 'fog-row-collapse' : undefined}
             >
-            <ContextMenu>
-              <ContextMenuTrigger>
-                <EmailCard
+              {onMoveSender ? (
+                <ContextMenu>
+                  <ContextMenuTrigger>
+                    <FogRow
+                      email={email}
+                      category={category}
+                      selected={email.id === selectedId}
+                      onSelect={() => onSelect(email)}
+                      onDone={() => onDone(email)}
+                      onLater={() => onLater(email)}
+                    />
+                  </ContextMenuTrigger>
+                  <ContextMenuContent>
+                    <div className="px-2 py-1 text-xs text-muted-foreground">{t('mail:fogMoveSender')}</div>
+                    <ContextMenuSeparator />
+                    {MOVE_TARGETS.map((target) => (
+                      <ContextMenuItem
+                        key={target}
+                        onClick={() => onMoveSender(email.from.address, target)}
+                      >
+                        {MOVE_LABELS[target]()}
+                        {category === target && <span className="ml-auto text-xs text-muted-foreground">✓</span>}
+                      </ContextMenuItem>
+                    ))}
+                  </ContextMenuContent>
+                </ContextMenu>
+              ) : (
+                <FogRow
                   email={email}
-                  sentView={false}
-                  account={accounts?.find((a) => a.id === email.accountId) ?? null}
+                  category={category}
                   selected={email.id === selectedId}
-                  listDensity={listDensity}
-                  previewLines={previewLines}
-                  showOfflineMarker={showOfflineMarker}
-                  mailboxLabel={mailboxLabel}
-                  weekStartsOn={weekStartsOn}
-                  index={i}
-                  count={emails.length}
-                  style={{}}
-                  inFlow
-                  ref={undefined as unknown as React.Ref<HTMLDivElement>}
-                  onFlag={onFlag}
-                  onArchive={onArchive ? (e, a) => {
-                    if (a && !collapsing.has(e.id)) collapseRow(e.id, () => onArchive(e, a))
-                    else onArchive(e, a)
-                  } : undefined}
-                  onSnooze={onSnooze ? (e, until) => {
-                    if (!collapsing.has(e.id)) collapseRow(e.id, () => onSnooze(e, until))
-                    else onSnooze(e, until)
-                  } : undefined}
-                  onUnsnooze={onUnsnooze}
-                  canSnooze={canSnooze}
-                  onDelete={onDelete ? (e) => {
-                    if (!collapsing.has(e.id)) collapseRow(e.id, () => onDelete(e))
-                    else onDelete(e)
-                  } : undefined}
-                  onRemoveLocal={onRemoveLocal}
-                  canArchive={canArchive}
-                  onSelect={onSelectEmail(email)}
+                  onSelect={() => onSelect(email)}
+                  onDone={() => onDone(email)}
+                  onLater={() => onLater(email)}
                 />
-              </ContextMenuTrigger>
-              {onMoveSender && (
-                <ContextMenuContent>
-                  <div className="px-2 py-1 text-xs text-muted-foreground">{t('mail:fogMoveSender')}</div>
-                  <ContextMenuSeparator />
-                  {MOVE_TARGETS.map((target) => (
-                    <ContextMenuItem
-                      key={target}
-                      onClick={() => onMoveSender(email.from.address, target)}
-                    >
-                      <HugeiconsIcon icon={SECTION_ICONS[target]} className="size-3.5" />
-                      {MOVE_LABELS[target]()}
-                      {category === target && <span className="ml-auto text-xs text-muted-foreground">✓</span>}
-                    </ContextMenuItem>
-                  ))}
-                </ContextMenuContent>
               )}
-            </ContextMenu>
             </div>
           ))}
-        </div>
-      )}
-      {!folded && emails.length === 0 && (
-        <div className="px-4 py-3 text-sm text-muted-foreground/60">
-          {t('mail:fogEmpty')}
         </div>
       )}
     </div>
