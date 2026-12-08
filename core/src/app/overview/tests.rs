@@ -163,6 +163,7 @@ impl Fixture {
                 is_flagged: mail.starred,
                 flags: vec![],
                 has_attachment: mail.attachment,
+                classification_hints: 0,
             })
             .collect();
         self.service
@@ -655,6 +656,7 @@ impl Fixture {
                     is_flagged: false,
                     flags: vec![],
                     has_attachment: false,
+                    classification_hints: 0,
                 }
             })
             .collect();

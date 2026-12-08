@@ -77,6 +77,7 @@ fn message_record(uid: u32, subject: &str) -> MessageRecord {
         is_flagged: false,
         flags: vec![],
         has_attachment: false,
+        classification_hints: 0,
     }
 }
 

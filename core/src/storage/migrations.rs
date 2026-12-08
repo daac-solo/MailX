@@ -396,6 +396,12 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         required_tables: &["pop3_connections", "pop3_uidl_state"],
         sql: include_str!("migrations/0059_pop3.sql"),
     },
+    Migration {
+        version: 60,
+        description: "fog mode classification hints and sender category overrides",
+        required_tables: &["messages", "sender_category_overrides"],
+        sql: include_str!("migrations/0060_fog_classification.sql"),
+    },
 ];
 
 pub(crate) fn checksum(sql: &str) -> String {

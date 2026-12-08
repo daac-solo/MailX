@@ -123,6 +123,7 @@ fn record(uid: u32) -> MessageRecord {
         is_flagged: false,
         flags: vec![],
         has_attachment: false,
+        classification_hints: 0,
     }
 }
 

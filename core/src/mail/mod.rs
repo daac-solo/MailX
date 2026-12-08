@@ -9,6 +9,7 @@ pub mod action_items;
 pub mod calendar;
 pub(crate) mod compatibility;
 pub mod filename;
+pub mod fog_category;
 pub(crate) mod mbox;
 pub mod preview;
 pub mod render;
@@ -456,6 +457,10 @@ pub struct EmailSummary {
     /// the list (see [`EmailListQuery::group_senders`]); the row itself is
     /// that sender's newest message in scope.
     pub sender_group: Option<SenderGroup>,
+    /// Fog mode classification: people, reading, or notifications.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub fog_category: Option<fog_category::FogCategory>,
 }
 
 /// A sender whose messages are collapsed into one list row. Counts cover the

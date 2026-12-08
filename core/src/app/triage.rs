@@ -5,7 +5,8 @@
 use crate::events::NewMailMessage;
 use crate::settings::MailTriageSettings;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
 pub enum TriageCategory {
     Interview,
     Rejection,

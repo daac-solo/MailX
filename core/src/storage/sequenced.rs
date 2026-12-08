@@ -529,6 +529,7 @@ mod tests {
             is_flagged: false,
             flags: vec![],
             has_attachment: false,
+            classification_hints: 0,
         }
     }
 

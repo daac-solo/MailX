@@ -101,6 +101,7 @@ pub(crate) fn seed(
             is_flagged: false,
             flags: Vec::new(),
             has_attachment: false,
+            classification_hints: 0,
         })
         .collect();
     service

@@ -65,6 +65,7 @@ fn record(uid: u32, is_read: bool) -> MessageRecord {
         is_flagged: false,
         flags: vec![],
         has_attachment: false,
+        classification_hints: 0,
     }
 }
 

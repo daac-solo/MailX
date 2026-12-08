@@ -376,8 +376,8 @@ impl Storage {
             "INSERT INTO messages (id, account_id, mailbox_source_id, folder_id, uid_validity, uid,
              message_id_header, subject, from_name, from_address, to_addresses, cc_addresses, reply_to_addresses,
              received_at, sent_at, size, is_read, is_flagged, flags, has_attachment, remote_state, updated_at,
-             original_message_id, sent_identity_policy, in_reply_to, references_header)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, 'present', ?21, ?22, ?23, ?24, ?25)
+             original_message_id, sent_identity_policy, in_reply_to, references_header, classification_hints)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, 'present', ?21, ?22, ?23, ?24, ?25, ?26)
              ON CONFLICT (folder_id, uid_validity, uid) DO UPDATE SET
              in_reply_to = excluded.in_reply_to, references_header = excluded.references_header,
              message_id_header = excluded.message_id_header, subject = excluded.subject,
@@ -389,6 +389,7 @@ impl Storage {
              -- Once the body is downloaded, has_attachment comes from the real MIME parts;
              -- a revived message must not fall back to the header-based estimate.
              has_attachment = CASE WHEN messages.body_state = 'ready' THEN messages.has_attachment ELSE excluded.has_attachment END,
+             classification_hints = excluded.classification_hints,
              remote_state = 'present', updated_at = excluded.updated_at",
         )?;
         for record in records {
@@ -418,6 +419,7 @@ impl Storage {
                 record.sent_identity_policy,
                 record.in_reply_to,
                 record.references_header,
+                record.classification_hints,
             ])?;
         }
         drop(statement);
@@ -1911,6 +1913,7 @@ fn summary_with_anomaly(row: &Row<'_>) -> rusqlite::Result<Result<(EmailSummary,
             snooze_pending: None,
             match_snippet: None,
             sender_group: None,
+            fog_category: None,
         },
         anomaly,
     )))

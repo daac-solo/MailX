@@ -32,6 +32,7 @@ pub(crate) struct MessageRecord {
     pub is_flagged: bool,
     pub flags: Vec<String>,
     pub has_attachment: bool,
+    pub classification_hints: u32,
 }
 
 /// Malformed or absent fields degrade independently; no message rejects a batch.
@@ -93,6 +94,7 @@ pub(crate) fn parse_header(
             .any(|flag| flag.eq_ignore_ascii_case("\\Flagged")),
         flags: remote.flags.clone(),
         has_attachment: parsed.as_ref().is_some_and(looks_like_attachment),
+        classification_hints: crate::mail::fog_category::extract_hints(&remote.header),
     }
 }
 

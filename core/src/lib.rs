@@ -43,7 +43,9 @@ pub use ai::{
     AiProtocol, AiProviderIcon, AiSettings, AiTestResult, ModelThinking, ThinkingCapabilities,
     ThinkingLevel,
 };
-pub use app::triage::filter_for_notification;
+pub use app::triage::{TriageCategory, filter_for_notification};
+pub use mail::fog_category::FogCategory;
+pub use settings::MailTriageSettings;
 pub use app::{
     AccountConnectionVerification, AccountMailCount, Activity, AiConnectionState, AiService,
     AiState, ArchiveOutcome, AttachmentFile, AttachmentInfo, AvatarImage, AvatarKind,

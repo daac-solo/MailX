@@ -80,10 +80,27 @@
   --ai-gradient: linear-gradient(90deg, var(--ai-1), var(--ai-2), var(--ai-3));
   /* The thin working line: transparent at both ends so it glides in and out of nothing. */
   --ai-flow: linear-gradient(90deg, transparent, var(--ai-1), var(--ai-2), var(--ai-3), transparent);
-  /* Shared motion steps (ai-chat-ui.md 6.1). */
+  /* ── Incipit-style motion tokens ────────────────────────────────────────
+     Durations: quick (press/hover/tint), normal (control), panel (fold/popover), scene.
+     Curves: settle (spring ~3% overshoot, damping ~0.75) and glide (ease-out-cubic, no overshoot).
+     Hover tint: in 90ms, out 200ms. Show/hide fade: in 65ms, out 140ms.
+     Theme switch: 360ms color transition. Respects prefers-reduced-motion. */
+  --motion-quick: 90ms;
+  --motion-normal: 200ms;
+  --motion-panel: 280ms;
+  --motion-scene: 420ms;
+  --motion-theme: 360ms;
+  --motion-hover-in: 90ms;
+  --motion-hover-out: 200ms;
+  --motion-fade-in: 65ms;
+  --motion-fade-out: 140ms;
+  --ease-settle: linear(0, 0.196, 0.372, 0.531, 0.674, 0.802, 0.916, 1.016, 1.038, 1.032, 1.015, 1.003, 0.998, 0.998, 1);
+  --ease-settle-fallback: cubic-bezier(0.175, 0.885, 0.32, 1.05);
+  --ease-glide: cubic-bezier(0.33, 1, 0.68, 1);
+  /* Legacy aliases kept for existing animations (ai-chat-ui.md 6.1). */
   --motion-fast: 150ms;
-  --motion-medium: 200ms;
-  --motion-view: 280ms;
+  --motion-medium: var(--motion-normal);
+  --motion-view: var(--motion-panel);
   --motion-swap-in: 250ms;
   --motion-swap-out: 170ms;
   --motion-glow-out: 300ms;
@@ -219,6 +236,14 @@ html[data-translucent].dark .app-canvas {
   --radius-2xl: calc(var(--radius) * 1.8);
   --radius-3xl: calc(var(--radius) * 2.2);
   --radius-4xl: calc(var(--radius) * 2.6);
+  /* Incipit motion tokens exposed to Tailwind utilities (duration-quick, ease-settle, etc.) */
+  --duration-quick: var(--motion-quick);
+  --duration-normal: var(--motion-normal);
+  --duration-panel: var(--motion-panel);
+  --duration-scene: var(--motion-scene);
+  --duration-theme: var(--motion-theme);
+  --ease-settle: var(--ease-settle);
+  --ease-glide: var(--ease-glide);
 }
 
 .dark {
@@ -930,3 +955,57 @@ html[data-translucent].dark .app-canvas {
   .onboarding-prompt-breathe,
   .onboarding-nav-enter {
     animation: none;}}
+
+/* ── Fog mode: row collapse, popover enter/exit, section fold ───────── */
+@keyframes fog-row-collapse {
+  to {
+    height: 0;
+    padding-block: 0;
+    margin-block: 0;
+    opacity: 0;
+    overflow: hidden;
+  }
+}
+@keyframes fog-popover-in {
+  from { opacity: 0; transform: scale(0.9); }
+  to   { opacity: 1; transform: scale(1); }
+}
+@keyframes fog-popover-out {
+  from { opacity: 1; transform: scale(1); }
+  to   { opacity: 0; transform: scale(0.9); }
+}
+@keyframes fog-section-fold {
+  from { grid-template-rows: 1fr; }
+  to   { grid-template-rows: 0fr; }
+}
+@keyframes fog-section-unfold {
+  from { grid-template-rows: 0fr; }
+  to   { grid-template-rows: 1fr; }
+}
+.fog-row-collapse {
+  animation: fog-row-collapse var(--motion-panel) var(--ease-settle, var(--ease-settle-fallback)) forwards;
+}
+.fog-popover-in {
+  animation: fog-popover-in var(--motion-quick) var(--ease-glide) both;
+}
+.fog-popover-out {
+  animation: fog-popover-out var(--motion-quick) var(--ease-glide) forwards;
+}
+.fog-section-fold {
+  display: grid;
+  animation: fog-section-fold var(--motion-panel) var(--ease-settle, var(--ease-settle-fallback)) forwards;
+}
+.fog-section-unfold {
+  display: grid;
+  animation: fog-section-unfold var(--motion-panel) var(--ease-settle, var(--ease-settle-fallback)) forwards;
+}
+.fog-section-fold > *, .fog-section-unfold > * { overflow: hidden; min-height: 0; }
+
+@media (prefers-reduced-motion: reduce) {
+  .fog-row-collapse,
+  .fog-popover-in,
+  .fog-popover-out,
+  .fog-section-fold,
+  .fog-section-unfold { animation: none; }
+  .fog-row-collapse { display: none; }
+}

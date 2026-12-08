@@ -492,6 +492,7 @@ pub(super) fn message_record(uid: u32, item: &EwsItem, now: DateTime<Utc>) -> Me
         is_flagged: item.is_flagged,
         flags: flags(item),
         has_attachment: item.has_attachments,
+        classification_hints: 0,
     }
 }
 
