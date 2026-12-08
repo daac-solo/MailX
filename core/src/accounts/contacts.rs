@@ -56,6 +56,20 @@ impl AccountService {
         self.storage.sent_recipient_addresses(SENT_RECIPIENT_LIMIT)
     }
 
+    pub fn set_sender_fog_category(
+        &mut self,
+        address: &str,
+        category: crate::FogCategory,
+    ) -> Result<(), AppError> {
+        let address = normalize_sender_address(address, "address")?;
+        self.storage.set_sender_fog_category(&address, category)
+    }
+
+    pub fn remove_sender_fog_category(&mut self, address: &str) -> Result<(), AppError> {
+        let address = normalize_sender_address(address, "address")?;
+        self.storage.remove_sender_fog_category(&address)
+    }
+
     /// Idempotent: setting an existing rule or removing a missing one succeeds.
     pub fn set_contact_aggregation(
         &mut self,

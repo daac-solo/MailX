@@ -44,8 +44,6 @@ pub use ai::{
     ThinkingLevel,
 };
 pub use app::triage::{TriageCategory, filter_for_notification};
-pub use mail::fog_category::FogCategory;
-pub use settings::MailTriageSettings;
 pub use app::{
     AccountConnectionVerification, AccountMailCount, Activity, AiConnectionState, AiService,
     AiState, ArchiveOutcome, AttachmentFile, AttachmentInfo, AvatarImage, AvatarKind,
@@ -117,11 +115,13 @@ pub use localization::{LanguagePreference, SupportedLocale};
 pub use mail::action_items::{
     ActionItemExportInput, ActionItemKind, ActionItemSource, ActionItemStatus, DetectedActionItem,
 };
+pub use mail::fog_category::FogCategory;
 pub use mail::*;
 pub use net::certificate::{CertificateDetails, CertificateProblem};
 pub use net::images::ImageFetchError;
 pub use net::{OutboundPolicy, connect_outbound_tcp, set_outbound_policy};
 pub use send::types::*;
+pub use settings::MailTriageSettings;
 pub use settings::{
     ActionItemSettings, AiConsent, AppSettings, AppearanceSettings, AssistantMode,
     AssistantSendMode, AssistantSettings, AttachmentDisplay, BadgeSettings, CloseBehavior,

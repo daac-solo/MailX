@@ -58,6 +58,7 @@ mod organize;
 mod overview;
 mod snooze;
 mod translation;
+#[allow(dead_code)]
 pub mod triage;
 pub use oauth::{
     BeginOAuthAccount, BeginOAuthReauthorization, ConfirmOAuthMailbox, CreateOAuthAccount,
@@ -682,6 +683,18 @@ impl MailxCore {
     pub fn set_contact_aggregation(&self, address: &str, aggregated: bool) -> Result<(), AppError> {
         self.accounts()?
             .set_contact_aggregation(address, aggregated)
+    }
+
+    pub fn set_sender_fog_category(
+        &self,
+        address: &str,
+        category: crate::FogCategory,
+    ) -> Result<(), AppError> {
+        self.accounts()?.set_sender_fog_category(address, category)
+    }
+
+    pub fn remove_sender_fog_category(&self, address: &str) -> Result<(), AppError> {
+        self.accounts()?.remove_sender_fog_category(address)
     }
 
     /// The sanitized HTML the reader shows for a message whose body is cached,

@@ -113,6 +113,8 @@ fn main() {
             "contacts_sent_to",
             "contacts_set_aggregation",
             "contacts_suggest",
+            "fog_set_sender_category",
+            "fog_remove_sender_category",
             "attachments_save",
             "attachments_reveal",
             "avatars_get",

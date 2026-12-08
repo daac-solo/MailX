@@ -1055,7 +1055,7 @@ markReadOnArchiveOrDelete: boolean, };
 
 export type TriageCategory = "interview" | "rejection" | "confirmation" | "noise" | "humanFollowup";
 
-export type MailTriageSettings = { enabled: boolean, accountIds: Array<string>, notifyCategories: Array<string>, };
+export type MailTriageSettings = { enabled: boolean, };
 
 export type FogCategory = "people" | "reading" | "notifications";
 

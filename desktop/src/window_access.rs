@@ -180,6 +180,8 @@ const MAIN_ONLY: &[&str] = &[
     "contacts_list_aggregations",
     "contacts_sent_to",
     "contacts_set_aggregation",
+    "fog_set_sender_category",
+    "fog_remove_sender_category",
     "attachments_save",
     "attachments_reveal",
     "avatars_get",

@@ -196,10 +196,10 @@ pub(crate) fn new_mail(app: &AppHandle, mail: NewMail, accounts: Arc<AccountNoti
             // Triage: when enabled for this account, filter out low-signal
             // arrivals before the notification is planned.
             let mut mail = mail;
-            if let Some(state) = app.try_state::<DesktopState>() {
-                if let Some(snapshot) = state.notification_snapshot() {
-                    apply_triage(&mut mail, &snapshot);
-                }
+            if let Some(state) = app.try_state::<DesktopState>()
+                && let Some(snapshot) = state.notification_snapshot()
+            {
+                apply_triage(&mut mail, &snapshot);
             }
             if mail.count == 0 {
                 return;
@@ -270,7 +270,7 @@ pub(crate) fn new_mail(app: &AppHandle, mail: NewMail, accounts: Arc<AccountNoti
 /// account, keep only the categories the user chose to be notified about.
 fn apply_triage(mail: &mut NewMail, snapshot: &SettingsSnapshot) {
     let triage = &snapshot.settings.mail.triage;
-    if !triage.enabled || !triage.account_ids.contains(&mail.account_id) {
+    if !triage.enabled {
         return;
     }
     let filtered = mailx_core::filter_for_notification(&mail.messages, triage);

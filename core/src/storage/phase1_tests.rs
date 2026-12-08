@@ -977,3 +977,67 @@ fn an_empty_store_is_incomplete_but_a_lone_local_container_is_complete() {
     service.set_test_backend(&account, MailBackend::Local);
     assert!(service.overview_history_complete("2026-06-01").unwrap());
 }
+
+#[test]
+fn fog_category_filled_on_list() {
+    use crate::mail::fog_category::FogCategory;
+
+    let f = setup();
+
+    // A list-unsubscribe message → Reading
+    let list_msg = {
+        let mut r = record(10, "weekly-digest", "news@newsletter.example.com", false);
+        r.classification_hints = crate::mail::fog_category::HINT_LIST_HEADER;
+        r
+    };
+    // A noreply address (no hints needed) → Notifications
+    let noreply_msg = record(11, "verify-email", "noreply@service.com", false);
+    // A personal sender → People
+    let people_msg = record(12, "lunch-plans", "alice@personal.com", false);
+
+    let target = SyncTarget {
+        account_id: f.account_id.clone(),
+        mailbox_source_id: f.source_id.clone(),
+        folder_id: f.inbox_id.clone(),
+        uid_validity: INBOX_GENERATION,
+    };
+    let mut service = f.service;
+    service
+        .store_message_batch(&target, &[list_msg, noreply_msg, people_msg], 3)
+        .unwrap();
+
+    let page = service.list_emails(&inbox_query()).unwrap();
+    let by_subject: std::collections::HashMap<String, _> = page
+        .items
+        .into_iter()
+        .map(|e| (e.subject.clone(), e))
+        .collect();
+
+    assert_eq!(
+        by_subject["weekly-digest"].fog_category,
+        Some(FogCategory::Reading)
+    );
+    assert_eq!(
+        by_subject["verify-email"].fog_category,
+        Some(FogCategory::Notifications)
+    );
+    assert_eq!(
+        by_subject["lunch-plans"].fog_category,
+        Some(FogCategory::People)
+    );
+
+    // Override: move alice to Reading
+    service
+        .set_sender_fog_category("alice@personal.com", FogCategory::Reading)
+        .unwrap();
+    let page = service.list_emails(&inbox_query()).unwrap();
+    let by_subject: std::collections::HashMap<String, _> = page
+        .items
+        .into_iter()
+        .map(|e| (e.subject.clone(), e))
+        .collect();
+    assert_eq!(
+        by_subject["lunch-plans"].fog_category,
+        Some(FogCategory::Reading),
+    );
+}

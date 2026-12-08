@@ -89,7 +89,9 @@ impl AccountService {
     }
 
     pub fn list_emails(&self, query: &EmailListQuery) -> Result<EmailPage, AppError> {
-        self.storage.list_emails(&validate_query(query)?)
+        let mut page = self.storage.list_emails(&validate_query(query)?)?;
+        self.enrich_fog_categories(&mut page.items)?;
+        Ok(page)
     }
 
     /// Inbox mail received after `since` (RFC 3339, already normalized):
@@ -615,5 +617,42 @@ impl AccountService {
 
     pub(crate) fn mark_folder_flaggable(&mut self, folder_id: &str) -> Result<(), AppError> {
         self.storage.mark_folder_flaggable(folder_id)
+    }
+
+    fn enrich_fog_categories(&self, items: &mut [EmailSummary]) -> Result<(), AppError> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        let ids: Vec<String> = items
+            .iter()
+            .filter(|e| !e.id.starts_with("local-sent:"))
+            .map(|e| e.id.clone())
+            .collect();
+        let hints = self.storage.classification_hints_for_ids(&ids)?;
+        let senders: Vec<String> = items
+            .iter()
+            .map(|e| e.from.address.to_ascii_lowercase())
+            .collect::<std::collections::HashSet<_>>()
+            .into_iter()
+            .collect();
+        let correspondents: std::collections::HashSet<String> = self
+            .storage
+            .overview_sent_to(&senders)?
+            .into_iter()
+            .collect();
+        let overrides = self.storage.all_sender_fog_overrides()?;
+        let override_map: std::collections::HashMap<&str, crate::mail::fog_category::FogCategory> =
+            overrides.iter().map(|(a, c)| (a.as_str(), *c)).collect();
+        for item in items.iter_mut() {
+            let addr = item.from.address.to_ascii_lowercase();
+            let h = hints.get(&item.id).copied().unwrap_or(0);
+            item.fog_category = Some(crate::mail::fog_category::classify(
+                &addr,
+                h,
+                &|a| correspondents.contains(a),
+                override_map.get(addr.as_str()).copied(),
+            ));
+        }
+        Ok(())
     }
 }

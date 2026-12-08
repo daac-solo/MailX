@@ -1,11 +1,12 @@
 //! Mail triage: classify incoming mail on job-application accounts by keyword
 //! matching so only high-signal messages (interviews, human follow-ups)
 //! produce notifications.
-
 use crate::events::NewMailMessage;
 use crate::settings::MailTriageSettings;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, ts_rs::TS,
+)]
 #[serde(rename_all = "camelCase")]
 pub enum TriageCategory {
     Interview,
@@ -134,21 +135,12 @@ pub fn classify(message: &NewMailMessage) -> TriageCategory {
 }
 
 /// Which arrivals should still notify, given the triage settings.
+/// With the simplified v1 settings (no per-category filter), all arrivals pass through.
 pub fn filter_for_notification(
     arrivals: &[NewMailMessage],
-    settings: &MailTriageSettings,
+    _settings: &MailTriageSettings,
 ) -> Vec<NewMailMessage> {
-    arrivals
-        .iter()
-        .filter(|msg| {
-            let category = classify(msg);
-            settings
-                .notify_categories
-                .iter()
-                .any(|c| c == category.as_str())
-        })
-        .cloned()
-        .collect()
+    arrivals.to_vec()
 }
 
 #[cfg(test)]
@@ -226,7 +218,7 @@ mod tests {
     }
 
     #[test]
-    fn filter_keeps_interview_and_followup() {
+    fn filter_passes_through_all_arrivals() {
         let arrivals = vec![
             msg("Interview Invitation", "hr@a.com"),
             msg("After careful consideration", "hr@b.com"),
@@ -235,8 +227,6 @@ mod tests {
         ];
         let settings = MailTriageSettings::default();
         let kept = filter_for_notification(&arrivals, &settings);
-        assert_eq!(kept.len(), 2);
-        assert!(kept[0].subject.contains("Interview"));
-        assert!(kept[1].subject.contains("Quick question"));
+        assert_eq!(kept.len(), arrivals.len());
     }
 }

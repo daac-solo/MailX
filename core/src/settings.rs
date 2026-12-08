@@ -1061,24 +1061,12 @@ pub enum SwipeAction {
     AiTranslate,
 }
 
-/// Keyword-based notification triage: suppress low-signal notifications on
-/// selected accounts so only interviews and human follow-ups alert.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+/// Fog-mode triage: `enabled` activates the focused Fog Home view and hides
+/// the AI assistant, Now page and translation from the UI.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct MailTriageSettings {
     pub enabled: bool,
-    pub account_ids: Vec<String>,
-    pub notify_categories: Vec<String>,
-}
-
-impl Default for MailTriageSettings {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            account_ids: Vec::new(),
-            notify_categories: vec!["interview".into(), "humanFollowup".into()],
-        }
-    }
 }
 
 /// Optional mail-workflow enhancements, independent of notification delivery.

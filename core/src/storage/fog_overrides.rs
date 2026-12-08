@@ -1,9 +1,11 @@
+use std::collections::HashMap;
+
 use chrono::{SecondsFormat, Utc};
 use rusqlite::params;
 
 use super::Storage;
-use crate::mail::fog_category::FogCategory;
 use crate::AppError;
+use crate::mail::fog_category::FogCategory;
 
 impl Storage {
     pub(crate) fn set_sender_fog_category(
@@ -29,10 +31,7 @@ impl Storage {
         Ok(())
     }
 
-    pub(crate) fn remove_sender_fog_category(
-        &mut self,
-        address: &str,
-    ) -> Result<(), AppError> {
+    pub(crate) fn remove_sender_fog_category(&mut self, address: &str) -> Result<(), AppError> {
         self.db.execute(
             "DELETE FROM sender_category_overrides WHERE address = ?1",
             [address.to_ascii_lowercase()],
@@ -40,6 +39,7 @@ impl Storage {
         Ok(())
     }
 
+    #[allow(dead_code)]
     pub(crate) fn sender_fog_category(
         &self,
         address: &str,
@@ -60,12 +60,37 @@ impl Storage {
         }))
     }
 
-    pub(crate) fn all_sender_fog_overrides(
+    pub(crate) fn classification_hints_for_ids(
         &self,
-    ) -> Result<Vec<(String, FogCategory)>, AppError> {
-        let mut stmt = self.db.prepare(
-            "SELECT address, category FROM sender_category_overrides ORDER BY address",
-        )?;
+        ids: &[String],
+    ) -> Result<HashMap<String, u32>, AppError> {
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let placeholders: String = std::iter::repeat_n("?", ids.len())
+            .collect::<Vec<_>>()
+            .join(",");
+        let sql = format!(
+            "SELECT id, COALESCE(classification_hints, 0) FROM messages WHERE id IN ({placeholders})"
+        );
+        let mut stmt = self.db.prepare(&sql)?;
+        let params: Vec<&dyn rusqlite::types::ToSql> = ids
+            .iter()
+            .map(|id| id as &dyn rusqlite::types::ToSql)
+            .collect();
+        let rows = stmt
+            .query_map(params.as_slice(), |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, u32>(1)?))
+            })?
+            .filter_map(|r| r.ok())
+            .collect();
+        Ok(rows)
+    }
+
+    pub(crate) fn all_sender_fog_overrides(&self) -> Result<Vec<(String, FogCategory)>, AppError> {
+        let mut stmt = self
+            .db
+            .prepare("SELECT address, category FROM sender_category_overrides ORDER BY address")?;
         let rows = stmt
             .query_map([], |row| {
                 let address: String = row.get(0)?;

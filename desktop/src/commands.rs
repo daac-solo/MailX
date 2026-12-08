@@ -1753,6 +1753,55 @@ pub(crate) async fn contacts_set_aggregation(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SetSenderFogCategoryArgs {
+    address: String,
+    category: mailx_core::FogCategory,
+}
+
+#[tauri::command]
+pub(crate) async fn fog_set_sender_category(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<()>, ()> {
+    let args = authorize(&window, "fog_set_sender_category")
+        .and_then(|_| parse::<SetSenderFogCategoryArgs>(request.body()));
+    Ok(respond(match args {
+        Ok(args) => {
+            state
+                .run(move |core| core.set_sender_fog_category(&args.address, args.category))
+                .await
+        }
+        Err(error) => Err(error),
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RemoveSenderFogCategoryArgs {
+    address: String,
+}
+
+#[tauri::command]
+pub(crate) async fn fog_remove_sender_category(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<()>, ()> {
+    let args = authorize(&window, "fog_remove_sender_category")
+        .and_then(|_| parse::<RemoveSenderFogCategoryArgs>(request.body()));
+    Ok(respond(match args {
+        Ok(args) => {
+            state
+                .run(move |core| core.remove_sender_fog_category(&args.address))
+                .await
+        }
+        Err(error) => Err(error),
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SelectEmailsArgs {
     query: EmailListQuery,
 }

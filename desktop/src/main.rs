@@ -440,6 +440,8 @@ fn main() {
             commands::contacts_sent_to,
             commands::contacts_set_aggregation,
             commands::contacts_suggest,
+            commands::fog_set_sender_category,
+            commands::fog_remove_sender_category,
             commands::emails_undo_archive,
             commands::emails_snooze,
             commands::emails_unsnooze,
