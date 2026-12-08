@@ -102,6 +102,8 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     setContactAggregation: vi.fn<MailxClient['setContactAggregation']>().mockResolvedValue(undefined),
     suggestContacts: vi.fn<MailxClient['suggestContacts']>().mockResolvedValue([]),
     listSentRecipients: vi.fn<MailxClient['listSentRecipients']>().mockResolvedValue([]),
+    setSenderFogCategory: vi.fn<MailxClient['setSenderFogCategory']>().mockResolvedValue(undefined),
+    removeSenderFogCategory: vi.fn<MailxClient['removeSenderFogCategory']>().mockResolvedValue(undefined),
     undoArchive: vi.fn<MailxClient['undoArchive']>().mockResolvedValue(undefined),
     snoozeEmails: vi.fn<MailxClient['snoozeEmails']>().mockResolvedValue({ processedCount: 1, changedCount: 1, undoToken: 'snooze-1', skippedIds: [] }),
     unsnoozeEmails: vi.fn<MailxClient['unsnoozeEmails']>().mockResolvedValue({ processedCount: 1, changedCount: 1, undoToken: 'unsnooze-1', skippedIds: [] }),

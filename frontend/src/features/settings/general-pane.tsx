@@ -10,9 +10,8 @@ import type { MailxClient } from '@/lib/mailx-client'
 import { errorText } from '@/i18n/errors'
 import { useLifecycle } from '@/features/lifecycle/lifecycle-context'
 import { SettingsGroup, SettingsPage, SettingsRow, SettingsSaveError, SettingsSegmentedControl } from './settings-layout'
-import { useClearDownloadDirectory, usePickDownloadDirectory, useSettings, useUpdateGeneral } from './settings-queries'
+import { useClearDownloadDirectory, usePickDownloadDirectory, useSettings, useUpdateGeneral, useUpdateMailSettings } from './settings-queries'
 import { AutostartSettings } from './autostart-settings'
-import { isFogFocusOn, setFogFocus } from '@/features/mail/fog-focus'
 
 export function GeneralPane({ client }: { client: MailxClient }) {
   const { t } = useTranslation('settings')
@@ -59,7 +58,7 @@ export function GeneralPane({ client }: { client: MailxClient }) {
           onChange={(startupView) => update.mutate({ startupView })}
         />
       </SettingsRow>
-      <FogFocusRow />
+      <FogFocusRow client={client} />
       {settings.isError && <ErrorNotice message={t('readFailed')} detail={errorText(settings.error)} actionLabel={t('retry')}
         onAction={() => void settings.refetch()} actionDisabled={settings.isFetching} />}
       <SettingsSaveError update={update} fields={['language', 'startupView']} />
@@ -134,10 +133,12 @@ export function GeneralPane({ client }: { client: MailxClient }) {
   </SettingsPage>
 }
 
-function FogFocusRow() {
+function FogFocusRow({ client }: { client: MailxClient }) {
   const { t } = useTranslation('settings')
-  const [on, setOn] = useState(isFogFocusOn)
-  const toggle = useCallback((next: boolean) => { setFogFocus(next); setOn(next) }, [])
+  const settings = useSettings(client)
+  const updateMail = useUpdateMailSettings(client)
+  const on = settings.data?.settings.mail.triage.enabled === true
+  const toggle = useCallback((next: boolean) => { updateMail.mutate({ triage: { enabled: next } }) }, [updateMail])
   return (
     <SettingsRow label={t('fogFocus')} description={t('fogFocusDescription')} htmlFor="general.fogFocus">
       <Switch id="general.fogFocus" checked={on} onCheckedChange={toggle} />

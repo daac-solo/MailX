@@ -111,6 +111,7 @@ import type {
   FlagBatchOutcome,
   ContactAggregation,
   ContactSuggestion,
+  FogCategory,
   MailOverview,
   MailOverviewQuery,
   TranslationCacheStats,
@@ -324,6 +325,10 @@ export interface MailxClient {
   suggestContacts(query: string, limit?: number): Promise<ContactSuggestion[]>
   /** Everyone you have written to (lowercased addresses, newest first, at most 5000), from mail on this device. */
   listSentRecipients(): Promise<string[]>
+  /** Override the fog category for a sender address (case-insensitive, all accounts). */
+  setSenderFogCategory(address: string, category: FogCategory): Promise<void>
+  /** Remove a manual fog category override for a sender address. */
+  removeSenderFogCategory(address: string): Promise<void>
   /** Restores only an archive operation's changes; newer changes are never overwritten. */
   undoArchive(undoToken: string): Promise<void>
   /** Snoozes inbox emails locally until `snoozedUntil`; the server is not touched. */
@@ -894,6 +899,8 @@ export function createDesktopClient(): MailxClient {
     setContactAggregation: (address, aggregated) => call<void>('contacts_set_aggregation', { address, aggregated }),
     suggestContacts: (query, limit) => call<ContactSuggestion[]>('contacts_suggest', limit === undefined ? { query } : { query, limit }),
     listSentRecipients: () => call<string[]>('contacts_sent_to', {}),
+    setSenderFogCategory: (address, category) => call<void>('fog_set_sender_category', { address, category }),
+    removeSenderFogCategory: (address) => call<void>('fog_remove_sender_category', { address }),
     undoArchive: (undoToken) => call<void>('emails_undo_archive', { undoToken }),
     snoozeEmails: (emailIds, snoozedUntil, partial = false) =>
       call<SnoozeOutcome>('emails_snooze', { emailIds, snoozedUntil, partial }),

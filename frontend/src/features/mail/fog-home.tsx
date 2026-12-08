@@ -5,6 +5,7 @@ import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
 import { ArrowDown01Icon, ArrowRight01Icon, UserMultipleIcon, BookOpen01Icon, Notification03Icon } from '@hugeicons/core-free-icons'
 import type { Account, EmailSummary, FogCategory, ListDensity, MailboxLabel, PreviewLines, WeekStartsOn } from '@/generated/accounts'
 import { ScrollArea } from '@/components/ui/scroll-area'
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from '@/components/ui/context-menu'
 import { CorrespondentsContext } from './correspondents-context'
 import { groupByFogCategory, type FogSection as FogSectionData } from './fog-category'
 import { EmailCard, type RowClick } from './email-card'
@@ -19,6 +20,14 @@ const SECTION_LABELS: Record<FogCategory, () => string> = {
   people: () => t('mail:fogPeople'),
   reading: () => t('mail:fogReading'),
   notifications: () => t('mail:fogNotifications'),
+}
+
+const MOVE_TARGETS: FogCategory[] = ['people', 'reading', 'notifications']
+
+const MOVE_LABELS: Record<FogCategory, () => string> = {
+  people: () => t('mail:fogMoveToPeople'),
+  reading: () => t('mail:fogMoveToReading'),
+  notifications: () => t('mail:fogMoveToNotifications'),
 }
 
 const FOLD_KEY = 'fog-home-fold'
@@ -52,6 +61,7 @@ type FogHomeProps = {
   onDelete?: (email: EmailSummary) => void
   onRemoveLocal?: (email: EmailSummary) => void
   canArchive?: (email: EmailSummary) => boolean
+  onMoveSender?: (address: string, category: FogCategory) => void
   onSelect: (email: EmailSummary) => void
   loading?: boolean
 }
@@ -62,7 +72,7 @@ export function FogHome(props: FogHomeProps) {
     emails, accounts, selectedId, listDensity, previewLines,
     showOfflineMarker, mailboxLabel, weekStartsOn,
     onFlag, onArchive, onSnooze, onUnsnooze, canSnooze,
-    onDelete, onRemoveLocal, canArchive, onSelect, loading,
+    onDelete, onRemoveLocal, canArchive, onMoveSender, onSelect, loading,
   } = props
 
   const correspondents = useContext(CorrespondentsContext)
@@ -122,6 +132,7 @@ export function FogHome(props: FogHomeProps) {
               onDelete={onDelete}
               onRemoveLocal={onRemoveLocal}
               canArchive={canArchive}
+              onMoveSender={onMoveSender}
               onSelectEmail={handleSelect}
             />
           ))}
@@ -131,7 +142,7 @@ export function FogHome(props: FogHomeProps) {
   )
 }
 
-function FogSection({ section, folded, onToggle, accounts, selectedId, listDensity, previewLines, showOfflineMarker, mailboxLabel, weekStartsOn, onFlag, onArchive, onSnooze, onUnsnooze, canSnooze, onDelete, onRemoveLocal, canArchive, onSelectEmail }: {
+function FogSection({ section, folded, onToggle, accounts, selectedId, listDensity, previewLines, showOfflineMarker, mailboxLabel, weekStartsOn, onFlag, onArchive, onSnooze, onUnsnooze, canSnooze, onDelete, onRemoveLocal, canArchive, onMoveSender, onSelectEmail }: {
   section: FogSectionData
   folded: boolean
   onToggle: () => void
@@ -150,6 +161,7 @@ function FogSection({ section, folded, onToggle, accounts, selectedId, listDensi
   onDelete?: FogHomeProps['onDelete']
   onRemoveLocal?: FogHomeProps['onRemoveLocal']
   canArchive?: FogHomeProps['canArchive']
+  onMoveSender?: FogHomeProps['onMoveSender']
   onSelectEmail: (email: EmailSummary) => (click: RowClick) => void
 }) {
   const { category, emails } = section
@@ -157,6 +169,12 @@ function FogSection({ section, folded, onToggle, accounts, selectedId, listDensi
   const icon = SECTION_ICONS[category]
   const label = SECTION_LABELS[category]()
   const sectionRef = useRef<HTMLDivElement>(null)
+  const [collapsing, setCollapsing] = useState<Set<string>>(() => new Set())
+
+  const collapseRow = useCallback((emailId: string, then: () => void) => {
+    setCollapsing((prev) => new Set(prev).add(emailId))
+    setTimeout(then, 280)
+  }, [])
 
   return (
     <div ref={sectionRef} role="listitem">
@@ -184,31 +202,64 @@ function FogSection({ section, folded, onToggle, accounts, selectedId, listDensi
       {!folded && emails.length > 0 && (
         <div role="list" className="animate-[fog-section-unfold] [animation-duration:var(--motion-panel)]">
           {emails.map((email, i) => (
-            <EmailCard
+            <div
               key={email.id}
-              email={email}
-              sentView={false}
-              account={accounts?.find((a) => a.id === email.accountId) ?? null}
-              selected={email.id === selectedId}
-              listDensity={listDensity}
-              previewLines={previewLines}
-              showOfflineMarker={showOfflineMarker}
-              mailboxLabel={mailboxLabel}
-              weekStartsOn={weekStartsOn}
-              index={i}
-              count={emails.length}
-              style={{}}
-              ref={undefined as unknown as React.Ref<HTMLDivElement>}
-              onFlag={onFlag}
-              onArchive={onArchive}
-              onSnooze={onSnooze}
-              onUnsnooze={onUnsnooze}
-              canSnooze={canSnooze}
-              onDelete={onDelete}
-              onRemoveLocal={onRemoveLocal}
-              canArchive={canArchive}
-              onSelect={onSelectEmail(email)}
-            />
+              className={collapsing.has(email.id) ? 'fog-row-collapse' : undefined}
+            >
+            <ContextMenu>
+              <ContextMenuTrigger>
+                <EmailCard
+                  email={email}
+                  sentView={false}
+                  account={accounts?.find((a) => a.id === email.accountId) ?? null}
+                  selected={email.id === selectedId}
+                  listDensity={listDensity}
+                  previewLines={previewLines}
+                  showOfflineMarker={showOfflineMarker}
+                  mailboxLabel={mailboxLabel}
+                  weekStartsOn={weekStartsOn}
+                  index={i}
+                  count={emails.length}
+                  style={{}}
+                  ref={undefined as unknown as React.Ref<HTMLDivElement>}
+                  onFlag={onFlag}
+                  onArchive={onArchive ? (e, a) => {
+                    if (a && !collapsing.has(e.id)) collapseRow(e.id, () => onArchive(e, a))
+                    else onArchive(e, a)
+                  } : undefined}
+                  onSnooze={onSnooze ? (e, until) => {
+                    if (!collapsing.has(e.id)) collapseRow(e.id, () => onSnooze(e, until))
+                    else onSnooze(e, until)
+                  } : undefined}
+                  onUnsnooze={onUnsnooze}
+                  canSnooze={canSnooze}
+                  onDelete={onDelete ? (e) => {
+                    if (!collapsing.has(e.id)) collapseRow(e.id, () => onDelete(e))
+                    else onDelete(e)
+                  } : undefined}
+                  onRemoveLocal={onRemoveLocal}
+                  canArchive={canArchive}
+                  onSelect={onSelectEmail(email)}
+                />
+              </ContextMenuTrigger>
+              {onMoveSender && (
+                <ContextMenuContent>
+                  <div className="px-2 py-1 text-xs text-muted-foreground">{t('mail:fogMoveSender')}</div>
+                  <ContextMenuSeparator />
+                  {MOVE_TARGETS.map((target) => (
+                    <ContextMenuItem
+                      key={target}
+                      onClick={() => onMoveSender(email.from.address, target)}
+                    >
+                      <HugeiconsIcon icon={SECTION_ICONS[target]} className="size-3.5" />
+                      {MOVE_LABELS[target]()}
+                      {category === target && <span className="ml-auto text-xs text-muted-foreground">✓</span>}
+                    </ContextMenuItem>
+                  ))}
+                </ContextMenuContent>
+              )}
+            </ContextMenu>
+            </div>
           ))}
         </div>
       )}

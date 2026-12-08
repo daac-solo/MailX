@@ -8,6 +8,6 @@ export const DEFAULT_MAIL_SETTINGS: MailSettings = {
   swipeLeft: 'archive',
   swipeRight: 'read',
   autoMarkAsRead: true,
-  triage: { enabled: false, accountIds: [], notifyCategories: [] },
+  triage: { enabled: false },
   markReadOnArchiveOrDelete: false,
 }

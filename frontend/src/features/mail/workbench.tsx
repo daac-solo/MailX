@@ -73,7 +73,6 @@ import { useContactAggregation } from './use-contact-aggregation'
 import { CorrespondentsProvider } from './correspondents'
 import { useMailStateChanges } from './use-mail-state-changes'
 import { FogHome } from './fog-home'
-import { isFogFocusOn } from './fog-focus'
 import { ReaderAddons, ReaderAddonSources } from './reader-addons'
 import { NO_VERIFICATION_CODES, useReaderAddonSlots } from './reader-addon-slots'
 import { isMailView } from './mailbox'
@@ -195,7 +194,6 @@ export function Workbench({ client }: { client: MailxClient }) {
   const [restoreScroll, setRestoreScroll] = useState(0)
   const trackScroll = useCallback((offset: number) => { liveScroll.current = offset }, [])
   const reducedMotion = usePrefersReducedMotion()
-  const [fogFocus] = useState(isFogFocusOn)
   // The draft or outbox item shown in the reader while those views are open.
   const [draftChoice, setDraftChoice] = useState<string | null>(null)
   const [outboxChoice, setOutboxChoice] = useState<string | null>(null)
@@ -211,6 +209,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     },
   })
   const settingsQuery = useSettings(client)
+  const fogFocus = settingsQuery.data?.settings.mail.triage.enabled === true
   const updateAppearance = useUpdateAppearance(client)
   // The startup view applies once, when the settings first arrive, and never over a
   // view the user already picked (any pick is a new object) or a message already opened.
@@ -1210,6 +1209,7 @@ export function Workbench({ client }: { client: MailxClient }) {
       case 'archive':
         if (!canArchive(summary, folders)) return false
         advance()
+        if (fogFocus && !summary.archived && !summary.isRead) void setFlag(summary, 'read', true)
         void archiveEmail(summary, !summary.archived)
         return true
       case 'snooze':
@@ -1694,13 +1694,21 @@ export function Workbench({ client }: { client: MailxClient }) {
               mailboxLabel={mailboxLabel}
               weekStartsOn={weekStartsOn}
               onFlag={(email, flag, wanted) => void setFlag(email, flag, wanted)}
-              onArchive={(email, archive) => void archiveEmail(email, archive)}
+              onArchive={(email, archive) => {
+                if (archive && !email.isRead) void setFlag(email, 'read', true)
+                void archiveEmail(email, archive)
+              }}
               onSnooze={handleSnoozeOne}
               onUnsnooze={handleUnsnoozeOne}
               canSnooze={(email) => canSnoozeEmail(email, folders)}
               onDelete={deleteEmail.request}
               onRemoveLocal={requestRemoveLocal}
               canArchive={(email) => canArchive(email, folders)}
+              onMoveSender={(address, category) => {
+                void client.setSenderFogCategory(address, category).then(() => {
+                  void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
+                })
+              }}
               onSelect={openEmail}
               loading={treeLoading || list.isPending}
             />
@@ -2027,7 +2035,7 @@ export function Workbench({ client }: { client: MailxClient }) {
 /** Entering a contact slides the list in from the right, coming back from the left. */
 function listSlideClass(slide: 'forward' | 'back') {
   return cn(
-    'animate-in fade-in-0 duration-200 ease-out',
+    'animate-in fade-in-0 duration-[var(--motion-normal)] ease-[var(--ease-glide)]',
     slide === 'forward' ? 'slide-in-from-right-6' : 'slide-in-from-left-6',
   )
 }

@@ -34,6 +34,7 @@ import type {
   EmailDetail,
   EmailPreviews,
   EmailSummary,
+  FogCategory,
   Folder,
   FolderRole,
   MailAddress,
@@ -184,7 +185,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           ['appearance', 'security', 'layout', 'notifications', 'compose'].every((key) =>
             typeof value.settings[key as keyof typeof value.settings] === 'object')) {
         // Like the core, fields a stored copy lacks (saved by an older preview) take their defaults.
-        settings = { ...value, settings: { ...value.settings, mail: { autoCopyVerificationCodes: value.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: value.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: value.settings.mail?.syncWindow ?? 'days30', detectActionItems: value.settings.mail?.detectActionItems !== false, swipeLeft: value.settings.mail?.swipeLeft ?? 'archive', swipeRight: value.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: value.settings.mail?.autoMarkAsRead !== false, triage: value.settings.mail?.triage ?? { enabled: false, accountIds: [], notifyCategories: [] }, markReadOnArchiveOrDelete: value.settings.mail?.markReadOnArchiveOrDelete === true }, translation: value.settings.translation ?? settings.settings.translation,
+        settings = { ...value, settings: { ...value.settings, mail: { autoCopyVerificationCodes: value.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: value.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: value.settings.mail?.syncWindow ?? 'days30', detectActionItems: value.settings.mail?.detectActionItems !== false, swipeLeft: value.settings.mail?.swipeLeft ?? 'archive', swipeRight: value.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: value.settings.mail?.autoMarkAsRead !== false, triage: value.settings.mail?.triage ?? { enabled: false }, markReadOnArchiveOrDelete: value.settings.mail?.markReadOnArchiveOrDelete === true }, translation: value.settings.translation ?? settings.settings.translation,
           assistant: { ...settings.settings.assistant, ...value.settings.assistant },
           now: { ...DEFAULT_NOW, ...value.settings.now },
           layout: { ...DEFAULT_LAYOUT, ...value.settings.layout,
@@ -1297,6 +1298,8 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       }
       return [...seen].filter(Boolean)
     },
+    async setSenderFogCategory() { /* mock no-op */ },
+    async removeSenderFogCategory() { /* mock no-op */ },
     async getMailOverview(query) {
       // Same scope rules as the core (app/overview.rs): inbox mail that is not
       // archived; starred unread outside junk and trash.
@@ -2503,7 +2506,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           const next = JSON.parse(event.newValue) as typeof settings
           if (typeof next.revision === 'number' && next.revision > settings.revision &&
               (next.effectiveLocale === 'en' || next.effectiveLocale === 'zh-CN') && next.settings?.general) {
-            settings = { ...next, settings: { ...next.settings, mail: { autoCopyVerificationCodes: next.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: next.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: next.settings.mail?.syncWindow ?? 'days30', detectActionItems: next.settings.mail?.detectActionItems !== false, swipeLeft: next.settings.mail?.swipeLeft ?? 'archive', swipeRight: next.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: next.settings.mail?.autoMarkAsRead !== false, triage: next.settings.mail?.triage ?? { enabled: false, accountIds: [], notifyCategories: [] }, markReadOnArchiveOrDelete: next.settings.mail?.markReadOnArchiveOrDelete === true }, now: { ...DEFAULT_NOW, ...next.settings.now } } }
+            settings = { ...next, settings: { ...next.settings, mail: { autoCopyVerificationCodes: next.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: next.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: next.settings.mail?.syncWindow ?? 'days30', detectActionItems: next.settings.mail?.detectActionItems !== false, swipeLeft: next.settings.mail?.swipeLeft ?? 'archive', swipeRight: next.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: next.settings.mail?.autoMarkAsRead !== false, triage: next.settings.mail?.triage ?? { enabled: false }, markReadOnArchiveOrDelete: next.settings.mail?.markReadOnArchiveOrDelete === true }, now: { ...DEFAULT_NOW, ...next.settings.now } } }
             listener({ revision: settings.revision })
           }
         } catch { /* Ignore an invalid preview cache. */ }
@@ -2903,6 +2906,8 @@ export type Seed = {
   verificationCode?: string
   /** Header only, like mail that just arrived: no preview and no body until something fetches it. */
   unfetched?: boolean
+  /** Fog mode classification override for this seed. */
+  fogCategory?: FogCategory
 }
 
 const ME_WORK = { name: '林伟', address: 'lin.wei@example.com' }
@@ -2950,11 +2955,12 @@ const DEFAULT_SEEDS: Seed[] = [
   },
   {
     account: WORK,
-    from: { name: '运维通知', address: 'ops@example.com' },
+    from: { name: '运维通知', address: 'ops-noreply@example.com' },
     subject: '周六凌晨数据库维护窗口',
     text: '本周六 02:00–04:00 将对主数据库进行版本升级，期间内部系统只读。请提前安排好需要写入的任务。',
     hoursAgo: 9,
     read: true,
+    fogCategory: 'notifications',
   },
   {
     account: WORK,
@@ -3015,6 +3021,7 @@ const DEFAULT_SEEDS: Seed[] = [
     text: '年度体检预约通道已开放，请在 11 月 15 日前完成预约。',
     hoursAgo: 240,
     read: true,
+    fogCategory: 'notifications',
   },
   {
     account: PERSONAL,
@@ -3047,6 +3054,7 @@ const DEFAULT_SEEDS: Seed[] = [
     text: '本月候选书目：《三体》《置身事内》《人类简史》。点击下面的链接投票，周日截止。',
     hoursAgo: 30,
     read: true,
+    fogCategory: 'reading',
   },
   {
     account: PERSONAL,
@@ -3064,6 +3072,7 @@ const DEFAULT_SEEDS: Seed[] = [
     hoursAgo: 80,
     read: true,
     starred: true,
+    fogCategory: 'notifications',
   },
   // A conversation in the work account: two messages from the owner sit among the replies.
   {
@@ -3134,6 +3143,7 @@ const DEFAULT_SEEDS: Seed[] = [
     verificationCode: '706152',
     unfetched: true,
     hoursAgo: 0.2,
+    fogCategory: 'notifications',
   },
   // Older mail over the last two weeks, so the Now page has a believable
   // activity chart and a few people you write to.
@@ -3214,6 +3224,13 @@ function showcaseDataset(): MockDataset {
 // Relative to load time so the list always looks recent.
 const BASE_TIME = Date.now()
 
+function mockFogCategory(address: string): FogCategory {
+  const lower = address.toLowerCase()
+  if (/noreply|no-reply|notification|alert|system|mailer/.test(lower)) return 'notifications'
+  if (/newsletter|digest|updates|marketing|promo/.test(lower)) return 'reading'
+  return 'people'
+}
+
 function buildEmails({ seeds, me: addresses, htmlFirst, lazyPreviews }: MockDataset): EmailDetail[] {
   return seeds.map((seed, index) => {
     const id = `mock-email-${index + 1}`
@@ -3242,6 +3259,7 @@ function buildEmails({ seeds, me: addresses, htmlFirst, lazyPreviews }: MockData
       pendingChanges: false,
       matchSnippet: null,
       senderGroup: null,
+      fogCategory: seed.fogCategory ?? mockFogCategory(seed.from.address),
     }
     return {
       summary,

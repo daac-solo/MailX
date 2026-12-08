@@ -592,6 +592,8 @@ export function createHttpClient(): MailxClient {
     selectEmails: (query) => rpc<EmailSelection>('emails_select', { query }),
     listContactAggregations: () => rpc<ContactAggregation[]>('contacts_list_aggregations'),
     listSentRecipients: () => rpc<string[]>('contacts_sent_to'),
+    setSenderFogCategory: (address, category) => rpc<void>('fog_set_sender_category', { address, category }),
+    removeSenderFogCategory: (address) => rpc<void>('fog_remove_sender_category', { address }),
     setContactAggregation: (address, aggregated) => rpc<void>('contacts_set_aggregation', { address, aggregated }),
     suggestContacts: (query, limit) =>
       rpc<ContactSuggestion[]>('contacts_suggest', limit === undefined ? { query } : { query, limit }),
