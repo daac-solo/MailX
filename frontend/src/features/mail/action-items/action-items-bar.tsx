@@ -104,7 +104,7 @@ export function ActionItemsBar({
         aria-hidden
         className={cn(
           'ai-glow absolute -inset-0.5 -z-10 rounded-[inherit] opacity-0 transition-opacity',
-          reduced ? 'duration-100' : 'duration-300',
+          reduced ? 'duration-[var(--motion-quick)]' : 'duration-[var(--motion-panel)]',
           glow && 'opacity-[0.28]',
         )}
       />

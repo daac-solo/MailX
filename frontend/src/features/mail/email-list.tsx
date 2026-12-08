@@ -249,7 +249,7 @@ function EmailRows({ swipe, moving, contact, initialScrollTop, onScrollOffset, o
     // Nothing for the first moments: local data usually arrives before a
     // placeholder would be worth showing, and a flash is worse than a blink of blank.
     return showSkeleton ? (
-      <div className={cn('flex animate-in flex-col px-3 pt-3 duration-150 fade-in-0', metrics.skeletonGap)} role="status" aria-label={t('mail:loadingMail')}>
+      <div className={cn('flex animate-in flex-col px-3 pt-3 duration-[var(--motion-fast)] fade-in-0', metrics.skeletonGap)} role="status" aria-label={t('mail:loadingMail')}>
         {Array.from({ length: 6 }, (_, index) => (
           <Skeleton key={index} className={cn('w-full', metrics.skeletonHeight)} />
         ))}
@@ -706,7 +706,7 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
           aria-busy={stale || undefined}
           style={{ height: virtualizer.getTotalSize() }}
           className={cn(
-            'relative px-3 transition-opacity duration-150',
+            'relative px-3 transition-opacity duration-[var(--motion-fast)]',
             stale && 'pointer-events-none opacity-50',
           )}
           onMouseMove={(event) => {

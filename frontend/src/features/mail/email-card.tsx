@@ -274,7 +274,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
     clearArmTimer()
   }, [])
   const actionVisibility = cn(
-    'transition-opacity duration-150 ease-out motion-reduce:transition-none',
+    'transition-opacity duration-[var(--motion-fast)] ease-[var(--ease-glide)] motion-reduce:transition-none',
     actionsVisible ? 'opacity-100' : 'opacity-0',
   )
   const starButton = (
@@ -522,7 +522,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
               aria-label={t('mail:mailboxLabel', { name: mailboxName })}
               title={mailboxName}
               className={cn(
-                'row-backing pointer-events-none absolute -right-1 -bottom-1 inline-flex items-center justify-center rounded-full p-px transition-opacity duration-150 motion-reduce:transition-none',
+                'row-backing pointer-events-none absolute -right-1 -bottom-1 inline-flex items-center justify-center rounded-full p-px transition-opacity duration-[var(--motion-fast)] motion-reduce:transition-none',
                 selectionMode && picked ? 'opacity-0' : avatarSelectable && 'group-hover/avatar-slot:opacity-0',
               )}
             >
@@ -621,7 +621,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
             title={formatFullTime(snoozedView && email.snoozedUntil ? email.snoozedUntil : email.receivedAt)}
             aria-hidden={hideTime || undefined}
             className={cn(
-              'row-backing row-time pointer-events-none relative flex h-full shrink-0 items-center gap-1 pl-1.5 text-xs tabular-nums transition-opacity duration-150 ease-out motion-reduce:transition-none',
+              'row-backing row-time pointer-events-none relative flex h-full shrink-0 items-center gap-1 pl-1.5 text-xs tabular-nums transition-opacity duration-[var(--motion-fast)] ease-[var(--ease-glide)] motion-reduce:transition-none',
               hideTime ? 'opacity-0' : 'opacity-100',
               snoozedView && email.snoozedUntil ? 'text-primary' : selected ? 'text-foreground' : 'text-muted-foreground',
             )}

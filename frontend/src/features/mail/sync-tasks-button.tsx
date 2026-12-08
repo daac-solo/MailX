@@ -133,7 +133,7 @@ export function SyncTasksButton({
                   strokeDasharray={RING_CIRCUMFERENCE}
                   strokeDashoffset={offset}
                   transform="rotate(-90 10 10)"
-                  className="stroke-primary transition-[stroke-dashoffset] duration-300"
+                  className="stroke-primary transition-[stroke-dashoffset] duration-[var(--motion-panel)]"
                 />
                 <path
                   d="M10 6.5v5m0 0-2-2m2 2 2-2"
@@ -249,7 +249,7 @@ export function SyncTasksButton({
                   {ratio !== null && (
                     <div className="h-1 w-full overflow-hidden rounded-full bg-muted">
                       <div
-                        className="h-full rounded-full bg-primary transition-[width] duration-300"
+                        className="h-full rounded-full bg-primary transition-[width] duration-[var(--motion-panel)]"
                         style={{ width: `${ratio}%` }}
                       />
                     </div>

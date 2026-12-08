@@ -184,7 +184,7 @@ describe('the slide between a list and a contact', () => {
     await setup()
     expect(pane().className).not.toContain('animate-in')
     await enterContact()
-    expect(pane()).toHaveClass('animate-in', 'fade-in-0', 'duration-200', 'slide-in-from-right-6')
+    expect(pane()).toHaveClass('animate-in', 'fade-in-0', 'duration-[var(--motion-normal)]', 'slide-in-from-right-6')
     await userEvent.click(screen.getByRole('button', { name: '返回全部收件箱' }))
     await waitFor(() => expect(rows()).toHaveLength(4))
     expect(pane()).toHaveClass('animate-in', 'slide-in-from-left-6')

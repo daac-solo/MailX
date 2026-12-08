@@ -257,9 +257,9 @@ export function SummaryCard({ summary, client, onAsk, onOpenSettings }: {
   }
 
   return (
-    <section aria-label={t('mail:summaryCardLabel')} aria-busy={working || undefined} className="relative isolate w-full shrink-0 animate-in rounded-lg text-sm duration-200 fade-in-0 slide-in-from-top-1">
+    <section aria-label={t('mail:summaryCardLabel')} aria-busy={working || undefined} className="relative isolate w-full shrink-0 animate-in rounded-lg text-sm duration-[var(--motion-normal)] fade-in-0 slide-in-from-top-1">
       {/* The chat input's treatment: a faint glow behind while writing, and the AI gradient edge, drifting while writing. */}
-      <div aria-hidden className={cn('ai-glow absolute -inset-0.5 -z-10 rounded-[inherit] opacity-0 transition-opacity', reduced ? 'duration-100' : 'duration-150', working && 'opacity-[0.28]')} />
+      <div aria-hidden className={cn('ai-glow absolute -inset-0.5 -z-10 rounded-[inherit] opacity-0 transition-opacity', reduced ? 'duration-[var(--motion-quick)]' : 'duration-[var(--motion-fast)]', working && 'opacity-[0.28]')} />
       <div className="relative rounded-[inherit] bg-muted px-3 py-2">
       <div className="flex h-6 items-center gap-1.5 text-xs">
         {phase === 'done' ? <AiGeneratedMark at={summary.at} /> : <AiMark />}
