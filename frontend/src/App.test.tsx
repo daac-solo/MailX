@@ -16,7 +16,15 @@ describe('the real window trees', () => {
     // A regression guard: the updater provider must enclose the startup gate,
     // or `useUpdater` in the About section throws as soon as Settings opens.
     render(<App />)
-    await userEvent.click(await screen.findByRole('button', { name: matcher('设置', 'Settings') }, { timeout: 5000 }))
+    // In fog mode the Settings button is inside a dropdown, not a standalone button.
+    const directBtn = await screen.findByRole('button', { name: matcher('设置', 'Settings') }, { timeout: 5000 }).catch(() => null)
+    if (directBtn) {
+      await userEvent.click(directBtn)
+    } else {
+      const trigger = await screen.findByRole('button', { name: /工作邮箱|Account/ }, { timeout: 2000 })
+      await userEvent.click(trigger)
+      await userEvent.click(await screen.findByRole('menuitem', { name: matcher('设置', 'Settings') }))
+    }
     // Toasts also have a dialog role; wait for the named settings dialog.
     const dialog = await screen.findByRole('dialog', { name: matcher('设置', 'Settings') })
     await userEvent.click(within(dialog).getByRole('button', { name: matcher('关于', 'About') }))
