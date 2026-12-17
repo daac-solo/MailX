@@ -1080,9 +1080,6 @@
   "webMcpOAuthNeverUsed": "尚未使用",
   "webMcpOAuthRevoke": "吊销",
   "webMcpOAuthNeedRedirect": "请填写客户端名称与有效的回调 URL",
-
-  "fogFocus": "专注模式",
-  "fogFocusDescription": "隐藏「此刻」页面、AI 助手、翻译和模板入口，让界面专注于邮件处理。",
   "priorityOnlyNotifications": "仅优先发件人发送通知",
   "priorityOnlyNotificationsHint": "开启后，只有来自优先发件人的新邮件才会触发通知和验证码自动复制",
   "contactsBlockedTitle": "已屏蔽发件人",
@@ -1499,5 +1496,7 @@
   "openpgpLookupVerify": "依赖这个公钥之前，请与联系人核对指纹。",
   "openpgpLookupImported": "已导入公钥",
   "openpgpLookupImport": "导入",
-  "openpgpLookupSearch": "搜索"
+  "openpgpLookupSearch": "搜索",
+  "fogFocus": "雾化聚焦",
+  "fogFocusDescription": "安静的编辑式视图，将邮件分为来信、阅读和通知"
 }

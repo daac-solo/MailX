@@ -1090,9 +1090,6 @@
   "webMcpOAuthNeverUsed": "Never used",
   "webMcpOAuthRevoke": "Revoke",
   "webMcpOAuthNeedRedirect": "Enter both a client name and a valid redirect URL",
-
-  "fogFocus": "Focus mode",
-  "fogFocusDescription": "Hide the Now page, AI assistant, translation and templates to keep the interface focused on mail.",
   "priorityOnlyNotifications": "Notify only for priority senders",
   "priorityOnlyNotificationsHint": "Only mail from priority senders sends notifications or triggers automatic code copying",
   "contactsBlockedTitle": "Blocked senders",
@@ -1514,5 +1511,7 @@
   "openpgpLookupVerify": "Compare the fingerprint with your contact before relying on it.",
   "openpgpLookupImported": "Key imported",
   "openpgpLookupImport": "Import",
-  "openpgpLookupSearch": "Search"
+  "openpgpLookupSearch": "Search",
+  "fogFocus": "Fog focus",
+  "fogFocusDescription": "Calm editorial view that sorts mail into Letters, Reading, and Notifications"
 }
