@@ -2438,7 +2438,7 @@ function shortName(name: string): string {
   return name.split(/\s+/)[0]
 }
 
-function FogSidebar({ accounts, folders, mailbox, onSelect, onOpenAccounts, onOpenSettings, onCompose: compose }: MailSidebarProps) {
+function FogSidebar({ accounts, folders, mailbox, onSelect, onOpenAccounts, onOpenSettings, onCompose: compose, onSearch }: MailSidebarProps) {
   useTranslation()
   const inboxes = folders.filter((folder) => folder.selectable && folder.role === 'inbox')
   const inboxUnread = inboxes.reduce((total, folder) => total + folder.unreadCount, 0)
@@ -2477,7 +2477,7 @@ function FogSidebar({ accounts, folders, mailbox, onSelect, onOpenAccounts, onOp
         <button type="button" onClick={() => compose()} className="flex size-9 items-center justify-center rounded-full bg-white/60 text-foreground/70 shadow-sm backdrop-blur transition-colors hover:bg-white/80 dark:bg-white/10 dark:hover:bg-white/15" title={t('mail:composeShortcut', { shortcut: COMPOSE_SHORTCUT })}>
           <svg viewBox="0 0 18 18" fill="none" className="size-4"><path d="M2 13.5V16h2.5L13.1 7.4 10.6 4.9 2 13.5ZM15.7 4.8a.7.7 0 0 0 0-1L14.2 2.3a.7.7 0 0 0-1 0l-1.2 1.2 2.5 2.5 1.2-1.2Z" fill="currentColor" /></svg>
         </button>
-        <button type="button" className="flex size-9 items-center justify-center rounded-full bg-white/60 text-foreground/70 shadow-sm backdrop-blur transition-colors hover:bg-white/80 dark:bg-white/10 dark:hover:bg-white/15">
+        <button type="button" onClick={onSearch} className="flex size-9 items-center justify-center rounded-full bg-white/60 text-foreground/70 shadow-sm backdrop-blur transition-colors hover:bg-white/80 dark:bg-white/10 dark:hover:bg-white/15">
           <svg viewBox="0 0 18 18" fill="none" className="size-4"><circle cx="8" cy="8" r="5.5" stroke="currentColor" strokeWidth="1.5" /><path d="M12.5 12.5 16 16" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>
         </button>
       </div>

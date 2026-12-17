@@ -2521,6 +2521,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     onMarkScopeRead: requestScopedMarkRead,
     hideNow: fogFocus,
     fogMode: fogFocus,
+    onSearch: () => setPaletteOpen(true),
     tags: mailTags.tags,
     onCreateTag: mailTags.createTag,
     onUpdateTag: mailTags.updateTag,

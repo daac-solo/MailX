@@ -61,6 +61,8 @@ export type MailSidebarProps = {
   hideNow?: boolean
   /** Fog design language: replaces the standard sidebar with the focused navigation. */
   fogMode?: boolean
+  /** Opens the search / command palette. */
+  onSearch?: () => void
   /** Local user tags; the sidebar group stays hidden until at least one tag exists. */
   tags?: MailTag[]
   onCreateTag?: (request: CreateMailTagRequest) => Promise<MailTag>
