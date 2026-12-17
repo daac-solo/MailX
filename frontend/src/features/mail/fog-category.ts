@@ -1,14 +1,14 @@
-import type { EmailSummary, FogCategory } from '@/generated/accounts'
+import type { EmailSummary } from '@/generated/accounts'
 import { isAutomatedSender } from './classify-sender'
 
+export type FogCategory = 'people' | 'reading' | 'notifications'
+
 /**
- * Assigns a fog category to an email. Uses the backend `fogCategory` when
- * available (from header hints + overrides), otherwise falls back to the
- * address heuristic. `correspondents` is the set of lowercased addresses the
- * user has written to, used to promote senders to `people`.
+ * Assigns a fog category to an email based on address heuristics.
+ * `correspondents` is the set of lowercased addresses the user has written to,
+ * used to promote senders to `people`.
  */
 export function fogCategoryOf(email: EmailSummary, correspondents: ReadonlySet<string>): FogCategory {
-  if (email.fogCategory) return email.fogCategory
   if (isAutomatedSender(email.from.address)) return 'notifications'
   const address = email.from.address.trim().toLowerCase()
   if (correspondents.has(address)) return 'people'

@@ -12,6 +12,9 @@ use crate::{
     storage::contacts::{CandidateFilter, ContactStats},
 };
 
+/// The most correspondents [`AccountService::sent_recipient_addresses`] returns.
+pub const SENT_RECIPIENT_LIMIT: u32 = 5_000;
+
 /// Suggestions returned when the caller names no limit.
 pub const DEFAULT_CONTACT_SUGGESTIONS: u32 = 8;
 /// Most suggestions one query may ask for.
@@ -177,6 +180,24 @@ fn is_relay_address_with_distinct_name(address: &str, sender_name: Option<&str>)
 }
 
 impl AccountService {
+    pub fn sent_recipient_addresses(&self) -> Result<Vec<String>, AppError> {
+        self.storage.sent_recipient_addresses(SENT_RECIPIENT_LIMIT)
+    }
+
+    pub fn set_sender_fog_category(
+        &mut self,
+        address: &str,
+        category: crate::FogCategory,
+    ) -> Result<(), AppError> {
+        let address = normalize_sender_address(address, "address")?;
+        self.storage.set_sender_fog_category(&address, category)
+    }
+
+    pub fn remove_sender_fog_category(&mut self, address: &str) -> Result<(), AppError> {
+        let address = normalize_sender_address(address, "address")?;
+        self.storage.remove_sender_fog_category(&address)
+    }
+
     pub fn list_contact_aggregations(&self) -> Result<Vec<ContactAggregation>, AppError> {
         self.storage.list_contact_aggregations()
     }

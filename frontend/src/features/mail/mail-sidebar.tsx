@@ -1,7 +1,7 @@
 import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
 import { errorText } from '@/i18n/errors'
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { DragDropProvider, useDragDropMonitor, useDroppable } from '@dnd-kit/react'
 import { isSortable, useSortable } from '@dnd-kit/react/sortable'
 import { OptimisticSortingPlugin } from '@dnd-kit/dom/sortable'
@@ -139,8 +139,8 @@ function specialRoleLabel(role: SpecialRoleOption): string {
 }
 
 export function MailSidebar(props: MailSidebarProps) {
-  if (props.fogMode) return <FogSidebar {...props} />
   const { hasProvider } = useMailDnd()
+  if (props.fogMode) return <FogSidebar {...props} />
   if (hasProvider) {
     return <MailSidebarInner {...props} />
   }

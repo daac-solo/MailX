@@ -39,7 +39,6 @@ import type {
   EmailDetail,
   EmailPreviews,
   EmailSummary,
-  FogCategory,
   EmailUnsubscribe,
   Folder,
   FolderRole,
@@ -4533,8 +4532,6 @@ export type Seed = {
   verificationCode?: string
   /** Header only, like mail that just arrived: no preview and no body until something fetches it. */
   unfetched?: boolean
-  /** Fog mode classification override for this seed. */
-  fogCategory?: FogCategory
 }
 
 const ME_WORK = { name: '林伟', address: 'lin.wei@example.com' }
@@ -4587,7 +4584,6 @@ const DEFAULT_SEEDS: Seed[] = [
     text: '本周六 02:00–04:00 将对主数据库进行版本升级，期间内部系统只读。请提前安排好需要写入的任务。',
     hoursAgo: 9,
     read: true,
-    fogCategory: 'notifications',
   },
   {
     account: WORK,
@@ -4648,7 +4644,6 @@ const DEFAULT_SEEDS: Seed[] = [
     text: '年度体检预约通道已开放，请在 11 月 15 日前完成预约。',
     hoursAgo: 240,
     read: true,
-    fogCategory: 'notifications',
   },
   {
     account: PERSONAL,
@@ -4681,7 +4676,6 @@ const DEFAULT_SEEDS: Seed[] = [
     text: '本月候选书目：《三体》《置身事内》《人类简史》。点击下面的链接投票，周日截止。',
     hoursAgo: 30,
     read: true,
-    fogCategory: 'reading',
   },
   {
     account: PERSONAL,
@@ -4699,7 +4693,6 @@ const DEFAULT_SEEDS: Seed[] = [
     hoursAgo: 80,
     read: true,
     starred: true,
-    fogCategory: 'notifications',
   },
   // A conversation in the work account: two messages from the owner sit among the replies.
   {
@@ -4770,7 +4763,6 @@ const DEFAULT_SEEDS: Seed[] = [
     verificationCode: '706152',
     unfetched: true,
     hoursAgo: 0.2,
-    fogCategory: 'notifications',
   },
   // Older mail over the last two weeks, so the Now page has a believable
   // activity chart and a few people you write to.
@@ -4851,13 +4843,6 @@ function showcaseDataset(): MockDataset {
 // Relative to load time so the list always looks recent.
 const BASE_TIME = Date.now()
 
-function mockFogCategory(address: string): FogCategory {
-  const lower = address.toLowerCase()
-  if (/noreply|no-reply|notification|alert|system|mailer/.test(lower)) return 'notifications'
-  if (/newsletter|digest|updates|marketing|promo/.test(lower)) return 'reading'
-  return 'people'
-}
-
 function buildEmails({ seeds, me: addresses, htmlFirst, lazyPreviews }: MockDataset): EmailDetail[] {
   return seeds.map((seed, index) => {
     const id = `mock-email-${index + 1}`
@@ -4886,7 +4871,6 @@ function buildEmails({ seeds, me: addresses, htmlFirst, lazyPreviews }: MockData
       pendingChanges: false,
       matchSnippet: null,
       senderGroup: null,
-      fogCategory: seed.fogCategory ?? mockFogCategory(seed.from.address),
       isPriority: false,
       isBlocked: false,
     }

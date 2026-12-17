@@ -276,7 +276,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     },
   })
   const settingsQuery = useSettings(client)
-  const fogFocus = settingsQuery.data?.settings.mail.triage?.enabled === true
+  const fogFocus = settingsQuery.data?.settings.mail.focusedInbox === true
   const { mutateAsync: saveProfiles, isPending: savingProfiles } = useUpdateProfiles(client)
   const savedProfiles = settingsQuery.data?.settings.profiles?.profiles ?? NO_PROFILES
   const profileSlots = settingsQuery.data?.settings.profiles?.shortcutSlots ?? NO_IDS
@@ -359,7 +359,6 @@ export function Workbench({ client }: { client: MailxClient }) {
   }
   const accountOrder = settingsQuery.data?.settings.layout.accountOrder
   const displayAccounts = useMemo(() => sortAccountsForDisplay(accounts, accountOrder ?? []), [accounts, accountOrder])
-  const userAddresses = useMemo(() => new Set(accounts.map((a) => a.emailAddress.toLowerCase())), [accounts])
   const folders = useMemo(() => tree.data?.folders ?? [], [tree.data])
 
   const remoteAccounts = useMemo(() => displayAccounts.filter((account) => account.authentication.kind !== 'local'), [displayAccounts])
@@ -1813,7 +1812,7 @@ export function Workbench({ client }: { client: MailxClient }) {
       const state = selectionState
       if (state.none) return false
       if (id === 'archive' && !state.archiveBlocked) selectionActions.onArchive()
-      else if ((id === 'snooze' || id === 'later') && !state.snoozeBlocked) {
+      else if (id === 'snooze' && !state.snoozeBlocked) {
         if (selectionActions.snoozeMode === 'unsnooze') {
           selectionActions.onUnsnooze?.()
         } else {
@@ -1877,7 +1876,6 @@ export function Workbench({ client }: { client: MailxClient }) {
         void archiveEmail(summary, !summary.archived)
         return true
       case 'snooze':
-      case 'later':
         if (!canSnoozeEmail(summary, folders)) return false
         setSnoozeDialog({
           emailIds: [summary.id],
@@ -2818,7 +2816,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               onFlag={(email, flag, wanted) => void setFlag(email, flag, wanted)}
               onArchive={(email, archive) => {
                 if (archive && !email.isRead) void setFlag(email, 'read', true)
-                void archiveEmail(email, archive)
+                void archiveEmail?.(email, archive)
               }}
               onSnooze={handleSnoozeOne}
               onUnsnooze={handleUnsnoozeOne}
@@ -3181,8 +3179,6 @@ export function Workbench({ client }: { client: MailxClient }) {
               onToggleTag={(email, tagId, attach) => toggleTagForIds([email.id], tagId, attach)}
               onCreateAndApplyTag={(email, name, color) => createAndApplyTagForIds([email.id], name, color)}
               onSelectTag={(tagId) => selectMailbox({ kind: 'tag', tagId })}
-              fogMode={fogHomeActive}
-              userAddresses={fogHomeActive ? userAddresses : undefined}
             />
             )}</ReaderAddons>
             )}
@@ -3191,7 +3187,7 @@ export function Workbench({ client }: { client: MailxClient }) {
                 onDone={() => {
                   if (!body.email) return
                   if (!body.email.summary.isRead) void setFlag(body.email.summary, 'read', true)
-                  void archiveEmail(body.email.summary, true)
+                  void archiveEmail?.(body.email.summary, true)
                   closeReader()
                 }}
                 onLater={() => {

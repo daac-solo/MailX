@@ -662,6 +662,7 @@ export function createHttpClient(): MailxClient {
       return rpc<VerificationCodeCopyOutcome>('emails_copy_verification_code', { emailId, recognitionId })
     },
     undoVerificationCodeDelete: (batchId) => rpc<void>('emails_undo_verification_code_delete', { batchId }),
+    listSentRecipients: () => rpc<string[]>('contacts_list_sent_recipients', {}),
     setSenderFogCategory: (address, category) => rpc<void>('fog_set_sender_category', { address, category }),
     removeSenderFogCategory: (address) => rpc<void>('fog_remove_sender_category', { address }),
     async saveAttachmentArchive(emailId, attachmentIds): Promise<AttachmentSaveOutcome> {

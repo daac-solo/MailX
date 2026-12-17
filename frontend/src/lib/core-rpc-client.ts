@@ -475,6 +475,7 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
       ),
     suggestContacts: (query: string, limit?: number) =>
       call<ContactSuggestion[]>('contacts_suggest', limit === undefined ? { query } : { query, limit }),
+    listSentRecipients: () => call<string[]>('contacts_list_sent_recipients', {}),
 
     // --- Translation ---
     translationStatus: (emailId: string) => call<TranslationStatus>('translation_status', { emailId }),

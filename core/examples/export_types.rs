@@ -97,6 +97,7 @@ fn main() {
         SenderRule,
         SenderRulesSnapshot,
         MailCategory,
+        FogCategory,
         CategoryGroup,
         CategoryUnreadCounts,
         ArchiveInboxCategoryRequest,

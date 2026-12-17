@@ -1,17 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import type { EmailSummary, FogCategory } from '@/generated/accounts'
+import type { EmailSummary } from '@/generated/accounts'
 import { fogCategoryOf } from './fog-category'
 
-function email(address: string, fogCategory?: FogCategory): EmailSummary {
-  return { from: { name: '', address } , fogCategory } as unknown as EmailSummary
+function email(address: string): EmailSummary {
+  return { from: { name: '', address } } as unknown as EmailSummary
 }
 
 describe('fogCategoryOf', () => {
   const empty = new Set<string>()
-
-  it('returns backend fogCategory when present', () => {
-    expect(fogCategoryOf(email('alice@example.com', 'reading'), empty)).toBe('reading')
-  })
 
   it('classifies notifications@ as notifications', () => {
     expect(fogCategoryOf(email('notifications@github.com'), empty)).toBe('notifications')

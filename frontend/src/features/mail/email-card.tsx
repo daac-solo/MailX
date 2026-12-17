@@ -483,7 +483,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
               }}
               className="mail-avatar-select group/avatar-pick relative block cursor-pointer rounded-full outline-none"
             >
-              <SenderAvatar sender={counterpart} accountId={email.accountId} className={cn(density.avatar, automated && 'opacity-55 grayscale')} />
+              <SenderAvatar sender={counterpart} accountId={email.accountId} className={density.avatar} />
               <span
                 aria-hidden
                 data-slot="email-avatar-check"
@@ -500,7 +500,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
               data-slot="email-avatar-select"
               className="mail-avatar-select group/avatar-pick relative block cursor-pointer rounded-full"
             >
-              <SenderAvatar sender={counterpart} accountId={email.accountId} className={cn(density.avatar, automated && 'opacity-55 grayscale')} />
+              <SenderAvatar sender={counterpart} accountId={email.accountId} className={density.avatar} />
               <span
                 aria-hidden
                 data-slot="email-avatar-check"
@@ -532,7 +532,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
               />
             </span>
           ) : (
-            <SenderAvatar sender={counterpart} accountId={email.accountId} className={cn(density.avatar, automated && 'opacity-55 grayscale')} />
+            <SenderAvatar sender={counterpart} accountId={email.accountId} className={density.avatar} />
           )}
           {mailboxBadge && account && (
             <span

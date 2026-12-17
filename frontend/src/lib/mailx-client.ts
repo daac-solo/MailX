@@ -1,5 +1,6 @@
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
+import type { FogCategory } from '@/features/mail/fog-category'
 import type {
   ActionItemExportInput,
   DeleteOpenPgpKeyRequest,
@@ -150,7 +151,6 @@ import type {
   ContactAggregation,
   ContactSenderPreview,
   ContactSuggestion,
-  FogCategory,
   SavedContactAggregation,
   SenderRuleState,
   SenderRulesSnapshot,

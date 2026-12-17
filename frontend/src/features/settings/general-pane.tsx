@@ -100,8 +100,8 @@ function FogFocusRow({ client }: { client: MailxClient }) {
   const { t } = useTranslation('settings')
   const settings = useSettings(client)
   const updateMail = useUpdateMailSettings(client)
-  const on = settings.data?.settings.mail.triage.enabled === true
-  const toggle = useCallback((next: boolean) => { updateMail.mutate({ triage: { enabled: next } }) }, [updateMail])
+  const on = settings.data?.settings.mail.focusedInbox === true
+  const toggle = useCallback((next: boolean) => { updateMail.mutate({ focusedInbox: next }) }, [updateMail])
   return (
     <SettingsRow label={t('fogFocus')} description={t('fogFocusDescription')} htmlFor="general.fogFocus">
       <Switch id="general.fogFocus" checked={on} onCheckedChange={toggle} />

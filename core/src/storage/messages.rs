@@ -2499,6 +2499,7 @@ fn summary_with_anomaly(row: &Row<'_>) -> rusqlite::Result<Result<(EmailSummary,
             tag_ids: Vec::new(),
             match_snippet: None,
             sender_group: None,
+            fog_category: None,
         },
         anomaly,
     )))

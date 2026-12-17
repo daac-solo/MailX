@@ -54,6 +54,8 @@ export function sameMailbox(a: Mailbox, b: Mailbox): boolean {
       return (a.accountId ?? null) === (mailboxAccountId(b) ?? null)
     case 'tag':
       return b.kind === 'tag' && a.tagId === b.tagId
+    case 'allMail':
+      return true
   }
 }
 

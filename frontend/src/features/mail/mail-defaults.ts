@@ -9,7 +9,6 @@ export const DEFAULT_MAIL_SETTINGS: MailSettings = {
   swipeLeft: 'archive',
   swipeRight: 'read',
   autoMarkAsRead: true,
-  triage: { enabled: false },
   markReadOnArchiveOrDelete: false,
   focusedInbox: true,
   unreadCountsMainListOnly: false,
