@@ -2580,7 +2580,7 @@ export function Workbench({ client }: { client: MailxClient }) {
         menuBlocked={menuBlocked}
         animateNavEntrance={navEntrance}
         navActions={<>
-          {switcher}
+          {!fogFocus && switcher}
           <RefreshAllButton accounts={accounts} syncStates={currentSyncStates} onRefresh={(accountId) => client.refreshSync(accountId)} menuBlocked={menuBlocked} />
         </>}
         onNavChange={saveLayout}
