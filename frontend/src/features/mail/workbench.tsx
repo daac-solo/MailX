@@ -585,7 +585,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     && !accounts.some((account) => account.id === rawSelectedAccountId)
   const currentFolder = mailbox.kind === 'folder' ? folders.find((folder) => folder.id === mailbox.folder.id && folder.selectable) : null
   const folderGone = mailbox.kind === 'folder' && !treeLoading && !currentFolder
-  const snoozedGone = mailbox.kind === 'snoozed' && !treeLoading && (
+  const snoozedGone = mailbox.kind === 'snoozed' && !treeLoading && !fogFocus && (
     (mailbox.accountId !== null && !accounts.some((account) => account.id === mailbox.accountId))
     || totalSnoozedCount(profileFolders, mailbox.accountId) === 0
   )

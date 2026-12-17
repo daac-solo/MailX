@@ -574,7 +574,7 @@ function EmailCardContent({
         {/* Unified top subject & tag chips — wraps naturally without clipping. */}
         <div className="flex flex-col gap-2 px-1">
           <h2
-            className="text-base leading-snug font-semibold break-words select-text"
+            className="display-serif text-xl leading-snug break-words select-text"
             title={decrypted?.subject || props.translation?.subject ? summary.subject : undefined}
           >
             {decrypted?.subject ?? props.translation?.subject ?? (summary.subject || t('mail:noSubject'))}

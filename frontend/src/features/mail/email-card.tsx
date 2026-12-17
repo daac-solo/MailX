@@ -50,31 +50,31 @@ const ROW_DENSITY: Record<ListDensity, {
   groupArrow: string
 }> = {
   compact: {
-    row: 'py-1.5',
-    content: 'gap-0.5',
-    header: 'gap-0.5',
-    avatar: 'size-7 [&_[data-slot=avatar-fallback]]:text-xs',
-    mailboxBadge: 'size-[16px] text-[8px]',
+    row: 'py-1',
+    content: 'gap-0',
+    header: 'gap-0',
+    avatar: 'size-6 [&_[data-slot=avatar-fallback]]:text-[10px]',
+    mailboxBadge: 'size-[14px] text-[7px]',
     actions: 'top-0.5',
-    groupArrow: 'bottom-1.5',
+    groupArrow: 'bottom-1',
   },
   default: {
-    row: 'py-2',
-    content: 'gap-1',
-    header: 'gap-0.5',
-    avatar: undefined,
-    mailboxBadge: 'size-[18px] text-[9px]',
+    row: 'py-1.5',
+    content: 'gap-0',
+    header: 'gap-0',
+    avatar: 'size-6 [&_[data-slot=avatar-fallback]]:text-[10px]',
+    mailboxBadge: 'size-[16px] text-[8px]',
     actions: 'top-1',
-    groupArrow: 'bottom-2',
+    groupArrow: 'bottom-1.5',
   },
   comfortable: {
-    row: 'py-3',
-    content: 'gap-2',
-    header: 'gap-1',
+    row: 'py-2',
+    content: 'gap-0.5',
+    header: 'gap-0',
     avatar: undefined,
     mailboxBadge: 'size-[18px] text-[9px]',
-    actions: 'top-2',
-    groupArrow: 'bottom-3',
+    actions: 'top-1.5',
+    groupArrow: 'bottom-2',
   },
 }
 
@@ -431,11 +431,10 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
       data-category-group={categoryGroup ? categoryGroup.category : undefined}
       data-density={listDensity}
       className={cn(
-        'mail-row group/row absolute inset-x-3 cursor-pointer rounded-lg text-left text-sm transition-colors focus-within:bg-foreground/5',
+        'mail-row group/row absolute inset-x-3 cursor-pointer rounded-[12px] text-left text-[13px] leading-[20px] transition-colors',
         selectionMode && !isGroup
           ? 'mail-pick has-focus-visible:outline-2 has-focus-visible:outline-ring has-focus-visible:-outline-offset-1'
-          : 'hover:bg-foreground/5',
-        menuOpen && 'bg-foreground/5',
+          : '',
         selected && 'mail-selected',
         isDragging && 'opacity-55',
       )}
@@ -573,7 +572,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                     stream that fades smoothly under the right-hand timestamp (matching .row-actions). */}
                 <span className={cn('flex min-w-0 flex-1 items-center gap-1.5', mailboxNameMode && 'overflow-hidden whitespace-nowrap')}>
                   <span className={cn(
-                    categoryGroup && categoryGroup.unread > 0 ? 'font-medium' : 'font-normal',
+                    'font-medium text-foreground',
                     mailboxNameMode ? 'shrink-0' : 'min-w-0 shrink truncate',
                   )}>
                     {categoryTitle
@@ -627,7 +626,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                 )}
               </div>
               {/* The blue dot is the only visual read-state marker in the row. */}
-              <div className={cn('flex min-w-0 items-center gap-1.5 text-xs text-foreground/75', isGroup && 'pr-5')}>
+              <div className={cn('flex min-w-0 items-center gap-1.5 text-[13px] leading-[20px] text-foreground', isGroup && 'pr-5')}>
                 {priorityMarker}
                 {starMarker}
                 {!isGroup && <EmailRowTags tagIds={email.tagIds} tagsById={tagsById} activeTagId={activeTagId} />}
@@ -643,7 +642,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                       : t('mail:noSubject')}
                 </span>
                 {!categoryGroup && email.hasAttachment && (
-                  <HugeiconsIcon icon={Attachment01Icon} aria-label={t('mail:hasAttachment')} className="size-3.5 shrink-0 text-muted-foreground" />
+                  <HugeiconsIcon icon={Attachment01Icon} aria-label={t('mail:hasAttachment')} className="size-3 shrink-0 text-muted-foreground" />
                 )}
                 {showOfflineMarker && !isGroup && email.offlineState === 'offlineReady' && <OfflineReadyMarker className="ml-auto shrink-0" />}
               </div>
