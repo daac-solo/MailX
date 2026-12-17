@@ -970,5 +970,13 @@
   "fogActionDone": "Done",
   "fogLater": "Later",
   "fogDone": "Done",
-  "fogBackFromLater": "Back from later"
+  "fogBackFromLater": "Back from later",
+  "fogSidebarHome": "Home",
+  "fogSidebarLater": "Later",
+  "fogSidebarStarred": "Starred",
+  "fogSidebarAllMail": "All Mail",
+  "fogSidebarSent": "Sent",
+  "fogSidebarDrafts": "Drafts",
+  "fogSidebarSpam": "Spam",
+  "fogSidebarTrash": "Trash"
 }

@@ -919,5 +919,13 @@
   "fogActionDone": "完成",
   "fogLater": "稍后",
   "fogDone": "完成",
-  "fogBackFromLater": "从稍后移回"
+  "fogBackFromLater": "从稍后移回",
+  "fogSidebarHome": "主页",
+  "fogSidebarLater": "稍后",
+  "fogSidebarStarred": "星标",
+  "fogSidebarAllMail": "所有邮件",
+  "fogSidebarSent": "已发送",
+  "fogSidebarDrafts": "草稿",
+  "fogSidebarSpam": "垃圾邮件",
+  "fogSidebarTrash": "回收站"
 }
