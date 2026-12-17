@@ -178,15 +178,19 @@ async fn both_audiences_list_their_tools_with_schemas_and_limits() {
             "templates_list",
             "mail_flags",
             "mail_archive",
+            "tags_list",
+            "mail_tags",
             "accounts_refresh_sync",
             "outbox_send",
             "outbox_read",
             "outbox_cancel",
             "draft_attachments",
+            "mail_read_attachment",
         ];
         if audience == Audience::Mcp {
             expected.insert(14, "mail_move");
             expected.insert(15, "mail_trash");
+            expected.insert(16, "mail_folder_create");
             expected.push("show_in_app");
         }
         expected.extend(["mail_conversation", "mail_contacts"]);
@@ -264,11 +268,43 @@ async fn list_for_hides_tools_the_grant_cannot_use() {
             "draft_read",
             "signatures_list",
             "templates_list",
+            "tags_list",
+            "mail_read_attachment",
             "show_in_app",
             "mail_conversation",
             "mail_contacts",
             "mail_help"
         ]
+    );
+}
+
+#[tokio::test]
+async fn mail_help_returns_input_schema_for_a_named_tool() {
+    let f = fx();
+    let ctx = mcp();
+    let help = f
+        .call(&ctx, "mail_help", json!({ "tool": "mail_move" }))
+        .unwrap();
+    let descriptor = f
+        .tools
+        .list_for(&ctx)
+        .into_iter()
+        .find(|tool| tool.id == "mail_move")
+        .unwrap();
+    assert_eq!(help["inputSchema"], descriptor.input_schema);
+    assert_eq!(
+        f.call(&ctx, "mail_help", json!({ "tool": "mailx_mail_move" }))
+            .unwrap(),
+        help
+    );
+    for key in ["emailIds", "accountId", "sourceFolderId", "targetFolderId"] {
+        assert!(help["inputSchema"]["properties"][key].is_object(), "{key}");
+    }
+    assert!(
+        f.call(&ctx, "mail_help", json!({}))
+            .unwrap()
+            .get("inputSchema")
+            .is_none()
     );
 }
 
@@ -548,6 +584,7 @@ async fn search_lists_mail_with_cursor_and_filters() {
                 "from",
                 "hasAttachment",
                 "id",
+                "isPriority",
                 "isRead",
                 "isStarred",
                 "localOnly",
@@ -831,6 +868,7 @@ async fn read_email_returns_headers_and_attachment_shape() {
             "folderId",
             "from",
             "id",
+            "isPriority",
             "isRead",
             "isStarred",
             "localOnly",
@@ -1091,6 +1129,10 @@ async fn app_errors_map_to_stable_safe_codes() {
     assert_eq!(map(ErrorCode::NotFound), ToolErrorCode::NotFound);
     assert_eq!(map(ErrorCode::Validation), ToolErrorCode::InvalidInput);
     assert_eq!(map(ErrorCode::BodyNotCached), ToolErrorCode::BodyNotCached);
+    assert_eq!(
+        map(ErrorCode::BodyFetchFailed),
+        ToolErrorCode::DownloadFailed
+    );
     assert_eq!(map(ErrorCode::Forbidden), ToolErrorCode::NotPermitted);
     assert_eq!(
         map(ErrorCode::StorageUnavailable),
@@ -1468,6 +1510,17 @@ async fn tool_schemas_are_portable_and_still_resolve() {
     fn walk(value: &Value, path: &str, refs: &mut Vec<String>) {
         match value {
             Value::Object(map) => {
+                if map.get("type").and_then(Value::as_str) == Some("object")
+                    && !map
+                        .get("additionalProperties")
+                        .is_some_and(Value::is_object)
+                    && !map.contains_key("patternProperties")
+                {
+                    assert!(
+                        map.get("properties").is_some_and(Value::is_object),
+                        "{path} missing properties object"
+                    );
+                }
                 for (key, child) in map {
                     let here = format!("{path}/{key}");
                     match key.as_str() {
@@ -1492,7 +1545,8 @@ async fn tool_schemas_are_portable_and_still_resolve() {
 
     let f = fx();
     for audience in [Audience::Mcp, Audience::BuiltinAgent] {
-        for tool in f.tools.list(audience) {
+        let list = f.tools.list(audience);
+        for tool in &list {
             for (kind, schema) in [
                 ("input", &tool.input_schema),
                 ("output", &tool.output_schema),
@@ -1509,6 +1563,27 @@ async fn tool_schemas_are_portable_and_still_resolve() {
                     );
                 }
             }
+        }
+        for id in [
+            "accounts_list",
+            "signatures_list",
+            "templates_list",
+            "tags_list",
+        ] {
+            let tool = list
+                .iter()
+                .find(|t| t.id == id)
+                .unwrap_or_else(|| panic!("{audience:?} missing {id}"));
+            assert_eq!(
+                tool.input_schema["properties"],
+                json!({}),
+                "{audience:?} {id}"
+            );
+            assert_eq!(
+                tool.input_schema["additionalProperties"],
+                json!(false),
+                "{audience:?} {id}"
+            );
         }
     }
 }
@@ -1877,6 +1952,7 @@ async fn reply_draft_origin_follows_the_principal_and_the_text_goes_above_the_qu
                 client_mutation_id: Uuid::new_v4().to_string(),
                 signature: None,
                 template: None,
+                quoted_text: None,
             },
             crate::SupportedLocale::default(),
         )
@@ -2356,6 +2432,7 @@ async fn locked_drafts_refuse_update_and_delete_and_show_locked() {
                 expected_revision: draft.revision,
                 client_mutation_id: Uuid::new_v4().to_string(),
                 scheduled_at: None,
+                openpgp: None,
             },
             30,
         )
@@ -3050,4 +3127,286 @@ async fn wildcard_senders_are_resolved_within_the_grant_and_keep_auto_bcc_privat
         assert_eq!(read["senderEmailAddress"], "support@dept.test");
         assert_eq!(read["autoBcc"], 1);
     }
+}
+
+#[tokio::test]
+async fn search_filters_by_priority_and_hides_blocked_senders() {
+    let f = fx();
+    f.db.execute(
+        "UPDATE messages SET from_address = 'vip@example.test' WHERE id = ?1",
+        params![f.emails[0]],
+    )
+    .unwrap();
+    f.db.execute(
+        "UPDATE messages SET from_address = 'blocked@example.test' WHERE id = ?1",
+        params![f.emails[1]],
+    )
+    .unwrap();
+    f.db.execute(
+        "UPDATE messages SET from_address = 'other@example.test' WHERE id = ?1",
+        params![f.emails[2]],
+    )
+    .unwrap();
+    f.core
+        .set_sender_rule(
+            "vip@example.test",
+            crate::SenderRuleState {
+                is_priority: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    f.core
+        .set_sender_rule(
+            "blocked@example.test",
+            crate::SenderRuleState {
+                is_blocked: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    for ctx in both() {
+        let all = f.call(&ctx, "mail_search", json!({})).unwrap();
+        let all_ids: Vec<&str> = all["emails"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_str().unwrap())
+            .collect();
+        assert!(!all_ids.contains(&f.emails[1].as_str()));
+        assert_eq!(all_ids.len(), 2);
+
+        let prio = f
+            .call(&ctx, "mail_search", json!({ "priority": true }))
+            .unwrap();
+        let prio_rows = prio["emails"].as_array().unwrap();
+        assert_eq!(prio_rows.len(), 1);
+        assert_eq!(prio_rows[0]["id"], f.emails[0]);
+        assert_eq!(prio_rows[0]["isPriority"], true);
+
+        let read_vip = f.read(&ctx, 0, json!({})).unwrap();
+        assert_eq!(read_vip["isPriority"], true);
+    }
+}
+
+#[tokio::test]
+async fn tags_list_mail_tags_search_read_and_account_scope() {
+    let f = fx();
+    let other_account = f.add_account();
+    let scoped = with_grant(
+        mcp(),
+        Grant::new(
+            AccountScope::Only([f.account.clone()].into()),
+            Grant::mcp_default().actions.clone(),
+        ),
+    );
+    let out_of_scope = with_grant(
+        mcp(),
+        Grant::new(
+            AccountScope::Only([other_account].into()),
+            Grant::mcp_default().actions.clone(),
+        ),
+    );
+
+    // Initially empty tags list.
+    let initial = f.call(&scoped, "tags_list", json!({})).unwrap();
+    assert_eq!(initial["tags"].as_array().unwrap().len(), 0);
+
+    // Without createMissing, unknown tag name fails with NotFound.
+    let missing_err = f
+        .call(
+            &scoped,
+            "mail_tags",
+            json!({ "emailIds": [f.emails[0]], "addTags": ["财务"] }),
+        )
+        .unwrap_err();
+    assert_eq!(missing_err.code, ToolErrorCode::NotFound);
+
+    // Out-of-scope email is rejected with NotFound.
+    let scope_err = f
+        .call(
+            &out_of_scope,
+            "mail_tags",
+            json!({ "emailIds": [f.emails[0]], "addTags": ["财务"], "createMissing": true }),
+        )
+        .unwrap_err();
+    assert_eq!(scope_err.code, ToolErrorCode::NotFound);
+
+    // createMissing creates the tag, applies it, and returns restore entries for undo.
+    let (res, trusted) = f.tools.call_traced(
+        &scoped,
+        "mail_tags",
+        json!({ "emailIds": [f.emails[0]], "addTags": ["财务"], "createMissing": true }),
+    );
+    let value = res.unwrap();
+    assert_eq!(value["changedCount"], 1);
+    assert_eq!(value["createdTags"].as_array().unwrap().len(), 1);
+    assert_eq!(trusted.tag_restores.len(), 1);
+    assert_eq!(trusted.tag_restores[0].email_id, f.emails[0]);
+    assert_eq!(trusted.tag_restores[0].remove_tag_ids.len(), 1);
+    let created_id = value["createdTags"][0]["id"].as_str().unwrap().to_owned();
+
+    // mail_search filters by tag name or UUID and includes tags on hits and mail_read.
+    for tag_filter in ["财务", created_id.as_str()] {
+        let found = f
+            .call(&scoped, "mail_search", json!({ "tag": tag_filter }))
+            .unwrap();
+        let hits = found["emails"].as_array().unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0]["id"], f.emails[0]);
+        assert_eq!(hits[0]["tags"][0]["name"], "财务");
+    }
+
+    let read = f.read(&scoped, 0, json!({})).unwrap();
+    assert_eq!(read["tags"][0]["id"], created_id);
+    assert_eq!(read["tags"][0]["name"], "财务");
+
+    // Rejected call with createMissing must NOT leave orphan tags behind.
+    let conflict_err = f
+        .call(
+            &scoped,
+            "mail_tags",
+            json!({
+                "emailIds": [f.emails[0]],
+                "addTags": ["OrphanCandidate"],
+                "removeTags": ["OrphanCandidate"],
+                "createMissing": true
+            }),
+        )
+        .unwrap_err();
+    assert_eq!(conflict_err.code, ToolErrorCode::InvalidInput);
+    assert!(
+        f.core
+            .list_mail_tags()
+            .unwrap()
+            .iter()
+            .all(|t| t.name != "OrphanCandidate")
+    );
+
+    // Out-of-scope tags_list must NOT expose message counts from unpermitted accounts.
+    let scoped_list = f.call(&scoped, "tags_list", json!({})).unwrap();
+    assert_eq!(scoped_list["tags"][0]["totalCount"], 1);
+    let out_list = f.call(&out_of_scope, "tags_list", json!({})).unwrap();
+    assert_eq!(out_list["tags"][0]["totalCount"], 0);
+    assert_eq!(out_list["tags"][0]["unreadCount"], 0);
+
+    // Removing tag works by name.
+    let removed = f
+        .call(
+            &scoped,
+            "mail_tags",
+            json!({ "emailIds": [f.emails[0]], "removeTags": ["财务"] }),
+        )
+        .unwrap();
+    assert_eq!(removed["changedCount"], 1);
+    let after = f
+        .call(&scoped, "mail_search", json!({ "tag": "财务" }))
+        .unwrap();
+    assert_eq!(after["emails"].as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn mail_folder_create_enforces_grants_and_creates_nested_local_folders() {
+    let f = fx();
+    let local_seed = f.core.create_local_folder("Seed", None).unwrap();
+    let local_account_id = local_seed.account_id.clone();
+
+    // Built-in agent does not see mail_folder_create.
+    let agent_ctx = agent();
+    assert_eq!(
+        code(f.call(
+            &agent_ctx,
+            "mail_folder_create",
+            json!({ "accountId": local_account_id, "name": "Nope" })
+        )),
+        ToolErrorCode::UnknownTool
+    );
+
+    // MCP without MailMove is denied.
+    let read_only = with_grant(
+        mcp(),
+        Grant {
+            accounts: AccountScope::All,
+            actions: [Action::MailRead].into_iter().collect(),
+        },
+    );
+    assert_eq!(
+        code(f.call(
+            &read_only,
+            "mail_folder_create",
+            json!({ "accountId": local_account_id, "name": "Nope" })
+        )),
+        ToolErrorCode::NotPermitted
+    );
+
+    // Out-of-scope account looks like notFound.
+    let other_scope = with_grant(
+        mcp(),
+        Grant {
+            accounts: AccountScope::Only(vec![f.account.clone()]),
+            actions: [Action::MailRead, Action::MailMove].into_iter().collect(),
+        },
+    );
+    assert_eq!(
+        code(f.call(
+            &other_scope,
+            "mail_folder_create",
+            json!({ "accountId": local_account_id, "name": "Hidden" })
+        )),
+        ToolErrorCode::NotFound
+    );
+
+    // Permitted MCP call creates nested local subfolder and mail_folders returns parentId + selectable.
+    let permitted = with_grant(
+        mcp(),
+        Grant {
+            accounts: AccountScope::Only(vec![local_account_id.clone()]),
+            actions: [Action::MailRead, Action::MailMove].into_iter().collect(),
+        },
+    );
+    let created = f
+        .call(
+            &permitted,
+            "mail_folder_create",
+            json!({
+                "accountId": local_account_id,
+                "name": "Invoices",
+                "parentId": local_seed.id,
+            }),
+        )
+        .unwrap();
+    assert_eq!(created["name"], "Invoices");
+    assert_eq!(created["parentId"], local_seed.id);
+    assert_eq!(created["selectable"], true);
+
+    let listed = f
+        .call(
+            &permitted,
+            "mail_folders",
+            json!({ "accountId": local_account_id }),
+        )
+        .unwrap();
+    let found = listed["folders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == created["id"])
+        .unwrap();
+    assert_eq!(found["parentId"], local_seed.id);
+    assert_eq!(found["selectable"], true);
+
+    // Duplicate sibling name is rejected cleanly.
+    assert_eq!(
+        code(f.call(
+            &permitted,
+            "mail_folder_create",
+            json!({
+                "accountId": local_account_id,
+                "name": "invoices",
+                "parentId": local_seed.id,
+            })
+        )),
+        ToolErrorCode::InvalidInput
+    );
 }

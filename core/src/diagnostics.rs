@@ -9,12 +9,54 @@ use crate::SyncFailureCode;
 /// The host owns persistence. Callbacks run inline and should return quickly.
 pub type DiagnosticSink = Arc<dyn Fn(DiagnosticEvent) + Send + Sync>;
 
+/// Process-local diagnostic sink cell shared across the primary writer
+/// [`crate::AccountService`] and its pooled read-only WAL snapshot siblings.
+#[derive(Clone, Default)]
+pub(crate) struct SharedDiagnosticSink(std::sync::Arc<std::sync::RwLock<Option<DiagnosticSink>>>);
+
+impl SharedDiagnosticSink {
+    pub(crate) fn get(&self) -> Option<DiagnosticSink> {
+        self.0
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    pub(crate) fn set(&self, sink: Option<DiagnosticSink>) {
+        *self
+            .0
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = sink;
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BodyFetchMode {
+    Foreground,
+    Refresh,
+    Prefetch,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BodyFetchOutcome {
+    CacheHit,
+    Rebuilt,
+    Downloaded,
+    PartialDownloaded,
+    Failed,
+    Stale,
+    Skipped,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DiagnosticBackend {
     Imap,
     Exchange,
     Pop3,
+    Graph,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -79,6 +121,19 @@ pub enum ImapDiagnosticOutcome {
     TooLarge,
 }
 
+/// Stage of an OAuth sign-in or reauthorization flow where a failure occurred.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OAuthDiagnosticStage {
+    Begin,
+    Finish,
+    InitialMailboxProof,
+    ConfirmMailbox,
+    Create,
+    ReauthorizeBegin,
+    ReauthorizeFinish,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum DiagnosticEvent {
@@ -129,6 +184,15 @@ pub enum DiagnosticEvent {
         code: SyncFailureCode,
         will_retry: bool,
     },
+    /// One folder's command failed. `folder` is an opaque, process-local alias
+    /// and `command` is the IMAP verb built by the client, never a folder name
+    /// or any server text.
+    SyncFolderFailure {
+        context: DiagnosticContext,
+        folder: u64,
+        code: SyncFailureCode,
+        command: Option<String>,
+    },
     SyncRetry {
         context: DiagnosticContext,
         delay_ms: u64,
@@ -168,6 +232,10 @@ pub enum DiagnosticEvent {
     VerificationCodeCopyFailure {
         code: crate::ErrorCode,
     },
+    /// An optional inbox download failed; records only the fixed reason code.
+    InboxPrefetchFailure {
+        code: crate::mail::BodyFailureCode,
+    },
     ReceivedAsFailure {
         code: crate::ErrorCode,
     },
@@ -179,6 +247,36 @@ pub enum DiagnosticEvent {
     LocalBodyUnavailable,
     /// An `authoritative` message's raw MIME blob was missing or failed SHA-256 verification.
     AuthoritativeBodyCorrupt,
+    /// On-demand or background message body fetch / rebuild metrics. No message text or ids.
+    BodyFetch {
+        account: u64,
+        backend: DiagnosticBackend,
+        mode: BodyFetchMode,
+        outcome: BodyFetchOutcome,
+        elapsed_ms: u64,
+        queue_wait_ms: u64,
+        connect_ms: u64,
+        transfer_ms: u64,
+        process_ms: u64,
+        bytes_received: u64,
+        session_reused: bool,
+        attempts: u32,
+        failure: Option<crate::mail::BodyFailureCode>,
+    },
+    /// A Windows unread indicator could not be painted after having been
+    /// painted once, so the number the interface shows and the one on the icon
+    /// may disagree. Only the surface name: the count stays out of the log.
+    UnreadIndicatorFailed {
+        surface: UnreadSurface,
+    },
+    /// An OAuth sign-in or reauthorization step failed, or the mail server
+    /// refused the initial mailbox hint from `id_token`. Fixed stage and code
+    /// only — never URLs, addresses, account IDs, tokens or server text.
+    #[serde(rename = "oauth_sign_in_failure")]
+    OAuthSignInFailure {
+        stage: OAuthDiagnosticStage,
+        code: crate::ErrorCode,
+    },
 }
 
 /// Interface areas that report their own render failures. Names only, so a
@@ -195,6 +293,20 @@ pub enum UiArea {
     ImageStatus,
     ProviderHelp,
     Assistant,
+    ContactCard,
+    E2eeSync,
+    /// The OpenPGP decryption panel in the reader.
+    OpenPgp,
+}
+
+/// The Windows surfaces that carry the unread number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnreadSurface {
+    /// The dot and tooltip on the notification-area icon.
+    Tray,
+    /// The number drawn over the main window's taskbar button.
+    TaskbarOverlay,
 }
 
 /// Runs an optional add-on of reading (quote folding, date detection, calendar
@@ -271,6 +383,52 @@ mod tests {
             })
             .unwrap(),
             serde_json::json!({"event": "window_build_failed", "code": "internal"})
+        );
+        assert_eq!(
+            serde_json::to_value(DiagnosticEvent::BodyFetch {
+                account: 42,
+                backend: DiagnosticBackend::Imap,
+                mode: BodyFetchMode::Foreground,
+                outcome: BodyFetchOutcome::Downloaded,
+                elapsed_ms: 100,
+                queue_wait_ms: 10,
+                connect_ms: 30,
+                transfer_ms: 40,
+                process_ms: 20,
+                bytes_received: 2048,
+                session_reused: false,
+                attempts: 1,
+                failure: None,
+            })
+            .unwrap(),
+            serde_json::json!({
+                "event": "body_fetch",
+                "account": 42,
+                "backend": "imap",
+                "mode": "foreground",
+                "outcome": "downloaded",
+                "elapsed_ms": 100,
+                "queue_wait_ms": 10,
+                "connect_ms": 30,
+                "transfer_ms": 40,
+                "process_ms": 20,
+                "bytes_received": 2048,
+                "session_reused": false,
+                "attempts": 1,
+                "failure": null,
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(DiagnosticEvent::OAuthSignInFailure {
+                stage: OAuthDiagnosticStage::InitialMailboxProof,
+                code: crate::ErrorCode::OAuthMailboxRefused,
+            })
+            .unwrap(),
+            serde_json::json!({
+                "event": "oauth_sign_in_failure",
+                "stage": "initial_mailbox_proof",
+                "code": "oauthMailboxRefused",
+            })
         );
     }
 

@@ -1,4 +1,5 @@
 {
+  "assistantAllAccounts": "助手可以使用所有已授权账号的邮件。",
   "greeting": {
     "earlyMorning": "早上好",
     "morning": "上午好",
@@ -109,6 +110,7 @@
   "sectionReading": "通知  {{count}}",
   "statNew": "新邮件",
   "statUnread": "未读",
+  "statPriorityUnread": "优先未读",
   "starredUnread": "星标未读",
   "subscriptions": "订阅服务",
   "codes": "验证码",
@@ -187,5 +189,6 @@
   "suggestDeadlines": "最近邮件里有没有临近的截止日期？",
   "aiPrompt": "连接 AI 模型后，可在此直接提问并生成收件简报",
   "aiPromptConnect": "连接 AI",
-  "aiPromptDismiss": "不再提示"
+  "aiPromptDismiss": "不再提示",
+  "categoryUnreadLabel_other": "{{category}}，{{count}} 封未读"
 }

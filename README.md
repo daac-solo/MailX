@@ -9,6 +9,12 @@ The local-first, AI-native email client—lightweight, fast, and built to unite 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue?style=flat-square&labelColor=1f1f22)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/GuqierMcl/MailX?include_prereleases&sort=semver&style=flat-square&labelColor=1f1f22)](https://github.com/GuqierMcl/MailX/releases)
 [![Platform: Windows | macOS | Linux](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey?style=flat-square&labelColor=1f1f22)](https://github.com/GuqierMcl/MailX/releases)
+<br />
+[![QQ Group: 1138217299](https://img.shields.io/badge/QQ%20Group-1138217299-EB1923?style=flat-square&labelColor=1f1f22&logo=qq&logoColor=white)](https://qm.qq.com/cgi-bin/qm/qr?k=JfCPgFID_a8pNhHt0PzKquApQippCvja&jump_from=webapi&authKey=KOzWMJX8g6iKKoSgEgH45G/JN0qgKW7bV8xAlxIugNcCjFHvV9oYyBrDXG09Wa2n)
+[![Discord: Join](https://img.shields.io/badge/Discord-Join-5865F2?style=flat-square&labelColor=1f1f22&logo=discord&logoColor=white)](https://discord.gg/QqDvZ4yDGV)
+[![LINUX DO: Community](https://img.shields.io/badge/LINUX%20DO-Community-1C7ED6?style=flat-square&labelColor=1f1f22)](https://linux.do/t/topic/3360423/1)
+<br />
+[![AtomGit](https://atomgit.com/GuqierMcl/MailX/star/new_badge.svg)](https://atomgit.com/GuqierMcl/MailX)
 
 English | [简体中文](README.zh-CN.md)
 
@@ -24,7 +30,7 @@ English | [简体中文](README.zh-CN.md)
 
 ### Unified Inbox & Reliable Sending
 
-- **Every account, one inbox** — Add as many mailboxes as you like and read them together. Gmail, iCloud, Outlook, Microsoft 365, self-hosted Exchange, QQ Mail, and 163 work out of the box; any other IMAP/SMTP server can be added manually.
+- **Every account, one inbox** — Add as many mailboxes as you like and read them together. Gmail, iCloud, Outlook, Microsoft 365, self-hosted Exchange, QQ Mail, and 163 work out of the box; any other IMAP/SMTP server can be added manually. POP3 mailboxes can be added manually too, receive-only or with their own outgoing server.
 - **Fast and light** — Built on a Rust core and the system WebView, with no bundled browser engine. MailX opens straight into locally cached mail without waiting on the network.
 - **Writing and sending you can trust** — A dedicated composer window supports rich text, attachments, pasted screenshots, and continuous draft saving. Sends go through a queue with optional undo, automatic retries for eligible failures, and protection against resending mail the server may already have accepted.
 - **At home on your desktop** — IMAP IDLE for prompt inbox updates, new-mail notifications, an unread badge on the app icon, background operation, launch at login, in-app updates, light/dark themes, and an English/Chinese interface.
@@ -67,10 +73,10 @@ English | [简体中文](README.zh-CN.md)
 
 ## Supported Mailboxes
 
-These services have been tested for compatibility and for sending and receiving, with server settings filled in automatically:
+MailX includes dedicated setup entries for these services, with server settings filled in automatically:
 
 - **Browser sign-in (OAuth):** Outlook, Microsoft 365
-- **Password / app-specific password / authorization code:** Gmail, iCloud Mail, Exchange (self-hosted), QQ Mail, 163 Mail, 126 Mail, Yeah Mail, 139 Mail, Sina Free Mail, Feishu Mail, Lark Mail
+- **Password / app-specific password / authorization code:** Gmail, iCloud Mail, Exchange (self-hosted), QQ Mail, 163 Mail, 126 Mail, Yeah Mail, 139 Mail, Sina Free Mail, Feishu Mail, Lark Mail, Alibaba Cloud Mail, Alibaba Mail (Enterprise), Yahoo Mail, Yandex Mail
 
 <p align="center">
   <img src="frontend/src/assets/providers/gmail.svg" alt="Gmail" height="28">
@@ -86,9 +92,12 @@ These services have been tested for compatibility and for sending and receiving,
   <img src="frontend/src/assets/providers/sina-mail.png" alt="Sina Free Mail" height="28">
   <img src="frontend/src/assets/providers/feishu.png" alt="Feishu Mail" height="28">
   <img src="frontend/src/assets/providers/lark.png" alt="Lark Mail" height="28">
+  <img src="frontend/src/assets/providers/alimail.png" alt="Alibaba Mail" height="28">
+  <img src="frontend/src/assets/providers/yahoo-mail.png" alt="Yahoo Mail" height="28">
+  <img src="frontend/src/assets/providers/yandex-mail.png" alt="Yandex Mail" height="28">
 </p>
 
-Gmail · iCloud Mail · Outlook · Microsoft 365 · Exchange (self-hosted) · QQ Mail · 163 Mail · 126 Mail · Yeah Mail · 139 Mail · Sina Free Mail · Feishu Mail · Lark Mail
+Gmail · iCloud Mail · Outlook · Microsoft 365 · Exchange (self-hosted) · QQ Mail · 163 Mail · 126 Mail · Yeah Mail · 139 Mail · Sina Free Mail · Feishu Mail · Lark Mail · Alibaba Cloud Mail · Alibaba Mail (Enterprise) · Yahoo Mail · Yandex Mail
 
 Mailboxes that are not on this list but support IMAP and SMTP can still be added by entering their server settings by hand. Setup details and requirements for each service are in the [account setup guide](docs/guides/README.md).
 
@@ -107,9 +116,17 @@ Published builds are on the [Releases](https://github.com/GuqierMcl/MailX/releas
 | Linux (x64) | `.AppImage`, `.deb` or `.rpm` (`linux-x64`) |
 | Linux (ARM64) | `.AppImage`, `.deb` or `.rpm` (`linux-arm64`) |
 
-Check each release for available Windows ARM64 and Linux packages. For releases that include ARM64, use Ubuntu 24.04 or later on either architecture.
+Check each release for available Windows ARM64 and Linux packages. Linux x64 and ARM64 packages require Ubuntu 22.04, Debian 12, Deepin 23, openKylin 2.0, or later (`glibc 2.35+`).
 
 The macOS build is signed with a Developer ID and notarized, so it opens normally after download. The Windows and Linux builds are not code-signed yet, so your system may block the first launch; the install notes in each release explain how to open them. The macOS, Windows and AppImage builds can update themselves from within the app. These builds have not been verified on every platform yet.
+
+### Homebrew (macOS)
+
+Install the notarized macOS app with [Homebrew](https://brew.sh/) on Apple silicon or Intel:
+
+```sh
+brew install --cask mailx
+```
 
 For account setup, sending, MCP and upgrade precautions, see the [getting started guide](docs/guides/README.md).
 
@@ -142,9 +159,11 @@ Build the server from this repository to use MailX in a browser. MailX Server su
 | --- | --- | --- |
 | Mail, drafts & attachments | Local database & files (unencrypted cache) | No MailX account, cloud relay, or telemetry |
 | Passwords & API keys | System keychain (Keychain / Credential Manager / Secret Service) | Never displayed back in the app |
-| Mail connections & updates | Your mail servers; GitHub (launch & hourly update checks) | Per-account SOCKS5/HTTP proxy (no direct fallback); auto-download can be disabled |
+| Mail connections & updates | Your mail servers (including Microsoft identity `login.microsoftonline.com` and Microsoft Graph `graph.microsoft.com` over HTTPS for Outlook / Microsoft 365 browser sign-in, plus sync, send, on-demand reading, and optional recent inbox prefetch on desktop and self-hosted web); GitHub (default) or CNB mirror (launch & hourly update checks, with automatic fallback when unreachable; plus a handshake-only check to GitHub when you run the manual connectivity test in Network or Sync & Backup settings) | Application default and per-account / per-feature SOCKS5/HTTP proxy (no direct fallback); prefetch and auto-download can be disabled, and the update source can be switched in About |
 | Remote images & avatars | External image hosts | Remote images ask first; avatar lookups are off by default |
+| OpenPGP key lookup | The address's own mail domain and keys.openpgp.org (the address looked up) | Only when you search; uses the chosen account's proxy |
 | Translation | Your chosen translation service (subject & body text only) | Sent only after you agree; saved translations stay local |
+| End-to-end encrypted config sync & backup | Your chosen storage backend (WebDAV / S3 / GitHub Gist / Gitee / Gitea / GitLab / CNB) or local `.mailxbak` file | Off by default; encrypted on-device before upload; mail bodies, drafts, and OAuth tokens never sync; non-OAuth passwords & API keys are opt-in (off by default); optional desktop GitHub CLI (`gh`) reuse without storing tokens; dedicated proxy never falls back to direct |
 | AI assistant & summaries | Your configured model provider (or local Ollama) | Sent only after first-time consent; attachments & image contents are never sent |
 | Local MCP server | Connected local MCP clients | Off by default; disabling revokes access; Trash permission is also off by default (requires a confirmation dialog to enable; moves to Trash only, never empties Trash or permanently deletes mail, and resets when MCP turns off) |
 
@@ -172,6 +191,14 @@ Design and development documentation is written in Chinese; the user guide, cont
 ## Contributing
 
 Contributions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) first; all participants are expected to follow the [Code of Conduct](CODE_OF_CONDUCT.md). To report a security issue, follow [SECURITY.md](SECURITY.md) and report it privately.
+
+## Contributors
+
+Thanks to everyone who has contributed to MailX!
+
+<a href="https://github.com/GuqierMcl/MailX/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=GuqierMcl/MailX" alt="MailX contributors" />
+</a>
 
 ## License
 

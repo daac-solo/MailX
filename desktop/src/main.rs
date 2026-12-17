@@ -12,16 +12,22 @@ mod commands;
 mod compose;
 mod compose_assist;
 mod compose_files;
+mod default_mail;
 mod diagnostics;
 mod eventkit;
 mod fonts;
+mod gh_cli;
 mod identities;
+mod inbox_prefetch;
 mod lifecycle;
 mod locale;
+mod mailto;
 mod mcp;
 mod mcp_clients;
 mod mcp_sidecar;
 mod notifications;
+mod openpgp;
+mod rpc_bridge;
 mod secret_split;
 mod secret_store;
 mod secret_vault;
@@ -59,23 +65,6 @@ impl mailx_core::EventSink for DesktopEvents {
     }
 }
 
-/// Pushed to the main window whenever an account's sync state changes.
-const SYNC_STATE_EVENT: &str = "mailx://sync-state";
-const BACKFILL_EVENT: &str = "mailx://backfill";
-/// Pushed after a read / starred write-back round, for refreshing markers and
-/// telling the user a star stayed on this device.
-const FLAG_EVENT: &str = "mailx://flags";
-const DELETIONS_EVENT: &str = "mailx://deletions";
-const MOVES_EVENT: &str = "mailx://moves";
-const MAIL_STATE_EVENT: &str = "mailx://mail-state-changed";
-const SNOOZE_DUE_EVENT: &str = "mailx://snooze-due";
-
-/// List previews fetched for rows the main window asked about.
-const PREVIEWS_EVENT: &str = "mailx://email-previews";
-
-/// An account's local sent copies changed; Sent lists refetch.
-const SENT_COPIES_EVENT: &str = "mailx://sent-copies";
-
 fn main() {
     // A copy or undo action reaching a fresh process has nothing to act on;
     // an open action starts MailX normally.
@@ -90,6 +79,7 @@ fn main() {
         .manage(compose::InlineComposerDraft::default())
         .manage(signatures::StagedSignaturePreviews::default())
         .manage(autostart::StartupIntent::default())
+        .manage(mailto::MailtoQueue::from_startup_args(std::env::args()))
         .manage(autostart::foreground_environment(tauri::Env::default()));
     // AppKit otherwise activates the app even when its initial window is
     // hidden and unfocused. A visible/manual launch still focuses explicitly.
@@ -101,6 +91,9 @@ fn main() {
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
         #[cfg(windows)]
         if notifications::handle_launch(app, &args) {
+            return;
+        }
+        if mailto::handle_single_instance(app, &args) {
             return;
         }
         if !autostart::is_login_launch(args) {
@@ -166,10 +159,11 @@ fn main() {
             let events: mailx_core::Events =
                 Arc::new(move |event: &mailx_core::CoreEvent| match event {
                     mailx_core::CoreEvent::Sync(sync_state) => {
+                        inbox_prefetch::after_sync(&handle, sync_state);
                         badge::refresh(&handle);
                         let _ = handle.emit_to(
                             EventTarget::webview_window(window_chrome::MAIN_WINDOW),
-                            SYNC_STATE_EVENT,
+                            event.wire_name(),
                             sync_state,
                         );
                     }
@@ -177,7 +171,7 @@ fn main() {
                         badge::refresh(&handle);
                         let _ = handle.emit_to(
                             EventTarget::webview_window(window_chrome::MAIN_WINDOW),
-                            FLAG_EVENT,
+                            event.wire_name(),
                             written,
                         );
                     }
@@ -185,7 +179,7 @@ fn main() {
                         badge::refresh(&handle);
                         let _ = handle.emit_to(
                             EventTarget::webview_window(window_chrome::MAIN_WINDOW),
-                            MAIL_STATE_EVENT,
+                            event.wire_name(),
                             change,
                         );
                     }
@@ -193,7 +187,7 @@ fn main() {
                         badge::refresh(&handle);
                         let _ = handle.emit_to(
                             EventTarget::webview_window(window_chrome::MAIN_WINDOW),
-                            DELETIONS_EVENT,
+                            event.wire_name(),
                             deleted,
                         );
                     }
@@ -201,26 +195,33 @@ fn main() {
                         badge::refresh(&handle);
                         let _ = handle.emit_to(
                             EventTarget::webview_window(window_chrome::MAIN_WINDOW),
-                            MOVES_EVENT,
+                            event.wire_name(),
                             moved,
                         );
                     }
                     mailx_core::CoreEvent::Previews(previews) => {
                         let _ = handle.emit_to(
                             EventTarget::webview_window(window_chrome::MAIN_WINDOW),
-                            PREVIEWS_EVENT,
+                            event.wire_name(),
                             previews,
+                        );
+                    }
+                    mailx_core::CoreEvent::BodyDownloadProgress(progress) => {
+                        let _ = handle.emit_to(
+                            EventTarget::webview_window(window_chrome::MAIN_WINDOW),
+                            event.wire_name(),
+                            progress,
                         );
                     }
                     mailx_core::CoreEvent::SentCopies(changed) => {
                         let _ = handle.emit_to(
                             EventTarget::webview_window(window_chrome::MAIN_WINDOW),
-                            SENT_COPIES_EVENT,
+                            event.wire_name(),
                             changed,
                         );
                     }
                     mailx_core::CoreEvent::Outbox(change) => {
-                        compose::emit_outbox(&handle, change);
+                        compose::emit_outbox(&handle, event.wire_name(), change);
                         let app = settings_handle.clone();
                         let outbox_id = change.outbox_id.clone();
                         notifications::send_result(
@@ -252,10 +253,10 @@ fn main() {
                         {
                             protocol.revoke_account(&removed.account_id);
                         }
-                        compose::emit_account_removed(&handle, removed);
+                        compose::emit_account_removed(&handle, event.wire_name(), removed);
                     }
                     mailx_core::CoreEvent::DraftChanged(change) => {
-                        compose::emit_draft(&handle, change);
+                        compose::emit_draft(&handle, event.wire_name(), change);
                     }
                     mailx_core::CoreEvent::NewMail(mail) => {
                         badge::refresh(&handle);
@@ -271,7 +272,7 @@ fn main() {
                         badge::refresh(&handle);
                         let _ = handle.emit_to(
                             EventTarget::webview_window(window_chrome::MAIN_WINDOW),
-                            SNOOZE_DUE_EVENT,
+                            event.wire_name(),
                             due,
                         );
                         notifications::snooze_due(
@@ -285,8 +286,8 @@ fn main() {
                     // compose run's events go only to the window that has its
                     // draft: its composer window, else the main window's
                     // inline composer.
-                    mailx_core::CoreEvent::Assistant(event) => {
-                        let target = event
+                    mailx_core::CoreEvent::Assistant(assistant_event) => {
+                        let target = assistant_event
                             .draft_id
                             .as_deref()
                             .and_then(window_access::parse_draft_id)
@@ -295,24 +296,37 @@ fn main() {
                             .unwrap_or_else(|| window_chrome::MAIN_WINDOW.to_owned());
                         let _ = handle.emit_to(
                             EventTarget::webview_window(target),
-                            assistant::EVENT,
-                            event,
+                            event.wire_name(),
+                            assistant_event,
                         );
                     }
                     // Saved conversations changed; the history list refetches.
                     mailx_core::CoreEvent::AssistantConversationsChanged(changed) => {
                         let _ = handle.emit_to(
                             EventTarget::webview_window(window_chrome::MAIN_WINDOW),
-                            assistant::CONVERSATIONS_EVENT,
+                            event.wire_name(),
                             changed,
                         );
                     }
                     mailx_core::CoreEvent::Backfill(tasks) => {
                         let _ = handle.emit_to(
                             EventTarget::webview_window(window_chrome::MAIN_WINDOW),
-                            BACKFILL_EVENT,
+                            event.wire_name(),
                             tasks,
                         );
+                    }
+                    mailx_core::CoreEvent::E2eeSync(changed) => {
+                        let _ = handle.emit_to(
+                            EventTarget::webview_window(window_chrome::MAIN_WINDOW),
+                            event.wire_name(),
+                            changed,
+                        );
+                        if let Some(revision) = changed.settings_revision {
+                            let _ = handle.emit(
+                                "mailx://settings-changed",
+                                mailx_core::SettingsChanged { revision },
+                            );
+                        }
                     }
                 });
             let events: mailx_core::Events = if let Ok(path) = &data_dir {
@@ -336,6 +350,8 @@ fn main() {
             app.manage(tray::TrayState::default());
             app.manage(updater::UpdaterState::default());
             app.manage(autostart::AutostartState::new(app.handle()));
+            #[cfg(windows)]
+            default_mail::repair_stale_registration_in_background();
             updater::start_scheduler(app.handle());
             // Prepare the data directory before exposing business commands;
             // the task itself runs on Tauri's blocking pool.
@@ -344,13 +360,18 @@ fn main() {
             mcp::setup(app.handle(), &state);
             auto_copy::setup(app.handle(), &state);
             badge::setup(app.handle());
+            mailto::setup(app.handle(), &state);
             let tray_app = app.handle().clone();
             state.add_ready_hook(move || tray::refresh(&tray_app));
             state.start_initialization();
             notifications::on_click(app.handle());
             let login_launch = autostart::is_login_launch(std::env::args());
+            let cold_mailto_hide = mailto::can_start_hidden_for_mailto(std::env::args());
             if !login_launch || autostart::user_activated(app.handle()) {
-                window_chrome::create_main_window(app.handle(), true)?;
+                if cold_mailto_hide {
+                    app.state::<mailto::MailtoQueue>().mark_started_hidden();
+                }
+                window_chrome::create_main_window(app.handle(), !cold_mailto_hide)?;
             } else {
                 lifecycle::set_login_startup_deferred(app.handle());
             }
@@ -373,12 +394,15 @@ fn main() {
             lifecycle::app_desktop_ready,
             autostart::autostart_get,
             autostart::autostart_set,
+            default_mail::default_mail_get,
+            default_mail::default_mail_set,
             commands::accounts_list,
             commands::accounts_get,
             commands::accounts_create,
             commands::accounts_remove,
             commands::accounts_update_connection,
             commands::accounts_update_profile,
+            commands::accounts_update_route,
             commands::accounts_oauth_reauthorize,
             commands::accounts_oauth_begin,
             commands::accounts_oauth_finish,
@@ -393,6 +417,16 @@ fn main() {
             commands::accounts_cancel_draft_verification,
             commands::accounts_open_provider_help,
             commands::folders_list,
+            commands::folders_create,
+            commands::folders_rename,
+            commands::folders_delete,
+            commands::folders_empty,
+            commands::folders_role_overrides_get,
+            commands::folders_role_overrides_set,
+            commands::folders_preferences_set,
+            commands::folders_pinned_reorder,
+            commands::folders_reorder,
+            commands::folders_order_reset,
             commands::folders_create_local,
             commands::folders_rename_local,
             commands::folders_delete_local,
@@ -420,6 +454,7 @@ fn main() {
             commands::links_open,
             commands::links_copy,
             commands::links_open_context,
+            commands::links_kind,
             commands::links_open_external,
             commands::sync_states,
             commands::sync_refresh,
@@ -432,13 +467,24 @@ fn main() {
             commands::emails_move,
             commands::emails_undo_move,
             commands::emails_archive,
+            commands::emails_archive_category,
             commands::emails_unarchive,
             commands::emails_set_flags,
             commands::emails_mark_scope_read,
             commands::emails_select,
+            commands::emails_set_tags,
+            commands::tags_list,
+            commands::tags_create,
+            commands::tags_update,
+            commands::tags_delete,
+            commands::tags_reorder,
             commands::contacts_list_aggregations,
             commands::contacts_sent_to,
             commands::contacts_set_aggregation,
+            commands::contacts_rename_aggregation,
+            commands::contacts_inspect_aggregation,
+            commands::contacts_list_sender_rules,
+            commands::contacts_set_sender_rule,
             commands::contacts_suggest,
             commands::fog_set_sender_category,
             commands::fog_remove_sender_category,
@@ -449,6 +495,12 @@ fn main() {
             commands::emails_acknowledge_snooze,
             commands::attachments_save,
             commands::attachments_reveal,
+            commands::attachments_preview_image,
+            commands::emails_preview_body_image,
+            commands::emails_copy_body_image,
+            commands::emails_save_body_image,
+            commands::emails_copy_body_image_url,
+            commands::clipboard_write_text,
             commands::avatars_get,
             commands::image_cache_clear,
             commands::translation_status,
@@ -467,6 +519,8 @@ fn main() {
             commands::ai_state,
             commands::ai_save_connection,
             commands::ai_remove_connection,
+            commands::ai_save_model,
+            commands::ai_remove_model,
             commands::ai_set_default_model,
             commands::ai_set_translation_model,
             commands::ai_set_route,
@@ -506,6 +560,10 @@ fn main() {
             compose_assist::compose_assist_snapshot,
             commands::settings_get,
             commands::settings_update,
+            commands::network_proxy_password,
+            commands::network_set_proxy_password,
+            commands::network_remove_proxy_password,
+            commands::network_test_route,
             commands::settings_list_system_fonts,
             commands::settings_pick_download_directory,
             commands::settings_clear_download_directory,
@@ -541,6 +599,20 @@ fn main() {
             identities::identities_dismiss_suggestion,
             identities::identities_delete,
             identities::identities_set_default,
+            commands::openpgp_state,
+            commands::openpgp_preview_import,
+            commands::openpgp_import,
+            commands::openpgp_delete_key,
+            commands::openpgp_export_public_key,
+            commands::openpgp_set_sender_key,
+            commands::openpgp_decrypt_message,
+            commands::openpgp_generate_key,
+            commands::openpgp_set_expiry,
+            commands::openpgp_revoke_key,
+            commands::openpgp_set_sender_defaults,
+            commands::openpgp_lookup_key,
+            openpgp::openpgp_prepare_body,
+            commands::openpgp_compose_status,
             signatures::signatures_list,
             signatures::signatures_save,
             signatures::signatures_delete,
@@ -590,6 +662,22 @@ fn main() {
             mcp_clients::mcp_agent_setup,
             mcp_clients::mcp_agent_remove,
             mcp_clients::mcp_diagnose,
+            commands::e2ee_sync_status,
+            commands::e2ee_sync_save_config,
+            commands::e2ee_sync_test_connection,
+            commands::e2ee_sync_setup_or_unlock,
+            commands::e2ee_sync_run_now,
+            commands::e2ee_sync_restore_from_remote,
+            commands::e2ee_sync_lock,
+            commands::e2ee_sync_disconnect,
+            commands::e2ee_sync_change_passphrase,
+            commands::e2ee_sync_recovery_key,
+            commands::e2ee_sync_reset_passphrase,
+            commands::e2ee_sync_clear_remote_secrets,
+            commands::e2ee_backup_export,
+            commands::e2ee_backup_pick,
+            commands::e2ee_backup_preview,
+            commands::e2ee_backup_import,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build the MailX desktop host");
@@ -616,6 +704,17 @@ fn main() {
             // Rust core alive instead of quitting the application.
             if !(code.is_none() && lifecycle::take_expected_window_empty_exit(_app)) {
                 compose::request_quit(_app);
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Opened { urls } = &_event {
+            let mailtos = urls
+                .iter()
+                .filter(|url| url.scheme().eq_ignore_ascii_case("mailto"))
+                .map(|url| url.as_str().to_owned())
+                .collect::<Vec<_>>();
+            if !mailtos.is_empty() {
+                mailto::enqueue_or_dispatch(_app, mailtos);
             }
         }
         #[cfg(target_os = "macos")]

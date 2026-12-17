@@ -115,7 +115,7 @@ export function TextField({ id, label, value, onChange, placeholder, description
 }
 
 export function ConnectionFields({ protocol, value, emailAddress, onChange, error, fixedEndpoint, fieldsOnly = false }: {
-  protocol: 'imap' | 'smtp'
+  protocol: 'imap' | 'smtp' | 'pop3'
   value: ConnectionDraft
   emailAddress: string
   onChange<K extends keyof ConnectionDraft>(field: K, value: ConnectionDraft[K]): void
@@ -124,7 +124,8 @@ export function ConnectionFields({ protocol, value, emailAddress, onChange, erro
   fieldsOnly?: boolean
 }) {
   useTranslation()
-  const isImap = protocol === 'imap'
+  // Only SMTP is the outgoing side; IMAP and POP3 both receive.
+  const incoming = protocol !== 'smtp'
   const name = protocol.toUpperCase()
   // Choosing no encryption waits for an explicit confirmation.
   const [confirmPlaintext, setConfirmPlaintext] = useState(false)
@@ -133,7 +134,7 @@ export function ConnectionFields({ protocol, value, emailAddress, onChange, erro
   const securityItems = { implicit: 'TLS', startTls: 'STARTTLS', none: t('accounts:securityNone') }
   const fields = <>
         <TextField id={`${protocol}.host`} label={t('accounts:serverHost', { name })} value={value.host} error={error} readOnly={fixedEndpoint}
-          placeholder={isImap ? 'imap.example.com' : 'smtp.example.com'} onChange={(host) => { if (!fixedEndpoint) onChange('host', host) }} />
+          placeholder={`${protocol}.example.com`} onChange={(host) => { if (!fixedEndpoint) onChange('host', host) }} />
         <div className="grid grid-cols-2 gap-4">
           <TextField id={`${protocol}.port`} label={t('accounts:serverPort', { name })} value={value.port} inputMode="numeric" error={error} readOnly={fixedEndpoint}
             onChange={(port) => { if (!fixedEndpoint) onChange('port', port) }} />
@@ -170,8 +171,8 @@ export function ConnectionFields({ protocol, value, emailAddress, onChange, erro
           placeholder={emailAddress.trim() || t('accounts:usernameDefaultPlaceholder')} description={t('accounts:usernameDefaultHint')}
           error={error} onChange={(username) => onChange('username', username)} />
     </>
-  return fieldsOnly ? fields : <SettingsGroup title={isImap ? t('accounts:incomingServer') : t('accounts:outgoingServer')} badge={<Badge variant="secondary">{name}</Badge>}
-    description={isImap ? t('accounts:incomingParametersHint') : t('accounts:separateServersHint')}>{fields}</SettingsGroup>
+  return fieldsOnly ? fields : <SettingsGroup title={incoming ? t('accounts:incomingServer') : t('accounts:outgoingServer')} badge={<Badge variant="secondary">{name}</Badge>}
+    description={incoming ? t('accounts:incomingParametersHint') : t('accounts:separateServersHint')}>{fields}</SettingsGroup>
 }
 
 export function PasswordField({ id, label, value, onChange, canKeep, error, placeholder, description }: {
@@ -216,15 +217,17 @@ export function PasswordField({ id, label, value, onChange, canKeep, error, plac
  * the connection form and the browser sign-in step, which has no servers or
  * passwords to ask for.
  */
-export function RouteFields({ draft, change, error, oldProxyAuth }: {
+export function RouteFields({ draft, change, error, oldProxyAuth, embedded = false }: {
   draft: AccountDraft
   change<K extends keyof AccountDraft>(key: K, value: AccountDraft[K]): void
   error: ClientFailure | null
   /** The saved proxy login when editing; `null` for a new account. */
   oldProxyAuth: { passwordConfigured: boolean } | null
+  /** When inside a `SettingsDisclosure` card, omit the outer `SettingsGroup` card wrapper. */
+  embedded?: boolean
 }) {
   useTranslation()
-  return (<SettingsGroup title={t('accounts:networkRoute')} description={t('accounts:routeDescription')}>
+  const fields = (<>
               <Field>
                 <FieldLabel htmlFor="routeKind" className="text-sm leading-snug font-medium">{t('accounts:connectionMode')}</FieldLabel>
                 <Select value={draft.routeKind} onValueChange={(value) => {
@@ -266,7 +269,9 @@ export function RouteFields({ draft, change, error, oldProxyAuth }: {
                   <Switch id="imageProxyDns" checked={draft.imageProxyDns} onCheckedChange={(value) => change('imageProxyDns', value)} />
                 </Field>
               </>}
-          </SettingsGroup>)
+  </>)
+  if (embedded) return <FieldGroup>{fields}</FieldGroup>
+  return <SettingsGroup title={t('accounts:networkRoute')} description={t('accounts:routeDescription')}>{fields}</SettingsGroup>
 }
 
 /**
@@ -283,9 +288,9 @@ export function ConnectionForm({
   const newProvider = account ? undefined : provider
   const setup = provider.setup
   const credentialText = providerCredentialText(setup)
-  const errorContext = !account && provider.preset ? { emailAddress: providerEmailRequired(provider) } : undefined
   const [draft, setDraft] = useState(() => resume ?? initialDraft(account, provider))
-  const [advanced, setAdvanced] = useState(!!account || !!resume)
+  const errorContext = !account && provider.preset ? { emailAddress: providerEmailRequired(provider, draft.emailAddress) } : undefined
+  const [advanced, setAdvanced] = useState(() => Boolean(resume) || (!setup && Boolean(account)))
   const [helpFailed, setHelpFailed] = useState(false)
   const [error, setError] = useState<ClientFailure | null>(initialError)
   const [testError, setTestError] = useState(false)
@@ -419,7 +424,7 @@ export function ConnectionForm({
     }
   }
 
-  const fixedEndpoint = newProvider?.preset?.domains === 'organization'
+  const fixedEndpoint = Boolean(newProvider?.preset?.fixedEndpoint)
   const serverFields = <>
     <ConnectionFields protocol="imap" value={draftServer(draft, 'imap', newProvider)} emailAddress={draft.emailAddress}
       fixedEndpoint={fixedEndpoint} error={error} onChange={(field, value) => changeServer('imap', field, value)} />

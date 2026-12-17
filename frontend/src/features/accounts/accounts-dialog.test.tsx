@@ -24,6 +24,26 @@ function renderDialog(rows: Account[] = [exampleAccount()], target: { accountId?
 }
 
 describe('accounts dialog', () => {
+  it('distinguishes mailboxes with the same display name and identifies profiles without members or a desktop shortcut', () => {
+    const mailboxes = [exampleAccount({ displayName: 'Inbox' }), { ...second, displayName: 'Inbox' }]
+    const shared = { id: 'shared', name: 'Shared', accountIds: mailboxes.map(a => a.id), color: '#2563eb', defaultSenderAccountId: null }
+    const empty = { ...shared, id: 'empty', name: 'Empty', accountIds: [] }
+    const onEdit = vi.fn()
+    render(<AccountsDialog client={testClient(mailboxes)} target={{ section: 'profiles' }} accounts={mailboxes} syncStates={{}}
+      onClose={vi.fn()} onAccountsChanged={vi.fn()} onAddAccount={vi.fn()}
+      profiles={{ items: [shared, empty], shortcutSlots: [null, shared.id], busy: false, onNew: vi.fn(), onEdit, onReorder: vi.fn() }} />)
+    const profilesNav = screen.getByRole('button', { name: '邮箱分组' })
+    expect(profilesNav.closest('[data-sidebar="footer"]')).not.toBeNull()
+    expect(profilesNav).toHaveAttribute('aria-current', 'page')
+    expect(profilesNav).toHaveAttribute('data-active')
+    const row = screen.getByRole('button', { name: '编辑Shared' })
+    for (const account of mailboxes) expect(row).toHaveAccessibleDescription(expect.stringContaining(account.emailAddress))
+    expect(row).toHaveAccessibleDescription(/键盘快捷键.*2/)
+    expect(screen.getByRole('button', { name: '编辑Empty' })).toHaveAccessibleDescription(/无账号.*键盘快捷键.*无/)
+    fireEvent.click(row)
+    expect(onEdit).toHaveBeenCalledExactlyOnceWith('shared')
+  })
+
   it('keeps unsaved profile input and updates an existing field error when switching language', async () => {
     const { client, dialog } = renderDialog()
     const name = await within(dialog).findByLabelText('账号名称')
@@ -46,7 +66,7 @@ describe('accounts dialog', () => {
     expect(within(dialog).getAllByText('IMAP/SMTP').length).toBeGreaterThan(0)
     await userEvent.click(within(dialog).getByRole('button', { name: '连接详情' }))
     expect(within(dialog).getByText(/IMAP · imap\.example\.com:993 · TLS/)).toBeInTheDocument()
-    expect(within(dialog).getByText('直接连接')).toBeInTheDocument()
+    expect(within(dialog).getAllByText('保持直连').length).toBeGreaterThan(0)
     // Connection fields are not editable here.
     expect(within(dialog).queryByLabelText('IMAP 主机')).not.toBeInTheDocument()
   })
@@ -645,4 +665,149 @@ it('saves a per-account sync window override without touching the connection', a
     profile: { displayName: '工作邮箱', color: null, senderName: null, useProviderIcon: true, syncWindow: 'year1' },
   }))
   expect(client.updateConnection).not.toHaveBeenCalled()
+})
+
+it('scrolls the detail pane inside an inner container below the close-button clearance', async () => {
+  const { dialog } = renderDialog()
+  await within(dialog).findByLabelText('账号名称')
+  const main = within(dialog).getByRole('main')
+  expect(main).toHaveClass('overflow-hidden')
+  expect(main).not.toHaveClass('overflow-y-auto')
+  const scroller = main.querySelector('[data-slot="accounts-detail-scroll"]')!
+  expect(scroller).toHaveClass('overflow-y-auto')
+  expect(main.firstElementChild).toHaveClass('h-11', 'shrink-0')
+  expect(main.firstElementChild).not.toBe(scroller)
+  const closeButton = within(dialog).getByRole('button', { name: '关闭' })
+  expect(closeButton).toHaveClass('z-10')
+})
+
+it('confirms inline profile deletion and lets accounts toggle profile membership with sole-member protection', async () => {
+  const user = userEvent.setup()
+  const mailboxes = [exampleAccount({ displayName: 'Primary' }), second]
+  const soloProfile = { id: 'solo', name: 'Solo', accountIds: [mailboxes[0].id], color: '#2563eb', defaultSenderAccountId: null }
+  const sharedProfile = { id: 'shared', name: 'Shared', accountIds: mailboxes.map((a) => a.id), color: '#16a34a', defaultSenderAccountId: null }
+  const onDelete = vi.fn().mockResolvedValue(undefined)
+  const onToggleAccount = vi.fn().mockResolvedValue(undefined)
+  const profilesManager = {
+    items: [soloProfile, sharedProfile],
+    busy: false,
+    onNew: vi.fn(),
+    onEdit: vi.fn(),
+    onReorder: vi.fn().mockResolvedValue(undefined),
+    onDelete,
+    onToggleAccount,
+  }
+
+  const { rerender } = render(
+    <AccountsDialog
+      client={testClient(mailboxes)}
+      target={{ accountId: mailboxes[0].id }}
+      accounts={mailboxes}
+      syncStates={{}}
+      onClose={vi.fn()}
+      onAccountsChanged={vi.fn()}
+      onAddAccount={vi.fn()}
+      profiles={profilesManager}
+    />,
+  )
+
+  const soloCheck = await screen.findByRole('checkbox', { name: 'Solo' })
+  const sharedCheck = screen.getByRole('checkbox', { name: 'Shared' })
+  expect(soloCheck).toHaveAttribute('aria-checked', 'true')
+  expect(soloCheck).toBeDisabled()
+  expect(sharedCheck).toHaveAttribute('aria-checked', 'true')
+  expect(sharedCheck).not.toBeDisabled()
+
+  await user.click(sharedCheck)
+  expect(onToggleAccount).toHaveBeenCalledExactlyOnceWith('shared', mailboxes[0].id, false)
+
+  rerender(
+    <AccountsDialog
+      client={testClient(mailboxes)}
+      target={{ section: 'profiles' }}
+      accounts={mailboxes}
+      syncStates={{}}
+      onClose={vi.fn()}
+      onAccountsChanged={vi.fn()}
+      onAddAccount={vi.fn()}
+      profiles={profilesManager}
+    />,
+  )
+
+  await user.click(await screen.findByRole('button', { name: '删除Solo' }))
+  const confirm = await screen.findByRole('alertdialog')
+  expect(within(confirm).getByText('邮箱账号和邮件都会保留。')).toBeInTheDocument()
+  await user.click(within(confirm).getByRole('button', { name: '删除邮箱分组' }))
+  await waitFor(() => expect(onDelete).toHaveBeenCalledExactlyOnceWith('solo'))
+})
+
+it('keeps per-account network routing folded under Advanced for both IMAP and OAuth2 accounts and saves via updateAccountRoute', async () => {
+  const user = userEvent.setup()
+  const imap = exampleAccount({ route: { kind: 'inherit' } })
+  const endpoint = { id: 'oauth-profile', generation: 1, credentialConfigured: true, trust: 'trusted' as const }
+  const oauth = exampleAccount({
+    id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+    displayName: 'Outlook OAuth',
+    emailAddress: 'oauth@outlook.com',
+    providerId: 'microsoft-personal',
+    route: { kind: 'inherit' },
+    authentication: {
+      kind: 'oauth2',
+      configuration: {
+        providerId: 'microsoft-personal',
+        issuer: 'https://login.microsoftonline.com/consumers/v2.0',
+        clientRegistrationId: 'desktop',
+        authorizationSubject: 'sub-1',
+        targetMailboxResource: null,
+      },
+      state: 'connected',
+      imap: endpoint,
+      smtp: endpoint,
+    },
+  })
+  const client = testClient([imap, oauth])
+  const { dialog, onAccountsChanged } = renderDialog([imap, oauth], { accountId: imap.id }, client)
+
+  // Folded by default on IMAP account
+  const toggle = await within(dialog).findByRole('button', { name: /^高级/ })
+  expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  expect(within(dialog).queryByLabelText('连接方式')).not.toBeInTheDocument()
+
+  await user.click(toggle)
+  expect(toggle).toHaveAttribute('aria-expanded', 'true')
+  await user.click(within(dialog).getByRole('combobox', { name: '连接方式' }))
+  await user.click(await screen.findByRole('option', { name: '保持直连' }))
+  await user.click(within(dialog).getByRole('button', { name: '保存路由' }))
+  await waitFor(() => expect(client.updateAccountRoute).toHaveBeenCalledWith({
+    accountId: imap.id,
+    expectedRevision: imap.revision,
+    route: { kind: 'direct' },
+  }))
+  expect(onAccountsChanged).toHaveBeenCalledOnce()
+
+  // Switch to OAuth2 account: Advanced disclosure is also available and folded by default
+  await user.click(within(dialog).getByRole('button', { name: /^Outlook OAuth/ }))
+  const oauthToggle = await within(dialog).findByRole('button', { name: /^高级/ })
+  expect(oauthToggle).toHaveAttribute('aria-expanded', 'false')
+  await user.click(oauthToggle)
+  await user.click(within(dialog).getByRole('combobox', { name: '连接方式' }))
+  await user.click(await screen.findByRole('option', { name: '自定义代理' }))
+  await user.type(within(dialog).getByLabelText('代理主机'), '127.0.0.1')
+  await user.clear(within(dialog).getByLabelText('代理端口'))
+  await user.type(within(dialog).getByLabelText('代理端口'), '7890')
+  await user.click(within(dialog).getByRole('button', { name: '保存路由' }))
+  await waitFor(() => expect(client.updateAccountRoute).toHaveBeenLastCalledWith({
+    accountId: oauth.id,
+    expectedRevision: oauth.revision,
+    route: {
+      kind: 'custom',
+      proxyKind: 'socks5',
+      host: '127.0.0.1',
+      port: 7890,
+      dns: 'proxy',
+      imageProxyDns: false,
+      confirmImageProxyDns: false,
+      authentication: null,
+    },
+  }))
 })

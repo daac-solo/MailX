@@ -5,14 +5,21 @@
 //! current UIDVALIDITY generation, present on the server, not deleted locally.
 //! Inbox queries also leave out mail archived on this device, as the inbox
 //! list does; junk and trash are other folder roles and never match.
+use std::{
+    borrow::Cow,
+    collections::{BTreeSet, HashSet},
+};
+
 use rusqlite::{OptionalExtension, params, params_from_iter, types::Value};
+use serde::Deserialize;
 
 use super::{
-    LOCAL_COPIES, SUMMARY_COLUMNS, VISIBLE_MESSAGES, archived_sql, body_state, snoozed_sql, summary,
+    LOCAL_COPIES, SUMMARY_COLUMNS, VISIBLE_MESSAGES, archived_sql, blocked_sql, body_state,
+    effective_category_sql, in_main_list_sql, priority_sql, snoozed_sql, summary,
 };
 use crate::{
     AppError,
-    mail::{BodyState, EmailSummary, MailAddress},
+    mail::{BodyState, CategoryUnreadCounts, EmailSummary, MailAddress},
     storage::{Storage, outbox::EXPLICIT_RECIPIENT},
 };
 
@@ -21,16 +28,20 @@ const INBOX: &str = concat!(
     "f.role = 'inbox' AND NOT ",
     archived_sql!(),
     " AND NOT ",
-    snoozed_sql!()
+    snoozed_sql!(),
+    " AND NOT ",
+    blocked_sql!()
 );
 
 /// Every inbox row, locally archived mail included: activity counts mail as
-/// received whatever happened to it on this device afterwards.
+/// received whatever happened to it on this device afterwards (excluding locally blocked senders).
 /// The folder restriction is repeated as `m.folder_id IN (...)` so SQLite,
 /// which has no table statistics here, reads `messages_by_folder` by
 /// `received_at` range instead of scanning every message.
-const RECEIVED: &str =
-    "f.role = 'inbox' AND m.folder_id IN (SELECT id FROM folders WHERE role = 'inbox')";
+const RECEIVED: &str = concat!(
+    "f.role = 'inbox' AND m.folder_id IN (SELECT id FROM folders WHERE role = 'inbox') AND NOT ",
+    blocked_sql!()
+);
 /// Sent-role rows, with the same planner hint.
 const SENT: &str =
     "f.role = 'sent' AND m.folder_id IN (SELECT id FROM folders WHERE role = 'sent')";
@@ -81,28 +92,57 @@ pub(crate) struct CodeSource {
     pub text: Option<String>,
 }
 
+/// The selected mailbox accounts, encoded once for SQLite's JSON table function.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct OverviewScope<'a> {
+    ids: Option<&'a [String]>,
+    json: Option<String>,
+}
+
+impl<'a> OverviewScope<'a> {
+    pub(crate) fn new(ids: Option<&'a [String]>) -> Result<Self, AppError> {
+        let json = ids
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|_| AppError::new(crate::ErrorCode::Internal))?;
+        Ok(Self { ids, json })
+    }
+
+    // The index and alias come solely from the SQL at each call site.
+    fn clause(alias: &str, index: u32) -> String {
+        format!(
+            "AND (?{index} IS NULL OR {alias}.account_id IN (SELECT value FROM json_each(?{index})))"
+        )
+    }
+}
+
 impl Storage {
     /// Inbox messages received strictly after `since`, per account (accounts
     /// without any are left out), and the newest `latest` of them.
     pub(crate) fn overview_new_mail(
         &self,
+        scope: &OverviewScope<'_>,
         since: &str,
         latest: u32,
     ) -> Result<NewMailRows, AppError> {
+        let filter = OverviewScope::clause("m", 2);
         let mut statement = self.db.prepare(&format!(
-            "SELECT m.account_id, COUNT(*) {VISIBLE_MESSAGES} AND {INBOX} AND m.received_at > ?1
+            "SELECT m.account_id, COUNT(*) {VISIBLE_MESSAGES} AND {INBOX} AND m.received_at > ?1 {filter}
              GROUP BY m.account_id ORDER BY m.account_id"
         ))?;
         let counts = statement
-            .query_map([since], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .query_map(params![since, scope.json], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?
             .collect::<Result<Vec<_>, _>>()?;
         drop(statement);
+        let filter = OverviewScope::clause("m", 3);
         let mut statement = self.db.prepare(&format!(
-            "SELECT {SUMMARY_COLUMNS} {VISIBLE_MESSAGES} AND {INBOX} AND m.received_at > ?1
+            "SELECT {SUMMARY_COLUMNS} {VISIBLE_MESSAGES} AND {INBOX} AND m.received_at > ?1 {filter}
              ORDER BY m.received_at DESC, m.id DESC LIMIT ?2"
         ))?;
         let items = statement
-            .query_map(params![since, latest], summary)?
+            .query_map(params![since, latest, scope.json], summary)?
             .collect::<rusqlite::Result<Vec<_>>>()?
             .into_iter()
             .collect::<Result<Vec<_>, AppError>>()?;
@@ -164,12 +204,19 @@ impl Storage {
     /// scope of [`Self::overview_new_mail`].
     pub(crate) fn overview_new_senders(
         &self,
+        scope: &OverviewScope<'_>,
         since: &str,
         limit: u32,
     ) -> Result<Vec<TopSender>, AppError> {
         self.overview_top_senders(
-            &format!("{INBOX} AND m.received_at > ?1"),
-            vec![Value::from(since.to_owned())],
+            &format!(
+                "{INBOX} AND m.received_at > ?1 {}",
+                OverviewScope::clause("m", 2)
+            ),
+            vec![
+                Value::from(since.to_owned()),
+                scope.json.clone().map_or(Value::Null, Value::Text),
+            ],
             1,
             limit,
         )
@@ -181,12 +228,16 @@ impl Storage {
     /// index instead of every inbox row.
     pub(crate) fn overview_unread_senders(
         &self,
+        scope: &OverviewScope<'_>,
         min_count: u32,
         limit: u32,
     ) -> Result<Vec<TopSender>, AppError> {
         self.overview_top_senders(
-            &format!("{INBOX} AND m.is_read = 0"),
-            vec![],
+            &format!(
+                "{INBOX} AND m.is_read = 0 {}",
+                OverviewScope::clause("m", 1)
+            ),
+            vec![scope.json.clone().map_or(Value::Null, Value::Text)],
             min_count,
             limit,
         )
@@ -195,15 +246,95 @@ impl Storage {
     /// Starred unread messages in the Starred view's scope: every folder but
     /// junk and trash, locally archived mail included. The literal flag values
     /// let SQLite use the partial `messages_starred_unread` index.
-    pub(crate) fn overview_starred_unread(&self) -> Result<u32, AppError> {
+    pub(crate) fn overview_starred_unread(
+        &self,
+        scope: &OverviewScope<'_>,
+    ) -> Result<u32, AppError> {
+        let filter = OverviewScope::clause("m", 1);
         Ok(self.db.query_row(
             &format!(
-                "SELECT COUNT(*) {VISIBLE_MESSAGES} AND m.is_flagged = 1 AND m.is_read = 0
-                 AND f.role <> 'junk' AND f.role <> 'trash'"
+                "SELECT COUNT(*) {VISIBLE_MESSAGES} {filter} AND m.is_flagged = 1 AND m.is_read = 0
+                 AND f.role <> 'junk' AND f.role <> 'trash' AND NOT {}",
+                blocked_sql!()
             ),
-            [],
+            [scope.json.as_deref()],
             |row| row.get(0),
         )?)
+    }
+
+    /// Unread messages from priority senders in the unified inbox scope
+    /// (excluding archived, snoozed, and locally blocked mail).
+    pub(crate) fn overview_priority_unread(
+        &self,
+        scope: &OverviewScope<'_>,
+    ) -> Result<u32, AppError> {
+        let filter = OverviewScope::clause("m", 1);
+        Ok(self.db.query_row(
+            &format!(
+                "SELECT COUNT(*) {VISIBLE_MESSAGES} {filter} AND {INBOX} AND m.is_read = 0 AND {}",
+                priority_sql!()
+            ),
+            [scope.json.as_deref()],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Up to `limit` newest unread inbox messages shown directly in Focused Inbox
+    /// (passing main-list rules), excluding archived, snoozed, and blocked mail.
+    pub(crate) fn overview_focused_unread(
+        &self,
+        scope: &OverviewScope<'_>,
+        code_cutoff: &str,
+        limit: u32,
+    ) -> Result<Vec<EmailSummary>, AppError> {
+        // The main-list macro contains the anonymous parameter bound to code_cutoff.
+        let filter = OverviewScope::clause("m", 3);
+        let mut statement = self.db.prepare(&format!(
+            "SELECT {SUMMARY_COLUMNS} {VISIBLE_MESSAGES} AND {INBOX} AND m.is_read = 0
+             AND {} {filter}
+             ORDER BY m.received_at DESC, m.id DESC LIMIT ?2",
+            in_main_list_sql!(),
+        ))?;
+        let items = statement
+            .query_map(params![code_cutoff, limit, scope.json], summary)?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .collect::<Result<Vec<_>, AppError>>()?;
+        Ok(items)
+    }
+
+    /// Unread counts of folded non-main-list inbox messages in `notifications`
+    /// and `newsletters`.
+    pub(crate) fn overview_category_unread(
+        &self,
+        scope: &OverviewScope<'_>,
+        code_cutoff: &str,
+    ) -> Result<CategoryUnreadCounts, AppError> {
+        let filter = OverviewScope::clause("m", 2);
+        let mut counts = CategoryUnreadCounts::default();
+        let mut statement = self.db.prepare(&format!(
+            "SELECT {} AS cat, COUNT(*)
+             {VISIBLE_MESSAGES} AND {INBOX} AND m.is_read = 0
+             AND NOT {} {filter}
+             AND {} IN ('notifications', 'newsletters')
+             GROUP BY cat",
+            effective_category_sql!(),
+            in_main_list_sql!(),
+            effective_category_sql!(),
+        ))?;
+        let rows = statement
+            .query_map(params![code_cutoff, scope.json], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, u32>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        for (cat, count) in rows {
+            match cat.as_str() {
+                "notifications" => counts.notifications = count,
+                "newsletters" => counts.newsletters = count,
+                _ => {}
+            }
+        }
+        Ok(counts)
     }
 
     /// At most `limit` inbox messages received at or after `after`, newest
@@ -211,10 +342,12 @@ impl Storage {
     /// a body: it reads only what is already stored.
     pub(crate) fn overview_code_sources(
         &self,
+        scope: &OverviewScope<'_>,
         after: &str,
         limit: u32,
         max_text_bytes: usize,
     ) -> Result<Vec<CodeSource>, AppError> {
+        let filter = OverviewScope::clause("m", 4);
         let max_text_bytes = i64::try_from(max_text_bytes).unwrap_or(i64::MAX);
         let mut statement = self.db.prepare(&format!(
             "SELECT m.id, m.account_id, m.folder_id, m.subject, m.from_name, m.from_address,
@@ -223,11 +356,11 @@ impl Storage {
                       WHERE b.message_id = m.id),
                     (SELECT b.plain_text FROM message_bodies b
                       WHERE b.message_id = m.id AND length(CAST(b.plain_text AS BLOB)) <= ?3)
-             {VISIBLE_MESSAGES} AND {INBOX} AND m.received_at >= ?1
+             {VISIBLE_MESSAGES} {filter} AND {INBOX} AND m.received_at >= ?1
              ORDER BY m.received_at DESC, m.id DESC LIMIT ?2"
         ))?;
         let rows = statement
-            .query_map(params![after, limit, max_text_bytes], |row| {
+            .query_map(params![after, limit, max_text_bytes, scope.json], |row| {
                 let body_state = body_state(&row.get::<_, String>(7)?)?;
                 let ready = body_state == BodyState::Ready;
                 let preview: String = row.get(8)?;
@@ -262,15 +395,17 @@ impl Storage {
     /// when its body has been downloaded (empty otherwise).
     pub(crate) fn overview_attachments(
         &self,
+        scope: &OverviewScope<'_>,
         after: &str,
         limit: u32,
     ) -> Result<Vec<(EmailSummary, Vec<String>)>, AppError> {
+        let filter = OverviewScope::clause("m", 3);
         let mut statement = self.db.prepare(&format!(
-            "SELECT {SUMMARY_COLUMNS} {VISIBLE_MESSAGES} AND {INBOX} AND m.has_attachment = 1
+            "SELECT {SUMMARY_COLUMNS} {VISIBLE_MESSAGES} {filter} AND {INBOX} AND m.has_attachment = 1
              AND m.received_at >= ?1 ORDER BY m.received_at DESC, m.id DESC LIMIT ?2"
         ))?;
         let items = statement
-            .query_map(params![after, limit], summary)?
+            .query_map(params![after, limit, scope.json], summary)?
             .collect::<rusqlite::Result<Vec<_>>>()?
             .into_iter()
             .collect::<Result<Vec<_>, AppError>>()?;
@@ -294,14 +429,22 @@ impl Storage {
     /// Inbox mail received in each half-open range `[bounds[i], bounds[i + 1])`,
     /// locally archived mail included. Each count is a range scan on
     /// `messages_by_folder`.
-    pub(crate) fn overview_received(&self, bounds: &[String]) -> Result<Vec<u32>, AppError> {
+    pub(crate) fn overview_received(
+        &self,
+        scope: &OverviewScope<'_>,
+        bounds: &[String],
+    ) -> Result<Vec<u32>, AppError> {
+        let filter = OverviewScope::clause("m", 3);
         let mut statement = self.db.prepare(&format!(
-            "SELECT COUNT(*) {VISIBLE_MESSAGES} AND {RECEIVED}
+            "SELECT COUNT(*) {VISIBLE_MESSAGES} {filter} AND {RECEIVED}
              AND m.received_at >= ?1 AND m.received_at < ?2"
         ))?;
         bounds
             .windows(2)
-            .map(|range| Ok(statement.query_row(params![range[0], range[1]], |row| row.get(0))?))
+            .map(|range| {
+                Ok(statement
+                    .query_row(params![range[0], range[1], scope.json], |row| row.get(0))?)
+            })
             .collect()
     }
 
@@ -309,17 +452,19 @@ impl Storage {
     /// archived mail left out), and how many of those are unread.
     pub(crate) fn overview_inbox_unread(
         &self,
+        scope: &OverviewScope<'_>,
         from: &str,
         to: &str,
     ) -> Result<(u32, u32), AppError> {
+        let filter = OverviewScope::clause("m", 3);
         Ok(self.db.query_row(
             &format!(
-                "SELECT COUNT(*), COALESCE(SUM(m.is_read = 0), 0) {VISIBLE_MESSAGES} AND {RECEIVED}
+                "SELECT COUNT(*), COALESCE(SUM(m.is_read = 0), 0) {VISIBLE_MESSAGES} {filter} AND {RECEIVED}
                  AND NOT {} AND NOT {} AND m.received_at >= ?1 AND m.received_at < ?2",
                 archived_sql!(),
                 snoozed_sql!()
             ),
-            params![from, to],
+            params![from, to, scope.json],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?)
     }
@@ -328,15 +473,22 @@ impl Storage {
     /// rows plus local Sent copies. A local copy matched to its server copy
     /// has `server_copy_message_id` set and leaves [`LOCAL_COPIES`], exactly
     /// as in the Sent list, so each sent message counts once.
-    pub(crate) fn overview_sent(&self, from: &str, to: &str) -> Result<u32, AppError> {
+    pub(crate) fn overview_sent(
+        &self,
+        scope: &OverviewScope<'_>,
+        from: &str,
+        to: &str,
+    ) -> Result<u32, AppError> {
+        let remote = OverviewScope::clause("m", 3);
+        let local = OverviewScope::clause("o", 3);
         Ok(self.db.query_row(
             &format!(
-                "SELECT (SELECT COUNT(*) {VISIBLE_MESSAGES} AND {SENT}
+                "SELECT (SELECT COUNT(*) {VISIBLE_MESSAGES} {remote} AND {SENT}
                          AND m.received_at >= ?1 AND m.received_at < ?2)
-                      + (SELECT COUNT(*) {LOCAL_COPIES}
+                      + (SELECT COUNT(*) {LOCAL_COPIES} {local}
                          AND o.accepted_at >= ?1 AND o.accepted_at < ?2)"
             ),
-            params![from, to],
+            params![from, to, scope.json],
             |row| row.get(0),
         )?)
     }
@@ -352,9 +504,13 @@ impl Storage {
     /// not clear it, so the answer holds steady while folders sync.
     pub(crate) fn overview_history_complete(
         &self,
+        scope: &OverviewScope<'_>,
         window_start_by: &str,
     ) -> Result<bool, AppError> {
-        let account_ids = self.account_ids()?;
+        let mut account_ids = self.account_ids()?;
+        if let Some(ids) = scope.ids {
+            account_ids.retain(|id| ids.contains(id));
+        }
         if account_ids.is_empty() {
             return Ok(false);
         }
@@ -403,16 +559,18 @@ impl Storage {
     /// included.
     pub(crate) fn overview_senders(
         &self,
+        scope: &OverviewScope<'_>,
         from: &str,
         to: &str,
     ) -> Result<Vec<SenderCount>, AppError> {
+        let filter = OverviewScope::clause("m", 3);
         let mut statement = self.db.prepare(&format!(
-            "SELECT lower(m.from_address), COUNT(*), MAX(m.received_at) {VISIBLE_MESSAGES}
+            "SELECT lower(m.from_address), COUNT(*), MAX(m.received_at) {VISIBLE_MESSAGES} {filter}
              AND {RECEIVED} AND m.received_at >= ?1 AND m.received_at < ?2
              AND m.from_address <> '' GROUP BY lower(m.from_address)"
         ))?;
         let rows = statement
-            .query_map(params![from, to], |row| {
+            .query_map(params![from, to, scope.json], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?))
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -424,18 +582,20 @@ impl Storage {
     /// `messages_by_sender`.
     pub(crate) fn overview_sender_name(
         &self,
+        scope: &OverviewScope<'_>,
         address: &str,
         from: &str,
         to: &str,
     ) -> Result<Option<(String, String)>, AppError> {
+        let filter = OverviewScope::clause("m", 4);
         let mut statement = self.db.prepare_cached(&format!(
-            "SELECT m.from_name, m.received_at {VISIBLE_MESSAGES} AND f.role = 'inbox'
+            "SELECT m.from_name, m.received_at {VISIBLE_MESSAGES} {filter} AND f.role = 'inbox'
              AND lower(m.from_address) = ?1 AND m.received_at >= ?2 AND m.received_at < ?3
              AND COALESCE(m.from_name, '') <> ''
              ORDER BY m.received_at DESC, m.id DESC LIMIT 1"
         ))?;
         Ok(statement
-            .query_row(params![address, from, to], |row| {
+            .query_row(params![address, from, to, scope.json], |row| {
                 Ok((row.get(0)?, row.get(1)?))
             })
             .optional()?)
@@ -445,14 +605,17 @@ impl Storage {
     /// of server rows, the explicit recipients (Bcc included) of local copies.
     pub(crate) fn overview_sent_recipients(
         &self,
+        scope: &OverviewScope<'_>,
         from: &str,
         to: &str,
     ) -> Result<Vec<SentRecipient>, AppError> {
+        let remote = OverviewScope::clause("m", 3);
+        let local = OverviewScope::clause("o", 3);
         let mut statement = self.db.prepare(&format!(
             "WITH s AS (SELECT m.id, m.received_at, m.to_addresses, m.cc_addresses
-                        {VISIBLE_MESSAGES} AND {SENT}
+                        {VISIBLE_MESSAGES} {remote} AND {SENT}
                         AND m.received_at >= ?1 AND m.received_at < ?2),
-                  l AS (SELECT o.id, o.accepted_at, o.envelope {LOCAL_COPIES}
+                  l AS (SELECT o.id, o.accepted_at, o.envelope {LOCAL_COPIES} {local}
                         AND o.accepted_at >= ?1 AND o.accepted_at < ?2)
              SELECT s.id, lower(json_extract(j.value, '$.address')), json_extract(j.value, '$.name'), s.received_at
                FROM s, json_each(s.to_addresses) j
@@ -464,7 +627,7 @@ impl Storage {
                FROM l, json_each(l.envelope, '$.recipients') j WHERE {EXPLICIT_RECIPIENT}"
         ))?;
         let rows = statement
-            .query_map(params![from, to], |row| {
+            .query_map(params![from, to, scope.json], |row| {
                 Ok(SentRecipient {
                     message: row.get(0)?,
                     address: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
@@ -481,27 +644,90 @@ impl Storage {
 
     /// Which of `candidates` (lowercased) any message of the Sent view, at
     /// any time, was addressed to.
-    pub(crate) fn overview_sent_to(&self, candidates: &[String]) -> Result<Vec<String>, AppError> {
+    ///
+    /// Checks local Sent copies first and then streams visible sent-role rows
+    /// in a single pass, stopping as soon as every candidate has been matched
+    /// instead of expanding and sorting every historical Sent recipient.
+    pub(crate) fn overview_sent_to(
+        &self,
+        scope: &OverviewScope<'_>,
+        candidates: &[String],
+    ) -> Result<Vec<String>, AppError> {
         if candidates.is_empty() {
             return Ok(vec![]);
         }
-        let mut statement = self.db.prepare(&format!(
-            "WITH k AS (SELECT value AS address FROM json_each(?1)),
-                  s AS (SELECT m.to_addresses, m.cc_addresses {VISIBLE_MESSAGES} AND {SENT}),
-                  l AS (SELECT o.envelope {LOCAL_COPIES})
-             SELECT lower(json_extract(j.value, '$.address')) AS address FROM s, json_each(s.to_addresses) j
-             UNION
-             SELECT lower(json_extract(j.value, '$.address')) FROM s, json_each(s.cc_addresses) j
-             UNION
-             SELECT lower(j.value) FROM l, json_each(l.envelope, '$.recipients') j WHERE {EXPLICIT_RECIPIENT}
-             INTERSECT SELECT address FROM k"
+        let mut remaining: HashSet<&str> = candidates
+            .iter()
+            .map(String::as_str)
+            .filter(|address| !address.bytes().any(|byte| byte.is_ascii_uppercase()))
+            .collect();
+        if remaining.is_empty() {
+            return Ok(vec![]);
+        }
+        let mut matched = BTreeSet::new();
+        let local = OverviewScope::clause("o", 1);
+        {
+            let mut local_statement = self.db.prepare_cached(&format!(
+                "WITH l AS (SELECT o.envelope {LOCAL_COPIES} {local})
+                 SELECT lower(j.value) FROM l, json_each(l.envelope, '$.recipients') j
+                  WHERE {EXPLICIT_RECIPIENT}"
+            ))?;
+            let mut rows = local_statement.query([scope.json.as_deref()])?;
+            while let Some(row) = rows.next()? {
+                let Some(address) = row
+                    .get_ref(0)?
+                    .as_str_or_null()
+                    .map_err(|_| AppError::new(crate::ErrorCode::StorageIncompatible))?
+                else {
+                    continue;
+                };
+                if let Some(&found) = remaining.get(address) {
+                    remaining.remove(found);
+                    matched.insert(found.to_owned());
+                    if remaining.is_empty() {
+                        return Ok(matched.into_iter().collect());
+                    }
+                }
+            }
+        }
+        let remote = OverviewScope::clause("m", 1);
+        let mut remote_statement = self.db.prepare_cached(&format!(
+            "SELECT m.to_addresses, m.cc_addresses {VISIBLE_MESSAGES} {remote} AND {SENT}"
         ))?;
-        let candidates = serde_json::to_string(candidates)
-            .map_err(|_| AppError::new(crate::ErrorCode::Internal))?;
-        let rows = statement
-            .query_map([candidates], |row| row.get(0))?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(rows)
+        let mut rows = remote_statement.query([scope.json.as_deref()])?;
+        while let Some(row) = rows.next()? {
+            for column in [0, 1] {
+                let raw = row
+                    .get_ref(column)?
+                    .as_str()
+                    .map_err(|_| AppError::new(crate::ErrorCode::StorageIncompatible))?;
+                if raw == "[]" {
+                    continue;
+                }
+                let recipients: Vec<SentAddress<'_>> = serde_json::from_str(raw)
+                    .map_err(|_| AppError::new(crate::ErrorCode::StorageIncompatible))?;
+                for recipient in recipients {
+                    let found = if recipient
+                        .address
+                        .bytes()
+                        .all(|byte| !byte.is_ascii_uppercase())
+                    {
+                        remaining.get(recipient.address.as_ref()).copied()
+                    } else {
+                        let lower = recipient.address.to_ascii_lowercase();
+                        remaining.get(lower.as_str()).copied()
+                    };
+                    if let Some(found) = found {
+                        remaining.remove(found);
+                        matched.insert(found.to_owned());
+                        if remaining.is_empty() {
+                            return Ok(matched.into_iter().collect());
+                        }
+                    }
+                }
+            }
+        }
+        Ok(matched.into_iter().collect())
     }
 
     /// Which of `candidates` (lowercased) appear on any message of the
@@ -540,5 +766,175 @@ impl Storage {
     /// Every account's own addresses (primary and aliases), lowercased.
     pub(crate) fn overview_own_addresses(&self) -> Result<Vec<String>, AppError> {
         self.own_addresses(None)
+    }
+}
+
+#[derive(Deserialize)]
+struct SentAddress<'a> {
+    #[serde(borrow)]
+    address: Cow<'a, str>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ErrorCode;
+
+    #[test]
+    fn overview_sent_to_matches_visible_sent_to_cc_and_explicit_local_recipients() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Storage::open(directory.path()).unwrap();
+        store
+            .db
+            .execute_batch(
+                r#"INSERT INTO accounts(id, revision, display_name, email_address, mailbox_source_id, created_at, updated_at)
+                     VALUES ('account', 1, 'Test', 'me@example.test', 'source', 't', 't');
+                 INSERT INTO folders(id, account_id, mailbox_source_id, remote_name, name, role,
+                     selectable, attributes, unread_count, total_count, synced_at)
+                     VALUES ('sent', 'account', 'source', 'Sent', 'Sent', 'sent', 1, '[]', 0, 1, 't'),
+                            ('inbox', 'account', 'source', 'INBOX', 'Inbox', 'inbox', 1, '[]', 0, 1, 't');
+                 INSERT INTO messages(id, account_id, mailbox_source_id, folder_id, uid_validity, uid,
+                     subject, from_address, to_addresses, cc_addresses, reply_to_addresses, received_at,
+                     is_read, is_flagged, flags, has_attachment, remote_state, updated_at)
+                     VALUES ('sent-visible', 'account', 'source', 'sent', 1, 1, 'sent', 'me@example.test',
+                             '[{"address":"TO@example.test"},{"address":"escaped\u0040example.test"}]',
+                             '[{"address":"CC@example.test"}]',
+                             '[]', '2026-12-02T00:00:00.000Z', 0, 0, '[]', 0, 'present', 't'),
+                            ('sent-stale', 'account', 'source', 'sent', 1, 2, 'stale', 'me@example.test',
+                             '[{"address":"stale@example.test"}]', '[]',
+                             '[]', '2026-12-01T00:00:00.000Z', 0, 0, '[]', 0, 'stale', 't'),
+                            ('sent-deleted-locally', 'account', 'source', 'sent', 1, 3, 'del', 'me@example.test',
+                             '[{"address":"pending-delete@example.test"}]', '[]',
+                             '[]', '2026-12-01T00:00:00.000Z', 0, 0, '[]', 0, 'present', 't'),
+                            ('inbox-message', 'account', 'source', 'inbox', 1, 1, 'received', 'me@example.test',
+                             '[{"address":"inbox@example.test"}]', '[]',
+                             '[]', '2026-12-02T00:00:00.000Z', 0, 0, '[]', 0, 'present', 't');
+                 INSERT INTO message_deletions(message_id, batch_id, account_id, mailbox_source_id, folder_id, uid_validity, uid, permanent, due_at, created_at)
+                     VALUES ('sent-deleted-locally', 'batch-1', 'account', 'source', 'sent', 1, 3, 0, 't', 't');
+                 INSERT INTO outbox(id, account_id, client_mutation_id, queue_canonical, message_id,
+                     snapshot_hash, snapshot_size, envelope, subject, recipients_preview, recipient_count,
+                     state, server_copy_message_id, not_before, first_queued_at, accepted_at, created_at, updated_at)
+                     VALUES ('11111111-1111-4111-8111-111111111111', 'account',
+                             '22222222-2222-4222-8222-222222222222', '{}', '<local@example.test>',
+                             printf('%064x', 0), 1,
+                             '{"recipients":["Explicit@example.test","auto-bcc@example.test"],"explicitRecipientCount":1}',
+                             'local', '[]', 1, 'accepted', NULL, 't', 't', 't', 't', 't'),
+                            ('33333333-3333-4333-8333-333333333333', 'account',
+                             '44444444-4444-4444-8444-444444444444', '{}', '<synced@example.test>',
+                             printf('%064x', 0), 1,
+                             '{"recipients":["reconciled-only@example.test"],"explicitRecipientCount":1}',
+                             'synced', '[]', 1, 'accepted', 'sent-visible', 't', 't', 't', 't', 't');"#,
+            )
+            .unwrap();
+        let candidates = [
+            "to@example.test",
+            "TO@example.test",
+            "cc@example.test",
+            "escaped@example.test",
+            "explicit@example.test",
+            "auto-bcc@example.test",
+            "stale@example.test",
+            "pending-delete@example.test",
+            "reconciled-only@example.test",
+            "inbox@example.test",
+            "missing@example.test",
+            "to@example.test",
+        ]
+        .map(str::to_owned);
+        let all_scope = OverviewScope::default();
+        let expected = [
+            "cc@example.test",
+            "escaped@example.test",
+            "explicit@example.test",
+            "to@example.test",
+        ];
+        assert_eq!(
+            store.overview_sent_to(&all_scope, &candidates).unwrap(),
+            expected,
+        );
+        let account_ids = ["account".to_owned()];
+        let matching_scope = OverviewScope::new(Some(&account_ids)).unwrap();
+        assert_eq!(
+            store
+                .overview_sent_to(&matching_scope, &candidates)
+                .unwrap(),
+            expected,
+        );
+        let other_ids = ["other".to_owned()];
+        let other_scope = OverviewScope::new(Some(&other_ids)).unwrap();
+        assert!(
+            store
+                .overview_sent_to(&other_scope, &candidates)
+                .unwrap()
+                .is_empty()
+        );
+        let empty_ids: [String; 0] = [];
+        let empty_scope = OverviewScope::new(Some(&empty_ids)).unwrap();
+        assert!(
+            store
+                .overview_sent_to(&empty_scope, &candidates)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(store.overview_sent_to(&all_scope, &[]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn overview_sent_to_short_circuits_once_all_candidates_match() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Storage::open(directory.path()).unwrap();
+        store
+            .db
+            .execute_batch(
+                r#"INSERT INTO accounts(id, revision, display_name, email_address, mailbox_source_id, created_at, updated_at)
+                     VALUES ('account', 1, 'Test', 'me@example.test', 'source', 't', 't');
+                 INSERT INTO folders(id, account_id, mailbox_source_id, remote_name, name, role,
+                     selectable, attributes, unread_count, total_count, synced_at)
+                     VALUES ('sent', 'account', 'source', 'Sent', 'Sent', 'sent', 1, '[]', 0, 2, 't');
+                 INSERT INTO messages(id, account_id, mailbox_source_id, folder_id, uid_validity, uid,
+                     subject, from_address, to_addresses, cc_addresses, reply_to_addresses, received_at,
+                     is_read, is_flagged, flags, has_attachment, remote_state, updated_at)
+                     VALUES ('sent-newest', 'account', 'source', 'sent', 1, 2, 'newest', 'me@example.test',
+                             '[{"address":"recent@example.test"}]', '[]',
+                             '[]', '2026-12-10T00:00:00.000Z', 0, 0, '[]', 0, 'present', 't'),
+                            ('sent-older-corrupt', 'account', 'source', 'sent', 1, 1, 'older', 'me@example.test',
+                             'not-json', '[]',
+                             '[]', '2024-01-01T00:00:00.000Z', 0, 0, '[]', 0, 'present', 't');
+                 INSERT INTO outbox(id, account_id, client_mutation_id, queue_canonical, message_id,
+                     snapshot_hash, snapshot_size, envelope, subject, recipients_preview, recipient_count,
+                     state, not_before, first_queued_at, accepted_at, created_at, updated_at)
+                     VALUES ('11111111-1111-4111-8111-111111111111', 'account',
+                             '22222222-2222-4222-8222-222222222222', '{}', '<local@example.test>',
+                             printf('%064x', 0), 1,
+                             '{"recipients":["local-hit@example.test"],"explicitRecipientCount":1}',
+                             'local', '[]', 1, 'accepted', 't', 't', 't', 't', 't');"#,
+            )
+            .unwrap();
+        let scope = OverviewScope::default();
+        // Local Sent copy match short-circuits before scanning `messages` at all.
+        assert_eq!(
+            store
+                .overview_sent_to(&scope, &["local-hit@example.test".to_owned()])
+                .unwrap(),
+            ["local-hit@example.test"],
+        );
+        // Newer Sent row match short-circuits before reaching the older corrupt row.
+        assert_eq!(
+            store
+                .overview_sent_to(
+                    &scope,
+                    &[
+                        "local-hit@example.test".to_owned(),
+                        "recent@example.test".to_owned(),
+                    ],
+                )
+                .unwrap(),
+            ["local-hit@example.test", "recent@example.test"],
+        );
+        // An unmatched candidate scans past the newer row and surfaces StorageIncompatible.
+        let err = store
+            .overview_sent_to(&scope, &["never-sent@example.test".to_owned()])
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::StorageIncompatible);
     }
 }

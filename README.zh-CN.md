@@ -9,6 +9,12 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue?style=flat-square&labelColor=1f1f22)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/GuqierMcl/MailX?include_prereleases&sort=semver&style=flat-square&labelColor=1f1f22)](https://github.com/GuqierMcl/MailX/releases)
 [![Platform: Windows | macOS | Linux](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey?style=flat-square&labelColor=1f1f22)](https://github.com/GuqierMcl/MailX/releases)
+<br />
+[![QQ 群: 1138217299](https://img.shields.io/badge/QQ%20%E7%BE%A4-1138217299-EB1923?style=flat-square&labelColor=1f1f22&logo=qq&logoColor=white)](https://qm.qq.com/cgi-bin/qm/qr?k=JfCPgFID_a8pNhHt0PzKquApQippCvja&jump_from=webapi&authKey=KOzWMJX8g6iKKoSgEgH45G/JN0qgKW7bV8xAlxIugNcCjFHvV9oYyBrDXG09Wa2n)
+[![Discord: Join](https://img.shields.io/badge/Discord-Join-5865F2?style=flat-square&labelColor=1f1f22&logo=discord&logoColor=white)](https://discord.gg/QqDvZ4yDGV)
+[![LINUX DO: Community](https://img.shields.io/badge/LINUX%20DO-Community-1C7ED6?style=flat-square&labelColor=1f1f22)](https://linux.do/t/topic/3360423/1)
+<br />
+[![AtomGit](https://atomgit.com/GuqierMcl/MailX/star/new_badge.svg)](https://atomgit.com/GuqierMcl/MailX)
 
 [English](README.md) | 简体中文
 
@@ -67,10 +73,10 @@
 
 ## 支持的邮箱
 
-以下邮箱服务已通过兼容性与收发测试，服务器配置会自动填好：
+MailX 为以下邮箱服务提供独立添加入口，服务器配置会自动填好：
 
 - **浏览器登录（OAuth）：** Outlook、Microsoft 365
-- **密码 / 授权码 / 应用专用密码：** Gmail、iCloud 邮箱、Exchange（自建服务器）、QQ 邮箱、163 邮箱、126 邮箱、Yeah 邮箱、139 邮箱、新浪免费邮箱、飞书邮箱、Lark 邮箱
+- **密码 / 授权码 / 应用专用密码：** Gmail、iCloud 邮箱、Exchange（自建服务器）、QQ 邮箱、163 邮箱、126 邮箱、Yeah 邮箱、139 邮箱、新浪免费邮箱、飞书邮箱、Lark 邮箱、阿里云邮箱、阿里企业邮箱、Yahoo 邮箱、Yandex 邮箱
 
 <p align="center">
   <img src="frontend/src/assets/providers/gmail.svg" alt="Gmail" height="28">
@@ -86,11 +92,14 @@
   <img src="frontend/src/assets/providers/sina-mail.png" alt="新浪免费邮箱" height="28">
   <img src="frontend/src/assets/providers/feishu.png" alt="飞书邮箱" height="28">
   <img src="frontend/src/assets/providers/lark.png" alt="Lark 邮箱" height="28">
+  <img src="frontend/src/assets/providers/alimail.png" alt="阿里邮箱" height="28">
+  <img src="frontend/src/assets/providers/yahoo-mail.png" alt="Yahoo 邮箱" height="28">
+  <img src="frontend/src/assets/providers/yandex-mail.png" alt="Yandex 邮箱" height="28">
 </p>
 
-Gmail · iCloud 邮箱 · Outlook · Microsoft 365 · Exchange（自建服务器） · QQ 邮箱 · 163 邮箱 · 126 邮箱 · Yeah 邮箱 · 139 邮箱 · 新浪免费邮箱 · 飞书邮箱 · Lark 邮箱
+Gmail · iCloud 邮箱 · Outlook · Microsoft 365 · Exchange（自建服务器） · QQ 邮箱 · 163 邮箱 · 126 邮箱 · Yeah 邮箱 · 139 邮箱 · 新浪免费邮箱 · 飞书邮箱 · Lark 邮箱 · 阿里云邮箱 · 阿里企业邮箱 · Yahoo 邮箱 · Yandex 邮箱
 
-不在此列、但支持 IMAP/SMTP 的邮箱，手动填写服务器同样可以添加。各服务的配置方式与前提见[添加账号指南](docs/guides/zh-CN/README.md)。
+不在此列、但支持 IMAP/SMTP 的邮箱，手动填写服务器同样可以添加；只提供 POP3 的旧邮箱也可以手动添加，可以只收信，也可以另填发信服务器。各服务的配置方式与前提见[添加账号指南](docs/guides/zh-CN/README.md)。
 
 <sub>服务商名称与 Logo 为其各自所有者的商标，仅用于标识服务商。</sub>
 
@@ -107,9 +116,17 @@ Gmail · iCloud 邮箱 · Outlook · Microsoft 365 · Exchange（自建服务器
 | Linux（x64） | `.AppImage`、`.deb` 或 `.rpm`（`linux-x64`） |
 | Linux（ARM64） | `.AppImage`、`.deb` 或 `.rpm`（`linux-arm64`） |
 
-Windows ARM64 与 Linux 安装包以各版本的发布文件为准。从提供 ARM64 安装包的版本起，Ubuntu 上两种架构均请使用 24.04 或更新版本。
+Windows ARM64 与 Linux 安装包以各版本的发布文件为准。Linux x64 与 ARM64 安装包需 Ubuntu 22.04、Debian 12、Deepin 23、openKylin 2.0 或更新版本（`glibc 2.35+`）。
 
 macOS 安装包已使用 Developer ID 签名并公证，下载后可以直接打开。Windows 与 Linux 安装包尚未做代码签名，系统可能拦截首次启动，各版本发布说明里的安装说明介绍了打开方法。macOS、Windows 和 AppImage 版本可以在应用内自动更新。这些构建尚未在每个平台上逐一验证。
+
+### Homebrew（macOS）
+
+在 Apple 芯片或 Intel Mac 上通过 [Homebrew](https://brew.sh/) 安装已公证的 macOS 应用：
+
+```sh
+brew install --cask mailx
+```
 
 添加账号、发信、连接 MCP 与升级注意事项见[使用入门](docs/guides/zh-CN/README.md)。
 
@@ -142,11 +159,13 @@ bun run check                 # 运行版本、i18n、类型生成、类型、Li
 | --- | --- | --- |
 | 邮件、草稿与附件 | 本地数据库与文件（缓存本身未加密） | 无 MailX 账号、云端中转或遥测收集 |
 | 密码与 API 密钥 | 系统钥匙串（Keychain / 凭据管理器 / Secret Service） | 应用内不会再次明文显示 |
-| 邮箱连接与更新检查 | 你的邮件服务器；GitHub（启动时与每小时检查更新） | 支持单账号 SOCKS5/HTTP 代理（失败直接停止不回退直连）；可关闭自动下载 |
+| 邮箱连接与更新检查 | 你的邮件服务器（含 Outlook / Microsoft 365 浏览器登录直连的微软登录 `login.microsoftonline.com` 与 Microsoft Graph `graph.microsoft.com` HTTPS 接口，以及同步、发信、按需阅读与桌面端和自托管网页版可选的近期收件箱提前下载）；GitHub（默认）或 CNB 镜像（启动时与每小时检查更新，所选源不可用时自动回退另一源；以及在网络或同步与备份设置手动点击连通性测试时向 GitHub 发起握手检查） | 支持应用默认与单账号 / 单功能 SOCKS5/HTTP 代理（失败直接停止不回退直连）；提前下载与自动下载更新均可关闭，更新源可在关于页切换 |
 | 远程图片与发件人头像 | 对应图片服务 | 远程图片默认先询问；头像查询默认关闭 |
+| 在线查找 OpenPGP 公钥 | 该地址所属的邮件域名与 keys.openpgp.org（发送所查地址） | 仅在你搜索时；使用所选账号的代理 |
 | 邮件翻译 | 你选择的翻译服务（仅主题与正文文本） | 仅在你同意后发送；已保存译文留在本机 |
 | AI 助手与摘要 | 你自行配置的模型服务商（或本地 Ollama） | 首次发送前征求同意；不发送附件内容和图片 |
 | 本地 MCP 服务 | 已连接的本地 MCP 客户端 | 默认关闭，关闭即撤销权限；移入废纸篓同样默认关闭（开启需弹窗确认，开启后也仅能移入废纸篓、不可清空或永久删除，关闭总开关时同步清零） |
+| 端到端加密配置同步与备份 | 你自选的存储后端（WebDAV / S3 / GitHub Gist / Gitee / Gitea / GitLab / CNB）或本地 `.mailxbak` 文件 | 默认关闭；所有数据在离开本机前端到端加密，不同步邮件正文、草稿与 OAuth 令牌，非 OAuth 密码与 API 密钥默认关闭并可单独开关；桌面端 GitHub Gist 支持可选复用本机 `gh` 登录态且不保存令牌；支持独立代理（失败不回退直连） |
 
 - **发出的邮件自带图片。** 插入正文的图片随邮件一起发出，显示这些图片无需从外部图片服务器下载。
 - **AI 说明：** 同意后，你的输入以及相关邮件或草稿的正文、主题、发件人、收件人、日期和附件名称会发送至你配置的服务商（助手仅可读取你允许的邮箱）。打开 AI 设置时还会从 [models.dev](https://models.dev) 获取公开的模型目录；对话与摘要均保存在本机，可随时在设置中撤回同意。
@@ -172,6 +191,14 @@ bun run check                 # 运行版本、i18n、类型生成、类型、Li
 ## 参与贡献
 
 欢迎参与贡献。请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md)（[简体中文](CONTRIBUTING.zh-CN.md)），并遵守[行为准则](CODE_OF_CONDUCT.md)（[简体中文](CODE_OF_CONDUCT.zh-CN.md)）。报告安全问题时请按 [SECURITY.md](SECURITY.md) 私下提交。
+
+## 贡献者
+
+感谢所有为 MailX 做出贡献的朋友！
+
+<a href="https://github.com/GuqierMcl/MailX/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=GuqierMcl/MailX" alt="MailX 贡献者" />
+</a>
 
 ## 许可证
 

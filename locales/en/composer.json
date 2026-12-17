@@ -50,6 +50,7 @@
     "recipientsRequired": "Enter at least one recipient.",
     "invalidRecipients": "Some recipient addresses are invalid. Edit or remove the highlighted addresses.",
     "senderUnavailable": "The sending account is unavailable. Select another account.",
+    "receiveOnly": "This mailbox only receives mail and cannot send. Choose another sending account.",
     "credentials": "Confirm this account’s sending credentials in the main window’s account settings first.",
     "aliasCredentials": "Check this alias’s outgoing server password under Accounts → Sending addresses.",
     "unsaved": "The draft has not been saved successfully and cannot be sent yet.",
@@ -76,7 +77,9 @@
   "header": {
     "expand": "Show sender and recipients: {{summary}}",
     "separator": ", ",
-    "more": "{{names}} and others ({{total}} people)"
+    "more": "{{names}} and others ({{total}} people)",
+    "ccCount": "Cc {{count}}",
+    "bccCount": "Bcc {{count}}"
   },
   "editor": {
     "loadFailed": "Unable to load editor",
@@ -159,8 +162,12 @@
     "horizontalRule": "Divider",
     "indent": "Increase indent",
     "outdent": "Decrease indent",
-    "indentShortcut": "Increase indent (Tab)",
-    "outdentShortcut": "Decrease indent (Shift+Tab)"
+    "firstIndent": "First-line indent",
+    "firstIndentTip": "Indent the first line (two characters)",
+    "indentShortcut": "Increase indent ({{mod}}+])",
+    "outdentShortcut": "Decrease indent ({{mod}}+[)",
+    "indentListShortcut": "Increase indent (Tab)",
+    "outdentListShortcut": "Decrease indent (Shift+Tab)"
   },
   "font": {
     "sans": "Sans Serif",
@@ -520,5 +527,21 @@
     },
     "followsRecipient": "Follows the recipient; stops updating once edited",
     "followsSender": "Follows the sender; stops updating once edited"
+  },
+  "openpgp": {
+    "encrypt": "Encrypt",
+    "sign": "Sign",
+    "encrypted": "Encrypted",
+    "signed": "Signed",
+    "encryptedSigned": "Encrypted · signed",
+    "off": "Not encrypted",
+    "menu": "OpenPGP: {{state}}",
+    "hint": "Encrypted mail can only be read by recipients whose public key you have, and by you. The subject is hidden too.",
+    "missingKeys_one": "No public key for {{addresses}}, so this message can't be sent encrypted. Import or find the key in Settings › End-to-End Encryption.",
+    "missingKeys_other": "No public key for {{addresses}}, so this message can't be sent encrypted. Import or find the keys in Settings › End-to-End Encryption.",
+    "turnOffEncryption": "Send without encryption",
+    "blocked": "Some recipients have no public key. Turn encryption off or add their keys.",
+    "statusFailed": "Couldn't check this message's OpenPGP keys. Try sending again.",
+    "noSenderKey": "The sending address has no usable personal key. Turn encryption and signing off, or choose a key in Settings › End-to-End Encryption."
   }
 }

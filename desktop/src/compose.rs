@@ -10,11 +10,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use mailx_core::{
-    AccountRemoval, AppError, CreateDraftFromRequest, CreateDraftRequest, Draft, DraftChanged,
-    DraftSummary, ErrorCode, OutboxChanged, OutboxItem, QueueSendRequest, ResolveUnknownRequest,
-    UnknownResolution, UpdateDraftRequest,
-};
+use mailx_core::{AccountRemoval, ApiResult, AppError, DraftChanged, ErrorCode, OutboxChanged};
 use serde::{Deserialize, Serialize};
 use tauri::{
     AppHandle, Emitter, EventTarget, Manager, State, WebviewUrl, WebviewWindow,
@@ -22,19 +18,11 @@ use tauri::{
 };
 
 use crate::commands::{authorize, parse, respond};
+use crate::rpc_bridge::desktop_rpc_commands;
 use crate::state::DesktopState;
 use crate::window_access::{self, WindowKind, composer_label, parse_draft_id};
 use crate::window_chrome::{self, MAIN_WINDOW};
-use mailx_core::ApiResult;
 
-/// Pushed to the main window and the affected composer on every queue change.
-pub(crate) const OUTBOX_EVENT: &str = "mailx://outbox";
-/// Pushed to the main window and the affected composer when the queue locks,
-/// releases or deletes a draft.
-pub(crate) const DRAFTS_EVENT: &str = "mailx://drafts";
-/// Every account picker must forget a removed account, including composers
-/// whose current draft belongs to a different account.
-pub(crate) const ACCOUNT_REMOVED_EVENT: &str = "mailx://account-removed";
 /// Pushed to every composer for an explicit application quit: save, then acknowledge
 /// the generation with `composer_close`, or cancel with `composer_cancel_close`.
 const APP_CLOSING_EVENT: &str = "mailx://app-closing";
@@ -45,6 +33,11 @@ const CLOSE_REQUESTED_EVENT: &str = "mailx://composer-close-requested";
 const CLOSE_CANCELLED_EVENT: &str = "mailx://app-close-cancelled";
 /// A slow draft or SMTP transaction cancels quitting; it never forces data loss.
 const QUIT_WAIT_LIMIT: Duration = Duration::from_secs(30);
+/// How long a closing composer stays off screen before its webview is destroyed.
+/// Tearing down a webview that is still the visible content of a window crashed
+/// macOS WebKit mid-refresh; two frames let the display callbacks already queued
+/// drain against a page that is no longer being refreshed.
+const CLOSE_SETTLE: Duration = Duration::from_millis(32);
 const WINDOW_WIDTH: f64 = 760.0;
 const WINDOW_HEIGHT: f64 = 680.0;
 const MIN_WIDTH: f64 = 520.0;
@@ -215,68 +208,30 @@ fn emit_to_labels<S: Serialize + Clone>(
     }
 }
 
-pub(crate) fn emit_outbox(app: &AppHandle, change: &OutboxChanged) {
-    emit_to_labels(app, OUTBOX_EVENT, change.draft_id.as_deref(), change);
+pub(crate) fn emit_outbox(app: &AppHandle, event: &str, change: &OutboxChanged) {
+    emit_to_labels(app, event, change.draft_id.as_deref(), change);
 }
 
-pub(crate) fn emit_draft(app: &AppHandle, change: &DraftChanged) {
-    emit_to_labels(app, DRAFTS_EVENT, Some(&change.draft_id), change);
+pub(crate) fn emit_draft(app: &AppHandle, event: &str, change: &DraftChanged) {
+    emit_to_labels(app, event, Some(&change.draft_id), change);
 }
 
 fn account_event_target(label: &str, url: &tauri::Url) -> bool {
     WindowKind::parse(label).is_some() && window_access::url_allowed(url)
 }
 
-pub(crate) fn emit_account_removed(app: &AppHandle, removed: &AccountRemoval) {
+pub(crate) fn emit_account_removed(app: &AppHandle, event: &str, removed: &AccountRemoval) {
     for (label, window) in app.webview_windows() {
         if window
             .url()
             .is_ok_and(|url| account_event_target(&label, &url))
         {
-            let _ = app.emit_to(
-                EventTarget::webview_window(label),
-                ACCOUNT_REMOVED_EVENT,
-                removed.clone(),
-            );
+            let _ = app.emit_to(EventTarget::webview_window(label), event, removed.clone());
         }
     }
 }
 
 // --------------------------------------------------------------- commands
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct IdArgs {
-    id: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RequestArgs<T> {
-    request: T,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct DraftListArgs {
-    account_id: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct OutboxListArgs {
-    account_id: Option<String>,
-    #[serde(default)]
-    include_all: bool,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ResolveArgs {
-    id: String,
-    choice: UnknownResolution,
-    client_mutation_id: String,
-}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -337,87 +292,25 @@ struct CloseArgs {
     generation: Option<u64>,
 }
 
-#[tauri::command]
-pub(crate) async fn drafts_create(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<Draft>, ()> {
-    let args = authorize(&window, "drafts_create")
-        .and_then(|_| parse::<RequestArgs<CreateDraftRequest>>(request.body()));
-    let result = async {
-        let args = args?;
-        let default_account = state
-            .settings(|store| store.get())
-            .await?
-            .settings
-            .compose
-            .default_account_id;
-        state
-            .run(move |core| core.draft_create(args.request, &default_account))
-            .await
-    }
-    .await;
-    Ok(respond(result))
-}
-
-#[tauri::command]
-pub(crate) async fn drafts_create_from(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<Draft>, ()> {
-    let args = authorize(&window, "drafts_create_from")
-        .and_then(|_| parse::<RequestArgs<CreateDraftFromRequest>>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => match state.settings(|store| store.get()).await {
-            Ok(snapshot) => {
-                state
-                    .run(move |core| {
-                        core.create_draft_from_localized(args.request, snapshot.effective_locale)
-                    })
-                    .await
-            }
-            Err(error) => Err(error),
-        },
-        Err(error) => Err(error),
-    }))
-}
-
-#[tauri::command]
-pub(crate) async fn drafts_list(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<Vec<DraftSummary>>, ()> {
-    let args =
-        authorize(&window, "drafts_list").and_then(|_| parse::<DraftListArgs>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => {
-            state
-                .run(move |core| core.draft_list(args.account_id.as_deref()))
-                .await
-        }
-        Err(error) => Err(error),
-    }))
-}
-
-#[tauri::command]
-pub(crate) async fn drafts_get(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<Draft>, ()> {
-    let args = authorize(&window, "drafts_get").and_then(|kind| {
-        let args = parse::<IdArgs>(request.body())?;
-        window_access::check_draft(kind, "drafts_get", &args.id)?;
-        Ok(args)
-    });
-    Ok(respond(match args {
-        Ok(args) => state.run(move |core| core.get_draft(&args.id)).await,
-        Err(error) => Err(error),
-    }))
-}
+desktop_rpc_commands!(
+    drafts_create,
+    drafts_create_from,
+    drafts_list,
+    drafts_get,
+    drafts_update,
+    drafts_delete,
+    outbox_queue_send,
+    outbox_list,
+    outbox_get,
+    outbox_cancel,
+    outbox_delete_failed,
+    outbox_delete,
+    outbox_send_now,
+    outbox_retry_now,
+    outbox_retry_sent_copy,
+    outbox_resolve_unknown,
+    outbox_remove_local_copy,
+);
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -443,262 +336,6 @@ pub(crate) async fn drafts_prepare_body(
     }
     .await;
     Ok(respond(result))
-}
-
-#[tauri::command]
-pub(crate) async fn drafts_update(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<Draft>, ()> {
-    let args = authorize(&window, "drafts_update").and_then(|kind| {
-        let args = parse::<RequestArgs<UpdateDraftRequest>>(request.body())?;
-        window_access::check_draft(kind, "drafts_update", &args.request.id)?;
-        Ok(args)
-    });
-    let result = match args {
-        Ok(args) => state.run(move |core| core.draft_update(args.request)).await,
-        Err(error) => Err(error),
-    };
-    if let Ok(draft) = &result {
-        let window = window
-            .app_handle()
-            .get_webview_window(&format!("composer-{}", draft.id));
-        if let Some(window) = window {
-            let title = composer_title(window.app_handle(), &draft.subject);
-            if window.title().is_ok_and(|current| current != title)
-                && window.set_title(&title).is_ok()
-            {
-                crate::app_menu::windows_changed(window.app_handle());
-            }
-        }
-    }
-    Ok(respond(result))
-}
-
-#[tauri::command]
-pub(crate) async fn drafts_delete(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<()>, ()> {
-    let args = authorize(&window, "drafts_delete").and_then(|kind| {
-        let args = parse::<IdArgs>(request.body())?;
-        window_access::check_draft(kind, "drafts_delete", &args.id)?;
-        Ok(args)
-    });
-    Ok(respond(match args {
-        Ok(args) => state.run(move |core| core.draft_delete(&args.id)).await,
-        Err(error) => Err(error),
-    }))
-}
-
-/// Queues the composer's own draft. The two-step button is only UX: the host
-/// checks the window kind and draft here, and the core checks the principal.
-#[tauri::command]
-pub(crate) async fn outbox_queue_send(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<OutboxItem>, ()> {
-    let args = authorize(&window, "outbox_queue_send").and_then(|kind| {
-        let args = parse::<QueueSendRequest>(request.body())?;
-        window_access::check_draft(kind, "outbox_queue_send", &args.draft_id)?;
-        Ok((kind.caller(), args))
-    });
-    let result = async {
-        let (caller, args) = args?;
-        let undo = state
-            .settings(|store| store.get())
-            .await?
-            .settings
-            .compose
-            .undo_send_seconds;
-        state
-            .run(move |core| core.queue_send(caller, args, undo))
-            .await
-    }
-    .await;
-    Ok(respond(result))
-}
-
-#[tauri::command]
-pub(crate) async fn outbox_list(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<Vec<OutboxItem>>, ()> {
-    let args =
-        authorize(&window, "outbox_list").and_then(|_| parse::<OutboxListArgs>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => {
-            state
-                .run(move |core| core.list_outbox(args.account_id.as_deref(), args.include_all))
-                .await
-        }
-        Err(error) => Err(error),
-    }))
-}
-
-#[tauri::command]
-pub(crate) async fn outbox_get(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<OutboxItem>, ()> {
-    let args = authorize(&window, "outbox_get").and_then(|_| parse::<IdArgs>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => state.run(move |core| core.outbox_read(&args.id)).await,
-        Err(error) => Err(error),
-    }))
-}
-
-#[tauri::command]
-pub(crate) async fn outbox_cancel(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<OutboxItem>, ()> {
-    let args = authorize(&window, "outbox_cancel").and_then(|_| parse::<IdArgs>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => state.run(move |core| core.outbox_cancel(&args.id)).await,
-        Err(error) => Err(error),
-    }))
-}
-
-/// Deletes a failed item and its draft. Main window only (the outbox view).
-#[tauri::command]
-pub(crate) async fn outbox_delete_failed(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<()>, ()> {
-    let args =
-        authorize(&window, "outbox_delete_failed").and_then(|_| parse::<IdArgs>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => {
-            state
-                .run(move |core| core.outbox_delete_failed(&args.id))
-                .await
-        }
-        Err(error) => Err(error),
-    }))
-}
-
-/// Deletes an unsent (`queued` or `failed`) item and its draft. Main window only.
-#[tauri::command]
-pub(crate) async fn outbox_delete(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<()>, ()> {
-    let args = authorize(&window, "outbox_delete").and_then(|_| parse::<IdArgs>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => state.run(move |core| core.outbox_delete(&args.id)).await,
-        Err(error) => Err(error),
-    }))
-}
-
-/// Sends a queued (including scheduled) item immediately. Main window only.
-#[tauri::command]
-pub(crate) async fn outbox_send_now(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<OutboxItem>, ()> {
-    let args = authorize(&window, "outbox_send_now").and_then(|_| parse::<IdArgs>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => state.run(move |core| core.outbox_send_now(&args.id)).await,
-        Err(error) => Err(error),
-    }))
-}
-
-#[tauri::command]
-pub(crate) async fn outbox_retry_now(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<OutboxItem>, ()> {
-    let args = authorize(&window, "outbox_retry_now").and_then(|_| parse::<IdArgs>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => state.run(move |core| core.retry_outbox_now(&args.id)).await,
-        Err(error) => Err(error),
-    }))
-}
-
-/// Retry the server-copy write of an accepted message.
-#[tauri::command]
-pub(crate) async fn outbox_retry_sent_copy(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<OutboxItem>, ()> {
-    let args =
-        authorize(&window, "outbox_retry_sent_copy").and_then(|_| parse::<IdArgs>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => state.run(move |core| core.retry_sent_copy(&args.id)).await,
-        Err(error) => Err(error),
-    }))
-}
-
-/// Settles an `unknown` item. Allowed from the main window (the outbox view)
-/// as interactive UI; `resend` is the user's explicit decision there.
-#[tauri::command]
-pub(crate) async fn outbox_resolve_unknown(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<OutboxItem>, ()> {
-    let args = authorize(&window, "outbox_resolve_unknown")
-        .and_then(|kind| parse::<ResolveArgs>(request.body()).map(|args| (kind.caller(), args)));
-    Ok(respond(match args {
-        Ok((caller, args)) => {
-            state
-                .run(move |core| {
-                    core.resolve_unknown(
-                        caller,
-                        ResolveUnknownRequest {
-                            id: args.id,
-                            resolution: args.choice,
-                            client_mutation_id: args.client_mutation_id,
-                        },
-                    )
-                })
-                .await
-        }
-        Err(error) => Err(error),
-    }))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct RemoveLocalCopyArgs {
-    email_id: String,
-}
-
-/// Deletes a local Sent copy (`local-sent:<outbox uuid>`) from this device.
-/// Main window only; the server is not touched. Idempotent. The core announces
-/// the change on the sent-copies event so Sent lists refetch.
-#[tauri::command]
-pub(crate) async fn outbox_remove_local_copy(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<()>, ()> {
-    let args = authorize(&window, "outbox_remove_local_copy").and_then(|_| {
-        let args = parse::<RemoveLocalCopyArgs>(request.body())?;
-        window_access::local_copy_outbox_id(&args.email_id)
-            .ok_or_else(|| AppError::validation("emailId"))?;
-        Ok(args)
-    });
-    Ok(respond(match args {
-        Ok(args) => {
-            state
-                .run(move |core| core.remove_local_copy(&args.email_id))
-                .await
-        }
-        Err(error) => Err(error),
-    }))
 }
 
 /// Opens the composer window of an existing draft, or focuses it. Async on
@@ -797,7 +434,7 @@ pub(crate) async fn open_agent_draft(
     open_checked_draft(app, state, id, false, Some(account_id), None).await
 }
 
-async fn open_checked_draft(
+pub(crate) async fn open_checked_draft(
     app: &AppHandle,
     state: &DesktopState,
     id: uuid::Uuid,
@@ -843,10 +480,33 @@ pub(crate) async fn composer_close(
         ) {
             return Err(AppError::new(ErrorCode::Conflict));
         }
-        window
-            .destroy()
-            .map_err(|_| AppError::new(ErrorCode::Internal))
+        dismiss_composer(window)
     })))
+}
+
+/// Takes a closing composer off screen, then destroys it on a later turn.
+///
+/// `destroy` skips the close-request interception, so the page is not asked a
+/// second time. Hiding comes first because macOS WebKit crashed when a webview
+/// that was still the visible content of its window was torn down mid-refresh:
+/// a display callback then read the scrolling tree of the freed page
+/// (`ScrollingTree::takePendingScrollUpdates`). The wait empties the refresh
+/// callbacks that were already queued before the page is destroyed.
+fn dismiss_composer(window: WebviewWindow) -> Result<(), AppError> {
+    window
+        .hide()
+        .map_err(|_| AppError::new(ErrorCode::Internal))?;
+    let app = window.app_handle().clone();
+    #[cfg(target_os = "macos")]
+    crate::tray::refresh(&app);
+    let label = window.label().to_owned();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(CLOSE_SETTLE).await;
+        if let Some(window) = app.get_webview_window(&label) {
+            let _ = window.destroy();
+        }
+    });
+    Ok(())
 }
 
 /// Cancels an ordinary window close or the matching whole-application quit.
@@ -917,7 +577,7 @@ fn composer_url(draft_id: &uuid::Uuid, fresh: bool, scheduled_at: Option<&str>) 
     url
 }
 
-fn composer_title(app: &AppHandle, subject: &str) -> String {
+pub(crate) fn composer_title(app: &AppHandle, subject: &str) -> String {
     let subject = subject.trim();
     if !subject.is_empty() {
         return subject.to_owned();
@@ -940,6 +600,8 @@ fn open_composer(
     if let Some(existing) = app.get_webview_window(&label) {
         let _ = existing.unminimize();
         let _ = existing.show();
+        #[cfg(target_os = "macos")]
+        crate::tray::refresh(app);
         return existing.set_focus();
     }
     let slot = composer_windows(app).len();
@@ -960,19 +622,31 @@ fn open_composer(
     );
     let builder = match placement(app, slot) {
         Some((x, y)) => builder.position(x, y),
-        None => builder,
+        None => builder.center(),
     };
     let window = builder.build()?;
     window_chrome::watch_state(&window);
     watch_close(&window);
     window.show()?;
+    #[cfg(target_os = "macos")]
+    crate::tray::refresh(app);
     crate::app_menu::windows_changed(app);
     window.set_focus()
+}
+
+fn should_cascade_from_main(visible: bool, minimized: bool) -> bool {
+    visible && !minimized
 }
 
 /// Logical position for the next composer, relative to the main window.
 fn placement(app: &AppHandle, slot: usize) -> Option<(f64, f64)> {
     let main = app.get_webview_window(MAIN_WINDOW)?;
+    if !should_cascade_from_main(
+        main.is_visible().unwrap_or(false),
+        main.is_minimized().unwrap_or(false),
+    ) {
+        return None;
+    }
     let scale = main.scale_factor().ok()?;
     let origin = main.outer_position().ok()?;
     let monitor = main.current_monitor().ok().flatten().map(|monitor| {
@@ -1161,7 +835,11 @@ pub(crate) fn request_quit(app: &AppHandle) {
             {
                 if let Some(core) = &core {
                     // This coordinator runs on a dedicated OS thread. Keep
-                    // the async runtime alive until OAuth refresh writes settle.
+                    // the async runtime alive until pending E2EE sync and OAuth
+                    // refresh writes settle.
+                    tauri::async_runtime::block_on(
+                        core.flush_e2ee_sync_on_exit(Duration::from_secs(3)),
+                    );
                     if tauri::async_runtime::block_on(core.settle_oauth_authorizations()).is_err() {
                         eprintln!("OAuth credential persistence did not settle before exit.");
                     }
@@ -1338,6 +1016,12 @@ mod tests {
 
     #[test]
     fn command_arguments_are_strict() {
+        use mailx_core::{QueueSendRequest, UnknownResolution};
+        use mailx_host_rpc::{
+            IdArgs,
+            drafts::DraftListArgs,
+            outbox::{OutboxListArgs, ResolveArgs},
+        };
         let id = uuid::Uuid::new_v4().to_string();
         let json = |value| InvokeBody::Json(value);
         assert!(parse::<OpenArgs>(&json(json!({"draftId": id}))).is_ok());
@@ -1366,5 +1050,13 @@ mod tests {
             })))
             .is_err()
         );
+    }
+
+    #[test]
+    fn only_visible_unminimized_main_window_anchors_composer_cascade() {
+        assert!(should_cascade_from_main(true, false));
+        assert!(!should_cascade_from_main(true, true));
+        assert!(!should_cascade_from_main(false, false));
+        assert!(!should_cascade_from_main(false, true));
     }
 }

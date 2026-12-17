@@ -262,6 +262,122 @@ describe('TitleBarActions', () => {
     fireEvent.mouseDown(screen.getByRole('button', { name: '折叠' }), { button: 0, detail: 1 })
     expect(perform).not.toHaveBeenCalled()
   })
+
+  it('animates conditional actions in and out smoothly when visible toggles', async () => {
+    vi.useFakeTimers()
+    try {
+      const { host } = fakeHost({ platform: 'windows', trailing: ['close'] })
+      function Harness({ visible }: { visible: boolean }) {
+        return (
+          <TitleBarSlotsProvider>
+            <TitleBar host={host} title="MailX" />
+            <TitleBarActions side="trailing" order={-4} visible={visible}>
+              <button type="button">云同步</button>
+            </TitleBarActions>
+          </TitleBarSlotsProvider>
+        )
+      }
+
+      const { rerender } = render(<Harness visible={false} />)
+      await act(async () => {
+        await Promise.resolve()
+      })
+      expect(screen.queryByRole('button', { name: '云同步' })).not.toBeInTheDocument()
+
+      rerender(<Harness visible={true} />)
+      const btn = screen.getByRole('button', { name: '云同步' })
+      const wrapper = btn.closest('[data-slot="title-bar-action"]')!
+      expect(wrapper).toHaveAttribute('data-presence', 'entering')
+      expect(wrapper).not.toHaveAttribute('aria-hidden')
+
+      act(() => {
+        vi.advanceTimersByTime(220)
+      })
+      expect(wrapper).toHaveAttribute('data-presence', 'entered')
+
+      rerender(<Harness visible={false} />)
+      // Accessible tree drops immediately while DOM finishes its 160ms exit fade.
+      expect(screen.queryByRole('button', { name: '云同步' })).not.toBeInTheDocument()
+      const exiting = document.querySelector('[data-slot="title-bar-action"]')
+      expect(exiting).toHaveAttribute('data-presence', 'exiting')
+      expect(exiting).toHaveAttribute('aria-hidden', 'true')
+
+      act(() => {
+        vi.advanceTimersByTime(170)
+      })
+      expect(document.querySelector('[data-slot="title-bar-action"]')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('collapses lower-priority trailing actions into the overflow menu and keeps fixed items visible', async () => {
+    const user = userEvent.setup()
+    const { host } = fakeHost({ platform: 'windows', trailing: ['minimize', 'maximize', 'close'] })
+    const onTheme = vi.fn()
+    const onMcp = vi.fn()
+    const onReader = vi.fn()
+    const observers: ResizeObserverCallback[] = []
+    const originalRO = globalThis.ResizeObserver
+    globalThis.ResizeObserver = class {
+      constructor(cb: ResizeObserverCallback) { observers.push(cb) }
+      observe() {}
+      disconnect() {}
+      unobserve() {}
+    } as unknown as typeof ResizeObserver
+
+    try {
+      render(
+        <TitleBarSlotsProvider>
+          <TitleBar host={host} />
+          <TitleBarActions side="leading"><button type="button">折叠</button></TitleBarActions>
+          <TitleBarActions side="center"><input aria-label="搜索" /></TitleBarActions>
+          <TitleBarActions side="trailing" order={-2} overflow={{ id: 'mcp', priority: 2, label: 'MCP · 运行中', icon: <span />, dot: 'bg-destructive', dotSeverity: 'error', onSelect: onMcp }}>
+            <button type="button">MCP</button>
+          </TitleBarActions>
+          <TitleBarActions side="trailing" order={0} overflow={{ id: 'theme', priority: 1, label: '切换主题', icon: <span />, onSelect: onTheme }}>
+            <button type="button">主题</button>
+          </TitleBarActions>
+          <TitleBarActions side="trailing" order={1}>
+            <button type="button" onClick={onReader}>阅读区</button>
+          </TitleBarActions>
+        </TitleBarSlotsProvider>,
+      )
+
+      const header = screen.getByRole('banner')
+      await vi.waitFor(() => expect(header.dataset.platform).toBe('windows'))
+
+      Object.defineProperty(header, 'clientWidth', { configurable: true, value: 460 })
+      const leading = header.querySelector('[data-slot="title-bar-leading"]')!
+      const trailing = header.querySelector('[data-slot="title-bar-trailing"]')!
+      Object.defineProperty(leading, 'offsetWidth', { configurable: true, value: 40 })
+      Object.defineProperty(trailing, 'offsetWidth', { configurable: true, value: 64 })
+      const appMenu = header.querySelector('[data-app-menu-trigger]')!
+      const controls = header.querySelector('[data-slot="window-controls"]')!
+      Object.defineProperty(appMenu, 'offsetWidth', { configurable: true, value: 28 })
+      Object.defineProperty(controls, 'offsetWidth', { configurable: true, value: 138 })
+
+      act(() => {
+        observers.forEach((cb) => cb([], {} as ResizeObserver))
+      })
+
+      // Reader toggle (fixed) stays visible, while overflow items move under "更多操作".
+      expect(screen.getByRole('button', { name: '阅读区' })).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: '主题' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'MCP' })).not.toBeInTheDocument()
+
+      const more = screen.getByRole('button', { name: '更多操作' })
+      expect(more.querySelector('[data-testid="title-bar-overflow-dot"]')).toHaveClass('bg-destructive')
+
+      await user.click(more)
+      const mcpItem = await screen.findByRole('menuitem', { name: 'MCP · 运行中' })
+      expect(screen.getByRole('menuitem', { name: '切换主题' })).toBeInTheDocument()
+      await user.click(mcpItem)
+      expect(onMcp).toHaveBeenCalledOnce()
+    } finally {
+      globalThis.ResizeObserver = originalRO
+    }
+  })
 })
 
 describe('previewPlatformFromUrl', () => {

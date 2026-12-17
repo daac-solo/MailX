@@ -2,6 +2,7 @@ import type { ReactElement } from 'react'
 import { ContextMenu as ContextMenuPrimitive } from '@base-ui/react/context-menu'
 import { HugeiconsIcon } from '@hugeicons/react'
 import {
+  Add01Icon,
   Cancel01Icon,
   Copy01Icon,
   MailOpen01Icon,
@@ -9,6 +10,8 @@ import {
   PencilEdit02Icon,
   RefreshIcon,
   Settings01Icon,
+  ViewIcon,
+  ViewOffSlashIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { Account, AccountSyncState } from '@/generated/accounts'
@@ -25,6 +28,7 @@ import {
 import { toast } from '@/components/ui/toast'
 import { ACCOUNT_COLORS } from '@/features/accounts/account-color'
 import { AccountBar } from '@/features/accounts/account-mark'
+import { canSend } from '@/features/accounts/account-status'
 import { openIntent, type OpenIntent } from '@/features/outbox/use-compose'
 import { t } from '@/i18n'
 import { anchorContextMenuAt } from '@/lib/context-menu-anchor'
@@ -37,6 +41,12 @@ type AccountContextMenuProps = {
   onCompose: (intent?: OpenIntent) => void
   onOpenAccounts: (accountId?: string) => void
   onChangeAccountColor?: (account: Account, color: string | null) => Promise<void>
+  onCreateFolder?: (account: Account) => void
+  hiddenFolderCount?: number
+  showingHiddenFolders?: boolean
+  onToggleHiddenFolders?: () => void
+  hasCustomFolderOrder?: boolean
+  onResetFolderOrder?: (account: Account) => void
   markAllRead?: MarkAllReadMenuAction
   children: ReactElement
 }
@@ -49,6 +59,12 @@ export function AccountContextMenu({
   onCompose,
   onOpenAccounts,
   onChangeAccountColor,
+  onCreateFolder,
+  hiddenFolderCount = 0,
+  showingHiddenFolders = false,
+  onToggleHiddenFolders,
+  hasCustomFolderOrder = false,
+  onResetFolderOrder,
   markAllRead,
   children,
 }: AccountContextMenuProps) {
@@ -84,10 +100,30 @@ export function AccountContextMenu({
             {t('mail:folderMenu.markAllRead')}
           </ContextMenuItem>
         )}
-        <ContextMenuItem onClick={(event) => onCompose({ ...openIntent(event), accountId: account.id })}>
+        <ContextMenuItem disabled={!canSend(account)} onClick={(event) => onCompose({ ...openIntent(event), accountId: account.id })}>
           <HugeiconsIcon icon={PencilEdit02Icon} />
           {t('mail:accountMenu.composeFrom')}
         </ContextMenuItem>
+        {onCreateFolder && (
+          <ContextMenuItem onClick={() => onCreateFolder(account)}>
+            <HugeiconsIcon icon={Add01Icon} />
+            {t('mail:accountMenu.newFolder')}
+          </ContextMenuItem>
+        )}
+        {hiddenFolderCount > 0 && onToggleHiddenFolders && (
+          <ContextMenuItem onClick={onToggleHiddenFolders}>
+            <HugeiconsIcon icon={showingHiddenFolders ? ViewOffSlashIcon : ViewIcon} />
+            {showingHiddenFolders
+              ? t('mail:folderMenu.hideHiddenFolders', { count: hiddenFolderCount })
+              : t('mail:folderMenu.showHiddenFolders', { count: hiddenFolderCount })}
+          </ContextMenuItem>
+        )}
+        {hasCustomFolderOrder && onResetFolderOrder && (
+          <ContextMenuItem onClick={() => onResetFolderOrder(account)}>
+            <HugeiconsIcon icon={RefreshIcon} />
+            {t('mail:accountMenu.resetFolderOrder')}
+          </ContextMenuItem>
+        )}
         <ContextMenuSeparator />
         <ContextMenuItem onClick={copyAddress}>
           <HugeiconsIcon icon={Copy01Icon} />

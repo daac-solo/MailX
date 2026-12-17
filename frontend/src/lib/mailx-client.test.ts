@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { createDesktopClient, MailxClientError } from './mailx-client'
+import { createHttpClient } from './http-client'
+import { setActiveCsrfToken } from '@/features/web-auth/auth-api'
 import { emailQuery } from '@/features/mail/format'
 import type { ConnectionInput } from '@/generated/accounts'
 
@@ -15,13 +17,17 @@ describe('desktop client boundary', () => {
     await client.getMcpAgents()
     await client.setupMcpAgent('openCode')
     await client.setupMcpAgent('codex', true)
+    await client.setupMcpAgent('kimiCode')
+    await client.setupMcpAgent('zcode')
     await client.removeMcpAgent('openCode')
     await client.diagnoseMcp()
     expect(invoke).toHaveBeenNthCalledWith(1, 'mcp_agents', undefined)
     expect(invoke).toHaveBeenNthCalledWith(2, 'mcp_agent_setup', { id: 'openCode', replace: false })
     expect(invoke).toHaveBeenNthCalledWith(3, 'mcp_agent_setup', { id: 'codex', replace: true })
-    expect(invoke).toHaveBeenNthCalledWith(4, 'mcp_agent_remove', { id: 'openCode' })
-    expect(invoke).toHaveBeenNthCalledWith(5, 'mcp_diagnose', undefined)
+    expect(invoke).toHaveBeenNthCalledWith(4, 'mcp_agent_setup', { id: 'kimiCode', replace: false })
+    expect(invoke).toHaveBeenNthCalledWith(5, 'mcp_agent_setup', { id: 'zcode', replace: false })
+    expect(invoke).toHaveBeenNthCalledWith(6, 'mcp_agent_remove', { id: 'openCode' })
+    expect(invoke).toHaveBeenNthCalledWith(7, 'mcp_diagnose', undefined)
   })
 
   it('manages login startup through host commands with no caller-supplied paths', async () => {
@@ -31,6 +37,23 @@ describe('desktop client boundary', () => {
     await client.setAutostart(true)
     expect(invoke).toHaveBeenNthCalledWith(1, 'autostart_get', undefined)
     expect(invoke).toHaveBeenNthCalledWith(2, 'autostart_set', { enabled: true })
+  })
+
+  it('manages default email client registration through host commands with no caller-supplied arguments', async () => {
+    vi.mocked(invoke).mockResolvedValue({
+      ok: true,
+      data: { isDefault: false, available: true, opensSystemSettings: true },
+      requestId: 'request',
+    })
+    const client = createDesktopClient()
+    await expect(client.getDefaultMailClient()).resolves.toEqual({
+      isDefault: false,
+      available: true,
+      opensSystemSettings: true,
+    })
+    await client.setDefaultMailClient()
+    expect(invoke).toHaveBeenNthCalledWith(1, 'default_mail_get', undefined)
+    expect(invoke).toHaveBeenNthCalledWith(2, 'default_mail_set', undefined)
   })
 
   it('undoes only the archive receipt issued by the host', async () => {
@@ -153,6 +176,7 @@ describe('desktop client boundary', () => {
     vi.mocked(invoke).mockResolvedValue({ ok: true, data: null, requestId: 'response' })
     const client = createDesktopClient()
     await client.fetchBody('email')
+    await client.fetchBody('email', { force: true })
     await client.requestPreviews(['email', 'other'])
     await client.prepareBody('email')
     await client.bodyDelivered('email', 'document')
@@ -164,8 +188,14 @@ describe('desktop client boundary', () => {
     await client.openLink(request)
     await client.copyLink?.(request)
     await client.openContextLink?.(request)
+    await client.linkKind?.(request)
+    await client.copyBodyImage?.({ emailId: 'email', documentToken: 'document', source: { kind: 'data', index: 1 } })
+    await client.saveBodyImage?.({ emailId: 'email', documentToken: 'document', source: { kind: 'remote', index: 2 } })
+    await client.copyBodyImageUrl?.({ emailId: 'email', documentToken: 'document', index: 2 })
+    await client.copyText?.('selected')
     expect(vi.mocked(invoke).mock.calls).toEqual([
       ['emails_fetch_body', { emailId: 'email' }],
+      ['emails_fetch_body', { emailId: 'email', force: true }],
       ['emails_request_previews', { emailIds: ['email', 'other'] }],
       ['emails_prepare_body', { emailId: 'email', loadRemoteImages: false }],
       ['emails_body_delivered', { emailId: 'email', documentToken: 'document' }],
@@ -176,6 +206,11 @@ describe('desktop client boundary', () => {
       ['links_open', { emailId: 'email', index: 3, documentToken: 'document', requestId: 'grant' }],
       ['links_copy', { emailId: 'email', index: 3, documentToken: 'document' }],
       ['links_open_context', { emailId: 'email', index: 3, documentToken: 'document' }],
+      ['links_kind', { emailId: 'email', index: 3, documentToken: 'document' }],
+      ['emails_copy_body_image', { emailId: 'email', documentToken: 'document', source: { kind: 'data', index: 1 } }],
+      ['emails_save_body_image', { emailId: 'email', documentToken: 'document', source: { kind: 'remote', index: 2 } }],
+      ['emails_copy_body_image_url', { emailId: 'email', documentToken: 'document', index: 2 }],
+      ['clipboard_write_text', { text: 'selected' }],
     ])
   })
 })
@@ -299,7 +334,7 @@ describe('desktop provider help', () => {
   it('forwards only the provider ID to the fixed-help command', async () => {
     vi.mocked(invoke).mockResolvedValue({ ok: true, data: null, requestId: 'help' })
     const client = createDesktopClient()
-    const providers = ['qq', '139', 'sina', 'feishu', 'lark']
+    const providers = ['qq', '139', 'sina', 'feishu', 'lark', 'aliyun', 'aliyun-qiye', 'yahoo', 'yandex']
     for (const providerId of providers) await client.openProviderHelp(providerId)
     expect(vi.mocked(invoke).mock.calls).toEqual(providers.map((providerId) => [
       'accounts_open_provider_help', { providerId },
@@ -418,5 +453,154 @@ describe('desktop assistant commands', () => {
   it('maps a refused answer to its stable code', async () => {
     vi.mocked(invoke).mockResolvedValue({ ok: false, error: { code: 'conflict', message: 'x', field: null }, requestId: 'request' })
     await expect(createDesktopClient().assistantRespond('run', 'old', false)).rejects.toMatchObject({ failure: { code: 'conflict' } })
+  })
+})
+
+describe('http client link handling', () => {
+  it('returns mailto outcomes without opening an external tab while still opening http/https links', async () => {
+    setActiveCsrfToken('csrf-link-test')
+    const windowOpen = vi.spyOn(window, 'open').mockImplementation(() => null)
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ ok: true, data: { url: 'mailto:alice@example.com?subject=Hi' }, requestId: 'r1' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ ok: true, data: { url: 'https://example.com/docs' }, requestId: 'r2' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+    vi.stubGlobal('fetch', fetchMock)
+
+    try {
+      const client = createHttpClient()
+      await expect(
+        client.openLink({ emailId: 'e1', index: 0, documentToken: 't1', requestId: 'req-1' }),
+      ).resolves.toEqual({ mailto: 'mailto:alice@example.com?subject=Hi' })
+      expect(windowOpen).not.toHaveBeenCalled()
+
+      await expect(
+        client.openLink({ emailId: 'e1', index: 1, documentToken: 't1', requestId: 'req-2' }),
+      ).resolves.toEqual({ mailto: null })
+      expect(windowOpen).toHaveBeenCalledWith('https://example.com/docs', '_blank', 'noopener,noreferrer')
+    } finally {
+      windowOpen.mockRestore()
+      vi.unstubAllGlobals()
+      setActiveCsrfToken(null)
+    }
+  })
+})
+
+describe('http client attachment downloads', () => {
+  it('reports that a download started instead of claiming the file was saved', async () => {
+    const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:attachment')
+    const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      // A string body, not a `Blob`: this file runs under jsdom, where `Blob` and
+      // the runtime's `Response` can come from different realms and constructing
+      // one with the other throws on some Node versions.
+      .mockImplementation(async () => new Response('bytes', {
+        status: 200,
+        headers: { 'Content-Type': 'application/octet-stream', 'Content-Disposition': 'attachment; filename="notes.txt"' },
+      }))
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      const client = createHttpClient()
+      await expect(client.saveAttachment('e1', 'e1:2')).resolves.toEqual({ status: 'downloaded' })
+      await expect(client.saveAttachmentArchive('e1', ['e1:2'])).resolves.toEqual({ status: 'downloaded' })
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      expect(click).toHaveBeenCalledTimes(2)
+      expect(createObjectURL).toHaveBeenCalledTimes(2)
+      expect(revokeObjectURL).not.toHaveBeenCalled()
+    } finally {
+      click.mockRestore()
+      createObjectURL.mockRestore()
+      revokeObjectURL.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
+})
+
+describe('http client local folders', () => {
+  it('sends folder management through the shared RPC dispatcher instead of rejecting', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () =>
+      new Response(JSON.stringify({ ok: true, data: null, requestId: 'r1' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      const client = createHttpClient()
+      await client.createLocalFolder('Receipts')
+      await client.renameLocalFolder('f1', 'Invoices')
+      await client.deleteLocalFolder('f1')
+      await client.saveEmailsToLocal(['e1'], 'f1', false)
+      await client.undoLocalImport('b1')
+
+      expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+        '/api/v1/rpc/folders_create_local',
+        '/api/v1/rpc/folders_rename_local',
+        '/api/v1/rpc/folders_delete_local',
+        '/api/v1/rpc/emails_save_to_local',
+        '/api/v1/rpc/local_import_undo',
+      ])
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('imports local files via multipart POST and exports messages and folders as downloads', async () => {
+    setActiveCsrfToken('csrf-local')
+    const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:local')
+    const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
+    const file = new File(['Subject: Local\r\n\r\nhi'], 'mail.eml', { type: 'message/rfc822' })
+    const inputClick = vi.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(function (this: HTMLInputElement) {
+      Object.defineProperty(this, 'files', { configurable: true, value: [file] })
+      this.dispatchEvent(new Event('change'))
+    })
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        ok: true,
+        data: { batchId: 'b1', folderId: 'f1', imported: 1, duplicates: 0, failed: 0 },
+        requestId: 'r1',
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+      .mockResolvedValueOnce(new Response('raw-eml', {
+        status: 200,
+        headers: { 'Content-Type': 'message/rfc822', 'Content-Disposition': 'attachment; filename="mail.eml"' },
+      }))
+      .mockResolvedValueOnce(new Response('From a@b\n', {
+        status: 200,
+        headers: { 'Content-Type': 'application/mbox', 'Content-Disposition': 'attachment; filename="folder.mbox"' },
+      }))
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      const client = createHttpClient()
+      await expect(client.importLocalMessages('f1')).resolves.toEqual({
+        batchId: 'b1', folderId: 'f1', imported: 1, duplicates: 0, failed: 0,
+      })
+      await expect(client.exportLocalMessage('e1')).resolves.toBe('saved')
+      await expect(client.exportLocalFolder('f1')).resolves.toBe('saved')
+      expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+        '/api/v1/folders/f1/import',
+        '/api/v1/emails/e1/export',
+        '/api/v1/folders/f1/export',
+      ])
+      expect(click).toHaveBeenCalledTimes(2)
+      expect(revokeObjectURL).not.toHaveBeenCalled()
+    } finally {
+      inputClick.mockRestore()
+      click.mockRestore()
+      createObjectURL.mockRestore()
+      revokeObjectURL.mockRestore()
+      vi.unstubAllGlobals()
+    }
   })
 })

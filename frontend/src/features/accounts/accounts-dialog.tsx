@@ -2,9 +2,10 @@ import { errorText } from '@/i18n/errors'
 import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Add01Icon, Mail01Icon } from '@hugeicons/core-free-icons'
-import type { Account, AccountRemoval, AccountSyncState } from '@/generated/accounts'
+import { Add01Icon, Layers01Icon, Mail01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
+import type { Account, AccountRemoval, AccountSyncState, DefaultNetworkRoute } from '@/generated/accounts'
 import { Button } from '@/components/ui/button'
 import { Delayed } from '@/components/ui/delayed'
 import { toast } from '@/components/ui/toast'
@@ -13,33 +14,46 @@ import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTi
 import {
   Sidebar,
   SidebarContent,
+  SidebarFooter,
   SidebarGroup,
   SidebarGroupContent,
   SidebarHeader,
+  SidebarMenu,
+  SidebarMenuButton,
+  SidebarMenuItem,
   SidebarProvider,
 } from '@/components/ui/sidebar'
 import { Skeleton } from '@/components/ui/skeleton'
-import { SETTINGS_CARD_CLASS, SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow } from '@/features/settings/settings-layout'
+import { SETTINGS_CARD_CLASS, SettingsDisclosure, SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow } from '@/features/settings/settings-layout'
 import { useSettings, useUpdateLayout } from '@/features/settings/settings-queries'
 import { clientFailure, type ClientFailure, type MailxClient } from '@/lib/mailx-client'
+import { networkKeys } from '@/lib/query-client'
+import { cn } from '@/lib/utils'
 import { sortAccountsForDisplay } from './account-order'
 import { AccountHeader, type ProfilePreview } from './account-header'
-import { accountIssues, connectionMethod, credentialProblem } from './account-status'
+import { accountIssues, connectionMethod, credentialProblem, isGraphAccount } from './account-status'
 import { SortableAccountList } from './sortable-account-list'
 import { ConnectionVerificationActions, VerificationHelp, VerificationNotice, VerificationSummary } from './connection-verification'
 import { useConnectionVerification, verificationFailed, verificationReport } from './use-connection-verification'
 import { trustSavedCertificate } from './connection-trust'
 import { ConnectionDetails } from './connection-details'
+import { formatAccountRouteSummary } from '@/features/settings/route-summary'
+import { RouteFields } from './connection-form'
+import { changeDraft, clearSecrets, draftToRoute, initialDraft, type AccountDraft } from './account-draft'
+import { providerOf } from './providers'
 import { Pop3PolicyFields } from './pop3-policy'
 import { SignInAgain } from './sign-in-again'
 import { ConnectionDialog } from './connection-dialog'
+import { MailProfilesPage, type MailProfilesManager } from './mail-profiles-page'
 import { ProfileFields } from './profile-fields'
 import { SenderAddresses } from './sender-addresses'
+import { SpecialFoldersDisclosure } from './special-folders-section'
+import { canManageRemoteFolders } from '@/features/mail/folder-capabilities'
 import { useAccount } from './use-account'
 import { RemoveAccountDialog } from './remove-account-dialog'
 
 /** Where the dialog opens; without `accountId` it selects the first account. */
-export type AccountsTarget = { accountId?: string }
+export type AccountsTarget = { accountId?: string; section?: 'profiles' }
 
 type AccountsDialogProps = {
   client: MailxClient
@@ -51,6 +65,7 @@ type AccountsDialogProps = {
   onClose: () => void
   onAccountsChanged: () => void
   onAddAccount: () => void
+  profiles?: MailProfilesManager
 }
 
 /**
@@ -58,8 +73,9 @@ type AccountsDialogProps = {
  * the right. The profile saves as it is edited; the connection is shown as a
  * summary and changed in its own dialog.
  */
-export function AccountsDialog({ client, target, accounts, syncStates, onClose, onAccountsChanged, onAddAccount }: AccountsDialogProps) {
+export function AccountsDialog({ client, target, accounts, syncStates, onClose, onAccountsChanged, onAddAccount, profiles }: AccountsDialogProps) {
   useTranslation()
+  const [showProfiles, setShowProfiles] = useState(false)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [editingConnection, setEditingConnection] = useState<string | null>(null)
   const [connectionVersion, setConnectionVersion] = useState(0)
@@ -75,6 +91,7 @@ export function AccountsDialog({ client, target, accounts, syncStates, onClose, 
   const [openedFor, setOpenedFor] = useState<AccountsTarget | null>(null)
   if (target !== openedFor) {
     setOpenedFor(target)
+    setShowProfiles(target?.section === 'profiles')
     if (target) setSelectedId(target.accountId ?? null)
   }
 
@@ -125,48 +142,78 @@ export function AccountsDialog({ client, target, accounts, syncStates, onClose, 
               <SidebarContent>
                 <SidebarGroup className="py-2 md:p-2">
                   <SidebarGroupContent>
-                    <SortableAccountList accounts={visibleAccounts} activeId={activeId} syncStates={syncStates} disabled={removing}
+                    <SortableAccountList accounts={visibleAccounts} activeId={showProfiles ? null : activeId} syncStates={syncStates} disabled={removing}
                       reorderDisabled={removing || order.isPending || !settings.data}
-                      onSelect={setSelectedId} onReorder={(accountOrder) => order.mutateAsync({ accountOrder }).catch((cause: unknown) => {
+                      onSelect={(id) => { setShowProfiles(false); setSelectedId(id) }} onReorder={(accountOrder) => order.mutateAsync({ accountOrder }).catch((cause: unknown) => {
                         toast.error(t('accounts:accountOrderNotSaved'), { description: errorText(cause) })
                         throw cause
                       })} />
                   </SidebarGroupContent>
                 </SidebarGroup>
               </SidebarContent>
-            </Sidebar>
-            <main className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-(--settings-canvas) pt-4 md:pt-11">
-              {activeId ? (
-                <AccountDetail
-                  key={`${activeId}:${connectionVersion}`}
-                  client={client}
-                  accountId={activeId}
-                  sync={syncStates[activeId]}
-                  onSaved={onAccountsChanged}
-                  onEditConnection={() => setEditingConnection(activeId)}
-                  onRemoved={removed}
-                  onRemovingChange={(busy) => setRemovingId((current) => busy ? activeId : current === activeId ? null : current)}
-                />
-              ) : (
-                <SettingsPage>
-                  <Empty className="rounded-xl bg-(--settings-card) ring-1 ring-foreground/[0.06] shadow-[0_1px_2px_rgb(0_0_0/0.03)] dark:ring-white/[0.07] dark:shadow-none">
-                    <EmptyHeader>
-                      <EmptyMedia variant="icon">
-                        <HugeiconsIcon icon={Mail01Icon} />
-                      </EmptyMedia>
-                      <EmptyTitle>{t('accounts:startWithAccount')}</EmptyTitle>
-                      <EmptyDescription>{t('accounts:accountStorageHint')}</EmptyDescription>
-                    </EmptyHeader>
-                    <EmptyContent>
-                      <Button onClick={onAddAccount}>
-                        <HugeiconsIcon icon={Add01Icon} />
-
-                        {t('accounts:addFirstAccount')}
-                      </Button>
-                    </EmptyContent>
-                  </Empty>
-                </SettingsPage>
+              {profiles && (
+                <SidebarFooter className="px-2 pt-0 pb-2 md:pt-1 md:pb-2.5">
+                  <SidebarMenu>
+                    <SidebarMenuItem>
+                      <SidebarMenuButton
+                        type="button"
+                        isActive={showProfiles}
+                        aria-current={showProfiles ? 'page' : undefined}
+                        disabled={removing}
+                        onClick={() => setShowProfiles(true)}
+                        className="h-8.5 gap-2.5 rounded-lg px-2.5 text-[0.8125rem]"
+                      >
+                        <HugeiconsIcon icon={Layers01Icon} aria-hidden />
+                        <span className="flex-1 truncate">{t('profiles:title')}</span>
+                        {profiles.items.length > 0 && (
+                          <span aria-hidden className={cn('text-xs tabular-nums', showProfiles ? 'text-primary-foreground/80' : 'text-muted-foreground')}>
+                            {profiles.items.length}
+                          </span>
+                        )}
+                      </SidebarMenuButton>
+                    </SidebarMenuItem>
+                  </SidebarMenu>
+                </SidebarFooter>
               )}
+            </Sidebar>
+            <main className="flex min-h-0 min-w-0 flex-1 transform-gpu flex-col overflow-hidden bg-(--settings-canvas)">
+              <div aria-hidden className="hidden h-11 shrink-0 md:block" />
+              <div data-slot="accounts-detail-scroll" className="flex min-h-0 flex-1 flex-col overflow-y-auto pt-4 md:pt-0">
+                {showProfiles && profiles ? (
+                  <MailProfilesPage accounts={visibleAccounts} manager={profiles} />
+                ) : activeId ? (
+                  <AccountDetail
+                    key={`${activeId}:${connectionVersion}`}
+                    client={client}
+                    accountId={activeId}
+                    sync={syncStates[activeId]}
+                    profiles={profiles}
+                    onSaved={onAccountsChanged}
+                    onEditConnection={() => setEditingConnection(activeId)}
+                    onRemoved={removed}
+                    onRemovingChange={(busy) => setRemovingId((current) => busy ? activeId : current === activeId ? null : current)}
+                  />
+                ) : (
+                  <SettingsPage>
+                    <Empty className="rounded-xl bg-(--settings-card) ring-1 ring-foreground/[0.06] shadow-[0_1px_2px_rgb(0_0_0/0.03)] dark:ring-white/[0.07] dark:shadow-none">
+                      <EmptyHeader>
+                        <EmptyMedia variant="icon">
+                          <HugeiconsIcon icon={Mail01Icon} />
+                        </EmptyMedia>
+                        <EmptyTitle>{t('accounts:startWithAccount')}</EmptyTitle>
+                        <EmptyDescription>{t('accounts:accountStorageHint')}</EmptyDescription>
+                      </EmptyHeader>
+                      <EmptyContent>
+                        <Button onClick={onAddAccount}>
+                          <HugeiconsIcon icon={Add01Icon} />
+
+                          {t('accounts:addFirstAccount')}
+                        </Button>
+                      </EmptyContent>
+                    </Empty>
+                  </SettingsPage>
+                )}
+              </div>
             </main>
           </SidebarProvider>
         </DialogContent>
@@ -190,6 +237,7 @@ type AccountDetailProps = {
   client: MailxClient
   accountId: string
   sync: AccountSyncState | undefined
+  profiles?: MailProfilesManager
   onSaved: () => void
   onEditConnection: () => void
   onRemoved: (result: AccountRemoval) => void
@@ -197,7 +245,7 @@ type AccountDetailProps = {
 }
 
 /** Loads one account; remounted per account and after its connection changes. */
-function AccountDetail({ client, accountId, sync, onSaved, onEditConnection, onRemoved, onRemovingChange }: AccountDetailProps) {
+function AccountDetail({ client, accountId, sync, profiles, onSaved, onEditConnection, onRemoved, onRemovingChange }: AccountDetailProps) {
   useTranslation()
   const { account, error, reload, replace } = useAccount(client, accountId)
   const edits = useRef<RemovalBarrier>({ removed: false, wait: Promise.resolve() })
@@ -237,7 +285,7 @@ function AccountDetail({ client, accountId, sync, onSaved, onEditConnection, onR
       </SettingsPage>
     )
   }
-  return <LoadedAccount client={client} account={account} sync={sync} edits={edits} holdEdits={holdEdits} dropEdits={dropEdits} reload={reload} replace={replace}
+  return <LoadedAccount client={client} account={account} sync={sync} profiles={profiles} edits={edits} holdEdits={holdEdits} dropEdits={dropEdits} reload={reload} replace={replace}
     onSaved={onSaved} onEditConnection={onEditConnection} onRemoved={onRemoved} onRemovingChange={onRemovingChange} />
 }
 
@@ -246,7 +294,7 @@ function AccountDetail({ client, accountId, sync, onSaved, onEditConnection, onR
  * the page; events (a failed save, a sign-in) are toasts. The risky action sits
  * on the left of the fixed footer, the everyday ones on the right.
  */
-function LoadedAccount({ client, account, sync, edits, holdEdits, dropEdits, reload, replace, onSaved, onEditConnection, onRemoved, onRemovingChange }: Omit<AccountDetailProps, 'accountId'> & {
+function LoadedAccount({ client, account, sync, profiles, edits, holdEdits, dropEdits, reload, replace, onSaved, onEditConnection, onRemoved, onRemovingChange }: Omit<AccountDetailProps, 'accountId'> & {
   account: Account
   edits: RefObject<RemovalBarrier>
   holdEdits: (busy: boolean) => void
@@ -255,6 +303,8 @@ function LoadedAccount({ client, account, sync, edits, holdEdits, dropEdits, rel
   replace: (account: Account) => void
 }) {
   useTranslation()
+  const settings = useSettings(client)
+  const defaultNetworkRoute = settings.data?.settings.network.route
   const [confirming, setConfirming] = useState(false)
   const [removing, setRemoving] = useState(false)
   const [preview, setPreview] = useState<ProfilePreview>(() => ({ displayName: account.displayName, color: account.color, useProviderIcon: account.useProviderIcon }))
@@ -279,6 +329,7 @@ function LoadedAccount({ client, account, sync, edits, holdEdits, dropEdits, rel
       <fieldset disabled={removing} className="contents"><ProfileEditor
         client={client}
         account={account}
+        profiles={profiles}
         removal={edits}
         onPreview={(patch) => setPreview((current) => ({ ...current, ...patch }))}
         onSaved={(saved) => {
@@ -317,28 +368,48 @@ function LoadedAccount({ client, account, sync, edits, holdEdits, dropEdits, rel
         </SettingsRow>
         <SettingsRow
           label={t('accounts:connectionCheck')}
-          description={t(passed ? ('ews' in account ? 'accounts:ewsVerificationSucceeded' : 'accounts:verificationSucceeded') : 'accounts:verificationHint')}
+          description={t(passed ? (('ews' in account || isGraphAccount(account)) ? 'accounts:ewsVerificationSucceeded' : 'accounts:verificationSucceeded') : 'accounts:verificationHint')}
         >
-          <ConnectionVerificationActions verification={verification} client={client} isEws={'ews' in account} onStart={() => setDetailsOpen(null)} />
+          <ConnectionVerificationActions verification={verification} client={client} isEws={'ews' in account || isGraphAccount(account)} onStart={() => setDetailsOpen(null)} />
         </SettingsRow>
         <VerificationNotice state={verification.state} />
       </SettingsGroup>
-      <ConnectionDetails account={account} verification={verification.state} open={detailsOpen ?? verificationFailed(verification.state)} onOpenChange={setDetailsOpen}
+      <ConnectionDetails account={account} defaultNetworkRoute={defaultNetworkRoute} verification={verification.state} open={detailsOpen ?? verificationFailed(verification.state)} onOpenChange={setDetailsOpen}
         onTrustCertificate={client.available && !removing && account.authentication.kind !== 'oauth2' ? async (protocol, sha256) => {
           const saved = await trustSavedCertificate(client, account, protocol, sha256)
           replace(saved)
           onSaved()
         } : undefined} />
       {'pop3' in account && (
-        <SettingsGroup title={t('accounts:pop3LeaveOnServer')}>
-          <Pop3PolicyFields client={client} account={account} disabled={removing || !client.available}
-            onSaved={(saved) => {
-              replace(saved)
-              onSaved()
-            }} />
-        </SettingsGroup>
+        <Pop3PolicyFields client={client} account={account} disabled={removing || !client.available}
+          onSaved={(saved) => {
+            replace(saved)
+            onSaved()
+          }} />
       )}
       <VerificationHelp report={verificationReport(verification.state)} client={client} providerId={account.providerId} />
+      {canManageRemoteFolders(account) && (
+        <SpecialFoldersDisclosure
+          key={`special-folders:${account.id}:${account.mailboxSourceId}`}
+          client={client}
+          account={account}
+          disabled={removing || !client.available}
+          onChanged={onSaved}
+        />
+      )}
+      {account.authentication.kind !== 'local' && (
+        <AccountRouteDisclosure
+          key={`${account.id}:${account.revision}:${account.routeRevision}`}
+          client={client}
+          account={account}
+          defaultNetworkRoute={defaultNetworkRoute}
+          disabled={removing || !client.available}
+          onSaved={(saved) => {
+            replace(saved)
+            onSaved()
+          }}
+        />
+      )}
       <section className={`${SETTINGS_CARD_CLASS} px-4`}>
         <div className="settings-group-body">
           <SettingsRow label={t('accounts:removeAccount')} description={t('accounts:removeAccountDescription')}>
@@ -367,6 +438,7 @@ function LoadedAccount({ client, account, sync, edits, holdEdits, dropEdits, rel
 type ProfileEditorProps = {
   client: MailxClient
   account: Account
+  profiles?: MailProfilesManager
   onSaved: (account: Account) => void
   /** Follows the fields as they are edited, before anything is saved. */
   onPreview: (patch: Partial<ProfilePreview>) => void
@@ -382,7 +454,7 @@ type SaveStatus = { kind: 'idle' } | { kind: 'saving' } | { kind: 'saved' }
  * request at a time, always sending the latest committed profile. A name left
  * mid-edit is saved when the editor goes away.
  */
-function ProfileEditor({ client, account, onSaved, onPreview, removal }: ProfileEditorProps) {
+function ProfileEditor({ client, account, profiles, onSaved, onPreview, removal }: ProfileEditorProps) {
   useTranslation()
   const settings = useSettings(client)
   const [displayName, setDisplayName] = useState(account.displayName)
@@ -518,7 +590,130 @@ function ProfileEditor({ client, account, onSaved, onPreview, removal }: Profile
           save({ syncWindow: next })
         }}
       />
+      {profiles && profiles.items.length > 0 && profiles.onToggleAccount && (
+        <AccountProfileMembership accountId={account.id} profiles={profiles} />
+      )}
     </SettingsGroup>
+  )
+}
+
+function AccountProfileMembership({ accountId, profiles }: { accountId: string; profiles: MailProfilesManager }) {
+  useTranslation('profiles')
+  const { items, busy, onToggleAccount } = profiles
+  return (
+    <SettingsRow label={t('profiles:memberProfiles')} description={t('profiles:memberProfilesHint')}>
+      <div role="group" aria-label={t('profiles:memberProfiles')} className="flex flex-wrap justify-end gap-1.5">
+        {items.map((profile) => {
+          const included = profile.accountIds.includes(accountId)
+          const soleMember = included && profile.accountIds.length === 1
+          return (
+            <button
+              key={profile.id}
+              type="button"
+              role="checkbox"
+              aria-checked={included}
+              disabled={busy || soleMember}
+              title={soleMember ? t('profiles:lastAccountHint') : undefined}
+              onClick={() => {
+                if (!onToggleAccount) return
+                void onToggleAccount(profile.id, accountId, !included).catch((cause) => {
+                  toast.error(t('profiles:membershipSaveFailed'), { description: errorText(cause) })
+                })
+              }}
+              className={cn(
+                'inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-xs font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50',
+                included
+                  ? 'bg-foreground/[0.06] text-foreground ring-1 ring-foreground/15 hover:bg-foreground/[0.09]'
+                  : 'text-muted-foreground ring-1 ring-border/70 hover:bg-foreground/[0.03] hover:text-foreground',
+              )}
+            >
+              <span aria-hidden className="h-3 w-[3px] shrink-0 rounded-full" style={{ backgroundColor: profile.color }} />
+              <span className="max-w-32 truncate">{profile.name}</span>
+              {included && <HugeiconsIcon icon={Tick02Icon} aria-hidden className="size-3 shrink-0" strokeWidth={2.5} />}
+            </button>
+          )
+        })}
+      </div>
+    </SettingsRow>
+  )
+}
+
+function AccountRouteDisclosure({ client, account, defaultNetworkRoute, disabled, onSaved }: {
+  client: MailxClient
+  account: Account
+  defaultNetworkRoute?: DefaultNetworkRoute
+  disabled: boolean
+  onSaved: (account: Account) => void
+}) {
+  useTranslation()
+  const queryClient = useQueryClient()
+  const provider = providerOf(account.providerId)
+  const [draft, setDraft] = useState<AccountDraft>(() => initialDraft(account, provider))
+  const [dirty, setDirty] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<ClientFailure | null>(null)
+  const oldProxyAuth = account.route.kind === 'custom' ? account.route.authentication : null
+
+  function change<K extends keyof AccountDraft>(key: K, value: AccountDraft[K]) {
+    setDraft((current) => changeDraft(current, key, value))
+    setDirty(true)
+    setError(null)
+  }
+
+  async function save() {
+    if (saving || disabled) return
+    setError(null)
+    let route
+    try {
+      route = draftToRoute(draft)
+    } catch (cause) {
+      setDraft(clearSecrets)
+      setError(clientFailure(cause))
+      return
+    }
+    setSaving(true)
+    setDraft(clearSecrets)
+    try {
+      const saved = await client.updateAccountRoute({
+        accountId: account.id,
+        expectedRevision: account.revision,
+        route,
+      })
+      setDirty(false)
+      void queryClient.invalidateQueries({ queryKey: networkKeys.all })
+      toast.success(t('accounts:routeSaved'))
+      onSaved(saved)
+    } catch (cause) {
+      const failure = clientFailure(cause)
+      setError(failure)
+      if (!failure.field) {
+        toast.error(t('accounts:routeSaveFailed'), { description: errorText(failure) })
+      }
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <SettingsDisclosure
+      title={t('accounts:advancedSection')}
+      summary={formatAccountRouteSummary(account.route, defaultNetworkRoute)}
+    >
+      <fieldset disabled={disabled || saving} className="flex flex-col gap-4">
+        <RouteFields
+          embedded
+          draft={draft}
+          change={change}
+          error={error}
+          oldProxyAuth={oldProxyAuth}
+        />
+        <div className="flex justify-end">
+          <Button size="sm" disabled={!dirty || disabled || saving} onClick={() => void save()}>
+            {saving ? t('accounts:savingRoute') : t('accounts:saveRoute')}
+          </Button>
+        </div>
+      </fieldset>
+    </SettingsDisclosure>
   )
 }
 

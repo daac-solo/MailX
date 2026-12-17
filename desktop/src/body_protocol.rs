@@ -6,28 +6,28 @@ use std::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
+    time::Instant,
 };
 
+#[cfg(test)]
+use mailx_core::mail::DARK_BODY_CSS as DARK_CSS;
 use mailx_core::{
-    AppError, BodyBinding, DetectedActionItem, ErrorCode, LOCAL_SENT_PREFIX, MailxCore,
+    AppError, AppearanceSettings, DetectedActionItem, ErrorCode, LOCAL_SENT_PREFIX, MailxCore,
+    TranslationComparisonStyle,
     mail::{
-        action_detect,
+        BODY_TOKEN_LIFETIME, BodySource, action_detect, prune_body_tokens,
         render::{self, ResourceBinding},
+        render_body_css,
     },
     translate,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{
     Url,
     http::{Method, Request, Response, StatusCode},
 };
 use uuid::Uuid;
 
-mod source;
-use source::BodySource;
-
-const TOKEN_LIFETIME: Duration = Duration::from_secs(30 * 60);
 const MAX_DOCUMENTS: usize = 128;
 pub(crate) const LINK_EVENT: &str = "mailx://link-request";
 pub(crate) const ACTION_ITEM_EVENT: &str = "mailx://action-item-request";
@@ -75,8 +75,7 @@ pub(crate) fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<ta
                     ) && let Some(state) = app.try_state::<crate::state::DesktopState>()
                         && let Ok(snapshot) = state.settings(|store| store.get()).await
                     {
-                        protocol
-                            .set_base_css(mailx_core::mail_body_css(&snapshot.settings.appearance));
+                        protocol.set_appearance(snapshot.settings.appearance);
                         protocol.set_locale(snapshot.effective_locale);
                         protocol
                             .set_detect_action_items(snapshot.settings.mail.detect_action_items);
@@ -202,7 +201,7 @@ struct Confirmation {
 
 pub(crate) struct BodyProtocol {
     numbered_links: bool,
-    base_css: Mutex<String>,
+    appearance: Mutex<AppearanceSettings>,
     /// Language of host-generated text in reader documents (quote fold label).
     locale: Mutex<mailx_core::SupportedLocale>,
     detect_action_items: Mutex<bool>,
@@ -281,8 +280,6 @@ impl ProtocolEvent {
     }
 }
 
-/// Inverts the whole page, then inverts images back so photos keep their colors.
-/// The canvas color is the inverse of the app's near-black background.
 fn not_found(origin: &str) -> Response<Vec<u8>> {
     response(
         StatusCode::NOT_FOUND,
@@ -293,8 +290,6 @@ fn not_found(origin: &str) -> Response<Vec<u8>> {
         None,
     )
 }
-
-const DARK_CSS: &str = "html{background:#e8e8e8;filter:invert(1) hue-rotate(180deg)}img{filter:invert(1) hue-rotate(180deg)}";
 
 /// Progressive-enhancement CSS for auto-sized conversation cards. Keeps vertical
 /// scrolling enabled in the document stylesheet by default until the host script
@@ -307,29 +302,38 @@ const DARK_CSS: &str = "html{background:#e8e8e8;filter:invert(1) hue-rotate(180d
 /// traps trackpad wheel scrolling in macOS WKWebView.
 const AUTOSIZE_CSS: &str = "html,body{height:auto;min-height:0}.mailx-page{min-height:0;padding:6px 16px 8px}.mailx-body{min-height:0;margin:-6px -16px -8px;padding:6px 16px 8px}html.mailx-autosize-active,html.mailx-autosize-active body{overflow:hidden}html.mailx-autosize-active .mailx-page.mailx-wide{overflow-x:auto;overflow-y:hidden;overscroll-behavior-y:auto}html.mailx-autosize-clamped,html.mailx-autosize-clamped body{overflow:auto}";
 
-/// Static host-only height & focus reporter placed in `<head>` before any untrusted
-/// HTML parses. Caches native prototype getters/methods up front to resist DOM
-/// clobbering, never reads or sends the document token, toggles `.mailx-autosize-active`
-/// only after the trusted parent acknowledges receipt (`mailx:body-height-ack`),
+/// Static host-only height, scale-to-fit & focus reporter placed in `<head>`
+/// before any untrusted HTML parses. Caches native prototype getters/methods up
+/// front to resist DOM clobbering, never reads or sends the document token,
+/// scales moderately wide fixed-width layouts (`<= 1.5x` viewport width) to fit
+/// cleanly without horizontal scrollbars (falling back to `.mailx-wide` above
+/// `1.5x`), toggles `.mailx-autosize-active` only after the trusted parent
+/// acknowledges receipt (`mailx:body-height-ack`), forces a paint-only
+/// compositing flush on ACK/resize so macOS WKWebView immediately rasterizes
+/// filtered/scaled subframes while slow remote images are still loading,
 /// responds to parent `mailx:body-height-probe` on load, notifies parent on
 /// pointerdown/focus (`mailx:body-focus`) so clicking a body selects its card,
 /// and switches back to `.mailx-autosize-clamped` above 16000px or when parent
 /// requests `overflow:'auto'`.
-pub(crate) const AUTOSIZE_SCRIPT: &str = "(function(){var MAX=16000;var doc=document;var parentWin=window.parent;var bodyDesc=Object.getOwnPropertyDescriptor(Document.prototype,'body')||(typeof HTMLDocument!=='undefined'?Object.getOwnPropertyDescriptor(HTMLDocument.prototype,'body'):null);var docElDesc=Object.getOwnPropertyDescriptor(Document.prototype,'documentElement');var addEvt=EventTarget.prototype.addEventListener;var getRect=Element.prototype.getBoundingClientRect;var clsAdd=DOMTokenList.prototype.add;var clsRm=DOMTokenList.prototype.remove;var RO=window.ResizeObserver;var rAF=window.requestAnimationFrame;var post=parentWin&&typeof parentWin.postMessage==='function'?parentWin.postMessage.bind(parentWin):null;if(!post||!bodyDesc||!bodyDesc.get||!docElDesc||!docElDesc.get)return;var lastH=-1,lastClamped=null,parentAllowsHide=false,scheduled=false;function getBody(){return bodyDesc.get.call(doc);}function getDocEl(){return docElDesc.get.call(doc);}function applyOverflow(){var de=getDocEl();var cl=de&&de.classList;if(!cl)return;if(parentAllowsHide&&!lastClamped){clsRm.call(cl,'mailx-autosize-clamped');clsAdd.call(cl,'mailx-autosize-active');}else if(lastClamped||!parentAllowsHide){clsRm.call(cl,'mailx-autosize-active');clsAdd.call(cl,'mailx-autosize-clamped');}}function measure(force){scheduled=false;var b=getBody(),de=getDocEl();if(!b||!de)return;var root=b.firstElementChild;if(!root)return;var wide=root.scrollWidth>root.clientWidth+1;if(root.classList){if(wide)clsAdd.call(root.classList,'mailx-wide');else clsRm.call(root.classList,'mailx-wide');}var rectH=getRect.call(root).height||0;var rootH=root.scrollHeight||0;var sbH=wide?Math.max(0,(root.offsetHeight||0)-(root.clientHeight||0)):0;var h=Math.max(rectH,rootH+sbH);if(de.scrollHeight>de.clientHeight)h=Math.max(h,de.scrollHeight);h=Math.ceil(h);var clamped=h>MAX;var reported=clamped?MAX:h;if(force||reported!==lastH||clamped!==lastClamped){lastH=reported;lastClamped=clamped;applyOverflow();post({type:'mailx:body-height',height:reported,clamped:clamped},'*');}}function schedule(){if(scheduled)return;scheduled=true;if(typeof rAF==='function')rAF(function(){measure(false);});else setTimeout(function(){measure(false);},16);}function notifyFocus(){post({type:'mailx:body-focus'},'*');}function onMsg(ev){if(!ev||ev.source!==parentWin||!ev.data||typeof ev.data!=='object')return;if(ev.data.type==='mailx:body-height-ack'){parentAllowsHide=ev.data.overflow==='hidden';applyOverflow();}else if(ev.data.type==='mailx:body-height-probe'){measure(true);}}function start(){var b=getBody(),de=getDocEl();if(!b||!de)return;var root=b.firstElementChild;if(!root)return;addEvt.call(window,'message',onMsg);addEvt.call(doc,'pointerdown',notifyFocus,true);addEvt.call(window,'focus',notifyFocus);if(typeof RO==='function')new RO(schedule).observe(root);addEvt.call(doc,'toggle',schedule,true);addEvt.call(doc,'load',schedule,true);addEvt.call(doc,'error',schedule,true);addEvt.call(window,'load',schedule);measure(true);}if(doc.readyState==='loading')addEvt.call(doc,'DOMContentLoaded',start,{once:true});else start();})();";
+pub(crate) const AUTOSIZE_SCRIPT: &str = "(function(){var MAX=16000,MAX_SCALE_RATIO=1.5;var doc=document;var parentWin=window.parent;var bodyDesc=Object.getOwnPropertyDescriptor(Document.prototype,'body')||(typeof HTMLDocument!=='undefined'?Object.getOwnPropertyDescriptor(HTMLDocument.prototype,'body'):null);var docElDesc=Object.getOwnPropertyDescriptor(Document.prototype,'documentElement');var styleDesc=typeof HTMLElement!=='undefined'?Object.getOwnPropertyDescriptor(HTMLElement.prototype,'style'):null;var addEvt=EventTarget.prototype.addEventListener;var getRect=Element.prototype.getBoundingClientRect;var clsAdd=DOMTokenList.prototype.add;var clsRm=DOMTokenList.prototype.remove;var RO=window.ResizeObserver;var rAF=window.requestAnimationFrame;var post=parentWin&&typeof parentWin.postMessage==='function'?parentWin.postMessage.bind(parentWin):null;if(!post||!bodyDesc||!bodyDesc.get||!docElDesc||!docElDesc.get)return;var lastH=-1,lastClamped=null,parentAllowsHide=false,scheduled=false,flushing=false,lastViewW=-1,scaledNatW=0;function getBody(){return bodyDesc.get.call(doc);}function getDocEl(){return docElDesc.get.call(doc);}function getStyle(el){return el&&(styleDesc&&styleDesc.get?styleDesc.get.call(el):el.style);}function clearScale(root){if(scaledNatW===0)return;scaledNatW=0;var st=getStyle(root);if(st){st.width='';st.transform='';st.transformOrigin='';}}function applyScale(root,natW,viewW){var s=viewW/natW;scaledNatW=natW;var st=getStyle(root);if(st){st.width=natW+'px';st.transformOrigin='0 0';st.transform='scale('+s+')';}}function applyOverflow(){var de=getDocEl();var cl=de&&de.classList;if(!cl)return;if(parentAllowsHide&&!lastClamped){clsRm.call(cl,'mailx-autosize-clamped');clsAdd.call(cl,'mailx-autosize-active');}else if(lastClamped||!parentAllowsHide){clsRm.call(cl,'mailx-autosize-active');clsAdd.call(cl,'mailx-autosize-clamped');}}function flushPaint(){if(flushing)return;flushing=true;var step1=function(){var st=getStyle(getBody());if(!st){flushing=false;return;}st.opacity='0.9999';var step2=function(){var st2=getStyle(getBody());if(st2)st2.opacity='';flushing=false;};if(typeof rAF==='function')rAF(step2);else setTimeout(step2,16);};if(typeof rAF==='function')rAF(step1);else setTimeout(step1,16);}function measure(force){scheduled=false;var b=getBody(),de=getDocEl();if(!b||!de)return;var root=b.firstElementChild;if(!root)return;var viewW=de.clientWidth||b.clientWidth||0;if(viewW>0&&viewW!==lastViewW){lastViewW=viewW;clearScale(root);}var sw=root.scrollWidth||0;if(scaledNatW>0){if(sw>scaledNatW+1){if(viewW>0&&sw<=viewW*MAX_SCALE_RATIO){applyScale(root,sw,viewW);}else{clearScale(root);}}}else if(viewW>0&&sw>viewW+2&&sw<=viewW*MAX_SCALE_RATIO){applyScale(root,sw,viewW);}var wide=scaledNatW===0&&(root.scrollWidth>root.clientWidth+1);if(root.classList){if(wide)clsAdd.call(root.classList,'mailx-wide');else clsRm.call(root.classList,'mailx-wide');}var rectH=getRect.call(root).height||0;var h=rectH;if(scaledNatW===0){var rootH=root.scrollHeight||0;var sbH=wide?Math.max(0,(root.offsetHeight||0)-(root.clientHeight||0)):0;h=Math.max(rectH,rootH+sbH);if(de.scrollHeight>de.clientHeight)h=Math.max(h,de.scrollHeight);}h=Math.ceil(h);var clamped=h>MAX;var reported=clamped?MAX:h;if(force||reported!==lastH||clamped!==lastClamped){lastH=reported;lastClamped=clamped;applyOverflow();post({type:'mailx:body-height',height:reported,clamped:clamped},'*');}}function schedule(){if(scheduled)return;scheduled=true;if(typeof rAF==='function')rAF(function(){measure(false);});else setTimeout(function(){measure(false);},16);}function onResize(){schedule();flushPaint();}function notifyFocus(){post({type:'mailx:body-focus'},'*');}function onMsg(ev){if(!ev||ev.source!==parentWin||!ev.data||typeof ev.data!=='object')return;if(ev.data.type==='mailx:body-height-ack'){parentAllowsHide=ev.data.overflow==='hidden';applyOverflow();flushPaint();}else if(ev.data.type==='mailx:body-height-probe'){measure(true);}}function start(){var b=getBody(),de=getDocEl();if(!b||!de)return;var root=b.firstElementChild;if(!root)return;addEvt.call(window,'message',onMsg);addEvt.call(window,'resize',onResize);addEvt.call(doc,'pointerdown',notifyFocus,true);addEvt.call(window,'focus',notifyFocus);if(typeof RO==='function')new RO(schedule).observe(root);addEvt.call(doc,'toggle',schedule,true);addEvt.call(doc,'load',schedule,true);addEvt.call(doc,'error',schedule,true);addEvt.call(window,'load',schedule);measure(true);}if(doc.readyState==='loading')addEvt.call(doc,'DOMContentLoaded',start,{once:true});else start();})();";
 
 pub(crate) fn autosize_script_hash() -> &'static str {
     static HASH: OnceLock<String> = OnceLock::new();
     HASH.get_or_init(|| render::csp_sha256_hash(AUTOSIZE_SCRIPT))
 }
 
-/// Static host-only link context-menu interceptor placed in `<head>` before any
-/// untrusted HTML parses. Caches native prototype getters/methods up front to
-/// resist DOM clobbering, never reads or sends the document token or email ID,
-/// intercepts `contextmenu` only on bound `mailx-body` `/link/` and `/action/`
-/// anchors so right-clicking a link opens MailX's own menu (preventing WebView
-/// from copying the internal `mailx-body` URL and token), and notifies the
-/// parent to dismiss an open menu on non-secondary pointerdown, Escape, or scroll.
-pub(crate) const LINK_MENU_SCRIPT: &str = "(function(){var doc=document;var win=window;var parentWin=win.parent;var post=parentWin&&typeof parentWin.postMessage==='function'?parentWin.postMessage.bind(parentWin):null;var addEvt=EventTarget.prototype.addEventListener;var prevent=Event.prototype.preventDefault;var closest=Element.prototype.closest;var getAttr=Element.prototype.getAttribute;var getRect=Element.prototype.getBoundingClientRect;var getSel=typeof win.getSelection==='function'?win.getSelection.bind(win):null;var selToStr=typeof Selection!=='undefined'&&Selection.prototype&&typeof Selection.prototype.toString==='function'?Selection.prototype.toString:null;var URLCtor=win.URL;var targetDesc=Object.getOwnPropertyDescriptor(Event.prototype,'target');var nodeTypeDesc=Object.getOwnPropertyDescriptor(Node.prototype,'nodeType');var parentElDesc=Object.getOwnPropertyDescriptor(Node.prototype,'parentElement');var clientXDesc=Object.getOwnPropertyDescriptor(MouseEvent.prototype,'clientX');var clientYDesc=Object.getOwnPropertyDescriptor(MouseEvent.prototype,'clientY');var buttonDesc=Object.getOwnPropertyDescriptor(MouseEvent.prototype,'button');var keyDesc=Object.getOwnPropertyDescriptor(KeyboardEvent.prototype,'key');if(!post||!addEvt||!prevent||!closest||!getAttr||!getRect||!URLCtor||!targetDesc||!targetDesc.get||!nodeTypeDesc||!nodeTypeDesc.get||!parentElDesc||!parentElDesc.get)return;function dismiss(){try{post({type:'mailx:body-dismiss-menu'},'*');}catch(_){}}function onContext(ev){try{var t=targetDesc.get.call(ev);if(!t){dismiss();return;}var el=nodeTypeDesc.get.call(t)===1?t:parentElDesc.get.call(t);var a=el?closest.call(el,'a[href]'):null;if(!a){dismiss();return;}var href=getAttr.call(a,'href');if(!href){dismiss();return;}var u=new URLCtor(href);var ok=(u.protocol==='mailx-body:'&&u.hostname==='localhost')||(u.protocol==='http:'&&u.hostname==='mailx-body.localhost');if(!ok){dismiss();return;}var parts=u.pathname.split('/');if(parts.length!==4||(parts[1]!=='link'&&parts[1]!=='action')||!/^(0|[1-9]\\d*)$/.test(parts[3])){dismiss();return;}var idx=Number(parts[3]);if(!Number.isSafeInteger(idx)||idx<0){dismiss();return;}prevent.call(ev);var x=clientXDesc&&clientXDesc.get?clientXDesc.get.call(ev):0;var y=clientYDesc&&clientYDesc.get?clientYDesc.get.call(ev):0;if(!Number.isFinite(x)||!Number.isFinite(y)||(x<=0&&y<=0)){var r=getRect.call(a);if(!r.width&&!r.height&&el&&el!==a)r=getRect.call(el);x=r.left+Math.min(16,(r.width||0)/2);y=r.top+(r.height||0)/2;}var sel='';if(getSel){var s=getSel();if(s){sel=(selToStr?selToStr.call(s):String(s)).slice(0,1000000);}}post({type:'mailx:body-link-menu',kind:parts[1],index:idx,x:x,y:y,selection:sel},'*');}catch(_){dismiss();}}function onPointer(ev){try{var btn=buttonDesc&&buttonDesc.get?buttonDesc.get.call(ev):0;if(btn!==2)dismiss();}catch(_){}}function onKey(ev){try{var k=keyDesc&&keyDesc.get?keyDesc.get.call(ev):'';if(k==='Escape')dismiss();}catch(_){}}addEvt.call(doc,'contextmenu',onContext,true);addEvt.call(doc,'pointerdown',onPointer,true);addEvt.call(doc,'keydown',onKey,true);addEvt.call(doc,'scroll',dismiss,true);addEvt.call(win,'scroll',dismiss,true);})();";
+/// Static host-only body context-menu, inline image lightbox, and navigation
+/// interceptor placed in `<head>` before any untrusted HTML parses. Caches
+/// native prototype getters/methods up front to resist DOM clobbering, never
+/// reads or sends the document token, email ID, or external image URLs,
+/// intercepts `contextmenu` across the entire body frame so MailX renders its
+/// unified menu, intercepts primary clicks on non-link `>= 64x64` bound or
+/// inline `data:` body images to open the host lightbox, forwards mouse
+/// Back/Forward buttons (`mailx:body-navigate`) and whitelisted navigation or
+/// single-key shortcuts (`mailx:body-key`), handles `mailx:body-select-all`
+/// from the trusted parent, and notifies the parent to dismiss an open menu on
+/// primary pointerdown, Escape, or scroll.
+pub(crate) const LINK_MENU_SCRIPT: &str = "(function(){var doc=document;var win=window;var parentWin=win.parent;var post=parentWin&&typeof parentWin.postMessage==='function'?parentWin.postMessage.bind(parentWin):null;var addEvt=EventTarget.prototype.addEventListener;var prevent=Event.prototype.preventDefault;var closest=Element.prototype.closest;var getAttr=Element.prototype.getAttribute;var getRect=Element.prototype.getBoundingClientRect;var qsa=Document.prototype.querySelectorAll;var qs=Document.prototype.querySelector;var clsAdd=DOMTokenList.prototype.add;var clsRm=DOMTokenList.prototype.remove;var getSel=typeof win.getSelection==='function'?win.getSelection.bind(win):null;var selToStr=typeof Selection!=='undefined'&&Selection.prototype&&typeof Selection.prototype.toString==='function'?Selection.prototype.toString:null;var selRmAll=typeof Selection!=='undefined'&&Selection.prototype&&typeof Selection.prototype.removeAllRanges==='function'?Selection.prototype.removeAllRanges:null;var selAllCh=typeof Selection!=='undefined'&&Selection.prototype&&typeof Selection.prototype.selectAllChildren==='function'?Selection.prototype.selectAllChildren:null;var URLCtor=win.URL;var bodyDesc=Object.getOwnPropertyDescriptor(Document.prototype,'body')||(typeof HTMLDocument!=='undefined'?Object.getOwnPropertyDescriptor(HTMLDocument.prototype,'body'):null);var targetDesc=Object.getOwnPropertyDescriptor(Event.prototype,'target');var defPrevDesc=Object.getOwnPropertyDescriptor(Event.prototype,'defaultPrevented');var nodeTypeDesc=Object.getOwnPropertyDescriptor(Node.prototype,'nodeType');var parentElDesc=Object.getOwnPropertyDescriptor(Node.prototype,'parentElement');var tagDesc=Object.getOwnPropertyDescriptor(Element.prototype,'tagName');var clientXDesc=Object.getOwnPropertyDescriptor(MouseEvent.prototype,'clientX');var clientYDesc=Object.getOwnPropertyDescriptor(MouseEvent.prototype,'clientY');var buttonDesc=Object.getOwnPropertyDescriptor(MouseEvent.prototype,'button');var metaDesc=Object.getOwnPropertyDescriptor(MouseEvent.prototype,'metaKey');var ctrlDesc=Object.getOwnPropertyDescriptor(MouseEvent.prototype,'ctrlKey');var shiftDesc=Object.getOwnPropertyDescriptor(MouseEvent.prototype,'shiftKey');var altDesc=Object.getOwnPropertyDescriptor(MouseEvent.prototype,'altKey');var keyDesc=Object.getOwnPropertyDescriptor(KeyboardEvent.prototype,'key');var kMetaDesc=Object.getOwnPropertyDescriptor(KeyboardEvent.prototype,'metaKey');var kCtrlDesc=Object.getOwnPropertyDescriptor(KeyboardEvent.prototype,'ctrlKey');var kShiftDesc=Object.getOwnPropertyDescriptor(KeyboardEvent.prototype,'shiftKey');var kAltDesc=Object.getOwnPropertyDescriptor(KeyboardEvent.prototype,'altKey');var kCompDesc=Object.getOwnPropertyDescriptor(KeyboardEvent.prototype,'isComposing');var kCodeDesc=Object.getOwnPropertyDescriptor(KeyboardEvent.prototype,'keyCode');var kRepeatDesc=Object.getOwnPropertyDescriptor(KeyboardEvent.prototype,'repeat');var imgCompDesc=typeof HTMLImageElement!=='undefined'?Object.getOwnPropertyDescriptor(HTMLImageElement.prototype,'complete'):null;var imgNatWDesc=typeof HTMLImageElement!=='undefined'?Object.getOwnPropertyDescriptor(HTMLImageElement.prototype,'naturalWidth'):null;var imgNatHDesc=typeof HTMLImageElement!=='undefined'?Object.getOwnPropertyDescriptor(HTMLImageElement.prototype,'naturalHeight'):null;if(!post||!addEvt||!prevent||!closest||!getAttr||!getRect||!URLCtor||!targetDesc||!targetDesc.get||!nodeTypeDesc||!nodeTypeDesc.get||!parentElDesc||!parentElDesc.get)return;function dismiss(){try{post({type:'mailx:body-dismiss-menu'},'*');}catch(_){}}function parseBodyOrigin(u){return (u.protocol==='mailx-body:'&&u.hostname==='localhost')||(u.protocol==='http:'&&u.hostname==='mailx-body.localhost');}function parseNonNegInt(raw){if(!raw||!/^(0|[1-9]\\d*)$/.test(raw))return null;var n=Number(raw);return Number.isSafeInteger(n)&&n>=0?n:null;}function parseImgDesc(img){if(!img)return null;var src=getAttr.call(img,'src');if(!src)return null;var comp=imgCompDesc&&imgCompDesc.get?imgCompDesc.get.call(img):true;var nw=imgNatWDesc&&imgNatWDesc.get?imgNatWDesc.get.call(img):0;var nh=imgNatHDesc&&imgNatHDesc.get?imgNatHDesc.get.call(img):0;var loaded=Boolean(comp&&nw>0&&nh>0);var alt=(getAttr.call(img,'alt')||'').slice(0,200);if(src.indexOf('data:image/')===0){var di=parseNonNegInt(getAttr.call(img,'data-inline-image'));if(di===null)return null;return {kind:'data',index:di,alt:alt,loaded:loaded,nw:nw,nh:nh};}var u;try{u=new URLCtor(src);}catch(_){return null;}if(!parseBodyOrigin(u))return null;var parts=u.pathname.split('/');if(parts.length!==4)return null;if(parts[1]==='part'){if(!parts[3])return null;try{return {kind:'part',cid:decodeURIComponent(parts[3]),alt:alt,loaded:loaded,nw:nw,nh:nh};}catch(_){return null;}}if(parts[1]==='partindex'||parts[1]==='remote'){var idx=parseNonNegInt(parts[3]);if(idx===null)return null;return {kind:parts[1]==='partindex'?'partIndex':'remote',index:idx,alt:alt,loaded:loaded,nw:nw,nh:nh};}return null;}function toGalleryItem(d){return d.kind==='part'?{kind:'part',cid:d.cid,alt:d.alt}:{kind:d.kind,index:d.index,alt:d.alt};}function parseZoomable(img){if(!img)return null;if(closest.call(img,'a[href],summary'))return null;var d=parseImgDesc(img);if(!d||!d.loaded||d.nw<64||d.nh<64)return null;var r=getRect.call(img);if(r.width<48||r.height<48)return null;return toGalleryItem(d);}function buildGallery(targetImg,targetItem){var items=[];var activeIndex=0;var found=false;var list=qsa?qsa.call(doc,'img[src]'):[targetImg];for(var i=0;i<list.length&&items.length<50;i++){var item=list[i]===targetImg?targetItem:parseZoomable(list[i]);if(!item)continue;if(list[i]===targetImg){activeIndex=items.length;found=true;}items.push(item);}if(!found){if(items.length>=50)items[49]=targetItem;else items.push(targetItem);activeIndex=items.length-1;}return {items:items,activeIndex:activeIndex};}function parseLink(a){if(!a)return null;var href=getAttr.call(a,'href');if(!href)return null;var u;try{u=new URLCtor(href);}catch(_){return null;}if(!parseBodyOrigin(u))return null;var parts=u.pathname.split('/');if(parts.length!==4||(parts[1]!=='link'&&parts[1]!=='action'))return null;var idx=parseNonNegInt(parts[3]);if(idx===null)return null;return {kind:parts[1],index:idx};}function markZoomable(img){if(!img||!img.classList)return;if(parseZoomable(img))clsAdd.call(img.classList,'mailx-zoomable');else clsRm.call(img.classList,'mailx-zoomable');}function scanImages(){try{if(!qsa)return;var list=qsa.call(doc,'img[src]');for(var i=0;i<list.length;i++)markZoomable(list[i]);}catch(_){}}function onClick(ev){try{var btn=buttonDesc&&buttonDesc.get?buttonDesc.get.call(ev):0;if(btn!==0)return;if((metaDesc&&metaDesc.get&&metaDesc.get.call(ev))||(ctrlDesc&&ctrlDesc.get&&ctrlDesc.get.call(ev))||(shiftDesc&&shiftDesc.get&&shiftDesc.get.call(ev))||(altDesc&&altDesc.get&&altDesc.get.call(ev)))return;var t=targetDesc.get.call(ev);if(!t||nodeTypeDesc.get.call(t)!==1)return;var tag=tagDesc&&tagDesc.get?tagDesc.get.call(t):'';if(tag!=='IMG')return;var clicked=parseZoomable(t);if(!clicked)return;prevent.call(ev);var g=buildGallery(t,clicked);post({type:'mailx:body-image-open',activeIndex:g.activeIndex,items:g.items},'*');}catch(_){}}function onContext(ev){try{prevent.call(ev);var t=targetDesc.get.call(ev);var el=t?(nodeTypeDesc.get.call(t)===1?t:parentElDesc.get.call(t)):null;var a=el?closest.call(el,'a[href]'):null;var link=parseLink(a);var tag=el&&tagDesc&&tagDesc.get?tagDesc.get.call(el):'';var imgEl=el?(tag==='IMG'?el:closest.call(el,'img')):null;var imgDesc=imgEl?parseImgDesc(imgEl):null;var image=null;if(imgDesc){var item=toGalleryItem(imgDesc);var g=imgDesc.loaded?buildGallery(imgEl,item):null;image=imgDesc.kind==='part'?{kind:'part',cid:imgDesc.cid,alt:imgDesc.alt,loaded:imgDesc.loaded,gallery:g?g.items:null,activeIndex:g?g.activeIndex:0}:{kind:imgDesc.kind,index:imgDesc.index,alt:imgDesc.alt,loaded:imgDesc.loaded,gallery:g?g.items:null,activeIndex:g?g.activeIndex:0};}var blockedEl=!imgDesc&&el?closest.call(el,'[data-blocked-remote]'):null;var blockedRemoteIndex=blockedEl?parseNonNegInt(getAttr.call(blockedEl,'data-blocked-remote')):null;var x=clientXDesc&&clientXDesc.get?clientXDesc.get.call(ev):0;var y=clientYDesc&&clientYDesc.get?clientYDesc.get.call(ev):0;if(!Number.isFinite(x)||!Number.isFinite(y)||(x<=0&&y<=0)){var anchorEl=imgEl||blockedEl||a||el||(bodyDesc&&bodyDesc.get?bodyDesc.get.call(doc):null);if(anchorEl){var r=getRect.call(anchorEl);if(!r.width&&!r.height&&el&&el!==anchorEl)r=getRect.call(el);x=r.left+Math.min(16,(r.width||0)/2);y=r.top+(r.height||0)/2;}else{x=16;y=16;}}var sel='';if(getSel){var s=getSel();if(s){sel=(selToStr?selToStr.call(s):String(s)).slice(0,1000000);}}post({type:'mailx:body-context-menu',x:x,y:y,selection:sel,link:link,image:image,blockedRemoteIndex:blockedRemoteIndex},'*');}catch(_){dismiss();}}function onMsg(ev){try{if(!ev||ev.source!==parentWin||!ev.data||typeof ev.data!=='object')return;if(ev.data.type==='mailx:body-select-all'){var root=(qs&&qs.call(doc,'.mailx-page'))||(bodyDesc&&bodyDesc.get?bodyDesc.get.call(doc):null);var s=getSel&&getSel();if(root&&s&&selRmAll&&selAllCh){selRmAll.call(s);selAllCh.call(s,root);}}}catch(_){}}function onPointer(ev){try{var btn=buttonDesc&&buttonDesc.get?buttonDesc.get.call(ev):0;if(btn!==2&&btn!==3&&btn!==4)dismiss();}catch(_){}}function onMouseNavDown(ev){try{var btn=buttonDesc&&buttonDesc.get?buttonDesc.get.call(ev):-1;if(btn===3||btn===4)prevent.call(ev);}catch(_){}}function onMouseNavUp(ev){try{var btn=buttonDesc&&buttonDesc.get?buttonDesc.get.call(ev):-1;if(btn===3||btn===4){prevent.call(ev);post({type:'mailx:body-navigate',direction:btn===3?'back':'forward'},'*');}}catch(_){}}function onKey(ev){try{var k=keyDesc&&keyDesc.get?keyDesc.get.call(ev):'';var esc=k==='Escape';if((defPrevDesc&&defPrevDesc.get&&defPrevDesc.get.call(ev))||(kCompDesc&&kCompDesc.get&&kCompDesc.get.call(ev))||(kCodeDesc&&kCodeDesc.get&&kCodeDesc.get.call(ev)===229)){if(esc)dismiss();return;}var t=targetDesc.get.call(ev);var el=t?(nodeTypeDesc.get.call(t)===1?t:parentElDesc.get.call(t)):null;if(el&&closest.call(el,'input,textarea,select,[contenteditable]:not([contenteditable=false])')){if(esc)dismiss();return;}var meta=Boolean(kMetaDesc&&kMetaDesc.get&&kMetaDesc.get.call(ev));var ctrl=Boolean(kCtrlDesc&&kCtrlDesc.get&&kCtrlDesc.get.call(ev));var shift=Boolean(kShiftDesc&&kShiftDesc.get&&kShiftDesc.get.call(ev));var alt=Boolean(kAltDesc&&kAltDesc.get&&kAltDesc.get.call(ev));var rep=Boolean(kRepeatDesc&&kRepeatDesc.get&&kRepeatDesc.get.call(ev));if(!meta&&!ctrl&&!shift&&!alt&&(k==='BrowserBack'||k==='BrowserForward')){prevent.call(ev);if(!rep)post({type:'mailx:body-navigate',direction:k==='BrowserBack'?'back':'forward'},'*');return;}if(!meta&&!ctrl&&!shift&&alt&&(k==='ArrowLeft'||k==='ArrowRight')){prevent.call(ev);if(!rep)post({type:'mailx:body-key',key:k,shiftKey:false,altKey:true,metaKey:false,ctrlKey:false},'*');return;}if(meta&&!ctrl&&!shift&&!alt&&(k==='['||k===']')){prevent.call(ev);if(!rep)post({type:'mailx:body-key',key:k,shiftKey:false,altKey:false,metaKey:true,ctrlKey:false},'*');return;}if(meta||ctrl||alt){if(esc)dismiss();return;}var s=getSel?getSel():null;var selTxt=s?(selToStr?selToStr.call(s):String(s)):'';if(selTxt&&selTxt.length>0){if(esc)dismiss();return;}if(esc){if(shift){dismiss();return;}if(!rep)post({type:'mailx:body-key',key:'Escape',shiftKey:false,altKey:false,metaKey:false,ctrlKey:false},'*');return;}var lk=k.length===1?k.toLowerCase():k;var ok=(!shift&&(lk==='j'||lk==='k'||lk==='o'||lk==='e'||lk==='b'||lk==='l'||lk==='v'||lk==='s'||lk==='u'||lk==='r'||lk==='a'||lk==='f'||k==='Delete'||k==='Backspace'))||k==='/'||k==='?'||k==='#';if(ok){prevent.call(ev);if(!rep||lk==='j'||lk==='k')post({type:'mailx:body-key',key:k,shiftKey:shift,altKey:false,metaKey:false,ctrlKey:false},'*');}}catch(_){}}function onLoadImg(ev){try{var t=targetDesc.get.call(ev);if(t&&nodeTypeDesc.get.call(t)===1&&tagDesc&&tagDesc.get&&tagDesc.get.call(t)==='IMG')markZoomable(t);}catch(_){}}addEvt.call(win,'message',onMsg);addEvt.call(doc,'click',onClick,true);addEvt.call(doc,'contextmenu',onContext,true);addEvt.call(doc,'pointerdown',onPointer,true);addEvt.call(doc,'mousedown',onMouseNavDown,true);addEvt.call(doc,'auxclick',onMouseNavDown,true);addEvt.call(doc,'mouseup',onMouseNavUp,true);addEvt.call(doc,'keydown',onKey,true);addEvt.call(doc,'scroll',dismiss,true);addEvt.call(win,'scroll',dismiss,true);addEvt.call(doc,'load',onLoadImg,true);addEvt.call(win,'load',scanImages);if(doc.readyState!=='loading')scanImages();else addEvt.call(doc,'DOMContentLoaded',scanImages,{once:true});})();";
 
 pub(crate) fn link_menu_script_hash() -> &'static str {
     static HASH: OnceLock<String> = OnceLock::new();
@@ -343,6 +347,7 @@ enum Route {
         token: String,
         dark: bool,
         autosize: bool,
+        bilingual: Option<TranslationComparisonStyle>,
     },
     Remote {
         id: String,
@@ -424,16 +429,37 @@ fn parse_route(value: &str) -> Option<(Route, String)> {
     }
     // Only a document may carry presentation hints; they grant no capabilities.
     let is_document = segments.first().map(String::as_str) == Some("document");
-    let (dark, autosize) = match pairs.get(1..) {
-        Some([]) => (false, false),
-        Some([(k, v)]) if is_document && k == "scheme" && v == "dark" => (true, false),
-        Some([(k, v)]) if is_document && k == "autosize" && v == "1" => (false, true),
-        Some([(k1, v1), (k2, v2)])
-            if is_document && k1 == "scheme" && v1 == "dark" && k2 == "autosize" && v2 == "1" =>
-        {
-            (true, true)
+    let (dark, autosize, bilingual) = {
+        let mut rest = pairs.get(1..).unwrap_or(&[]);
+        if !rest.is_empty() && !is_document {
+            return None;
         }
-        _ => return None,
+        let dark = match rest.first() {
+            Some((k, v)) if k == "scheme" && v == "dark" => {
+                rest = &rest[1..];
+                true
+            }
+            _ => false,
+        };
+        let autosize = match rest.first() {
+            Some((k, v)) if k == "autosize" && v == "1" => {
+                rest = &rest[1..];
+                true
+            }
+            _ => false,
+        };
+        let bilingual = match rest.first() {
+            Some((k, v)) if k == "bilingual" => {
+                let style = TranslationComparisonStyle::from_query(v)?;
+                rest = &rest[1..];
+                Some(style)
+            }
+            _ => None,
+        };
+        if !rest.is_empty() {
+            return None;
+        }
+        (dark, autosize, bilingual)
     };
     let route = match segments.first()?.as_str() {
         "remote" if segments.len() == 3 => {
@@ -452,6 +478,7 @@ fn parse_route(value: &str) -> Option<(Route, String)> {
             token,
             dark,
             autosize,
+            bilingual,
         },
         kind @ ("part" | "partindex" | "link" | "action") if segments.len() == 3 => {
             if kind == "part" {
@@ -536,7 +563,7 @@ impl BodyProtocol {
     fn new(numbered_links: bool) -> Self {
         Self {
             numbered_links,
-            base_css: Mutex::new(mailx_core::mail_body_css(&Default::default())),
+            appearance: Mutex::new(AppearanceSettings::default()),
             locale: Mutex::new(Default::default()),
             detect_action_items: Mutex::new(true),
             documents: Mutex::new(HashMap::new()),
@@ -550,30 +577,21 @@ impl BodyProtocol {
     ) -> Result<String, AppError> {
         let binding = binding.into();
         let mut documents = self.documents.lock().map_err(|_| missing())?;
-        documents.retain(|_, document| {
-            if Instant::now() < document.expires_at {
-                true
-            } else {
-                document.binding.release_remote_images();
-                false
-            }
-        });
-        if documents.len() >= MAX_DOCUMENTS
-            && let Some(oldest) = documents
-                .iter()
-                .min_by_key(|(_, document)| document.expires_at)
-                .map(|(token, _)| token.clone())
-            && let Some(document) = documents.remove(&oldest)
-        {
-            document.binding.release_remote_images();
-        }
+        let now = Instant::now();
+        prune_body_tokens(
+            &mut documents,
+            MAX_DOCUMENTS,
+            now,
+            |document| document.expires_at,
+            |document| document.binding.release_remote_images(),
+        );
         let token = Uuid::new_v4().to_string();
         documents.insert(
             token.clone(),
             Document {
                 token: token.clone(),
                 binding,
-                expires_at: Instant::now() + TOKEN_LIFETIME,
+                expires_at: now + BODY_TOKEN_LIFETIME,
                 remote_images: false,
                 explicit_images: false,
                 translation,
@@ -630,6 +648,15 @@ impl BodyProtocol {
         explicit: bool,
         translation: Option<(String, bool)>,
     ) -> Result<PreparedBody, AppError> {
+        let sender_blocked = {
+            let core = core.clone();
+            let id_check = id.clone();
+            tokio::task::spawn_blocking(move || core.is_email_sender_blocked(&id_check))
+                .await
+                .map_err(|_| missing())??
+        };
+        let allow = allow && !sender_blocked;
+        let explicit = explicit && !sender_blocked;
         let prepared = self.prepare_variant(core, id, translation).await?;
         if allow {
             let mut documents = self.documents.lock().map_err(|_| missing())?;
@@ -654,9 +681,22 @@ impl BodyProtocol {
         })
     }
 
-    fn set_base_css(&self, css: String) {
-        if let Ok(mut current) = self.base_css.lock() {
-            *current = css;
+    /// A decrypted OpenPGP message (docs/architecture/openpgp.md). No remote
+    /// images and no translation, whatever the settings say.
+    pub(crate) async fn prepare_openpgp(
+        &self,
+        core: &MailxCore,
+        email_id: String,
+    ) -> Result<PreparedBody, AppError> {
+        let binding = core.prepare_openpgp_body(email_id).await?;
+        Ok(PreparedBody {
+            document_token: self.issue(BodySource::OpenPgp(binding), None)?,
+        })
+    }
+
+    fn set_appearance(&self, appearance: AppearanceSettings) {
+        if let Ok(mut current) = self.appearance.lock() {
+            *current = appearance;
         }
     }
 
@@ -745,6 +785,16 @@ impl BodyProtocol {
             Ok(document)
         };
         let document = allowed()?;
+        let sender_blocked = {
+            let core = core.clone();
+            let id_check = id.to_owned();
+            tokio::task::spawn_blocking(move || core.is_email_sender_blocked(&id_check))
+                .await
+                .map_err(|_| missing())??
+        };
+        if sender_blocked {
+            return Err(missing());
+        }
         let statuses = core.body_image_status(document.binding.email()?).await?;
         allowed()?;
         Ok(statuses)
@@ -779,7 +829,7 @@ impl BodyProtocol {
                 Document {
                     token: next.clone(),
                     binding: binding.into(),
-                    expires_at: Instant::now() + TOKEN_LIFETIME,
+                    expires_at: Instant::now() + BODY_TOKEN_LIFETIME,
                     remote_images: true,
                     explicit_images: current.explicit_images,
                     translation: current.translation.clone(),
@@ -889,6 +939,7 @@ impl BodyProtocol {
                 token,
                 dark,
                 autosize,
+                bilingual,
             } => {
                 let document = self.resolve(&id, &token)?;
                 let allow_remote = document.remote_images;
@@ -912,10 +963,23 @@ impl BodyProtocol {
                             .await?
                             .ok_or_else(missing)?;
                         self.resolve(&id, &token)?;
-                        translate::apply(&html, *include_quotes, &translations)
-                            .ok_or_else(missing)?
+                        match bilingual {
+                            Some(style) => translate::apply_bilingual(
+                                &html,
+                                *include_quotes,
+                                &translations,
+                                style,
+                                Some(target.as_str()),
+                            )
+                            .ok_or_else(missing)?,
+                            None => translate::apply(&html, *include_quotes, &translations)
+                                .ok_or_else(missing)?,
+                        }
                     }
-                    (Some(_), BodySource::Draft(_)) => return Err(missing()),
+                    // Drafts and decrypted mail are never translated.
+                    (Some(_), BodySource::Draft(_) | BodySource::OpenPgp(_)) => {
+                        return Err(missing());
+                    }
                     (None, _) => html,
                 };
                 // L1 local rule annotation runs after translation/folding and before
@@ -990,10 +1054,12 @@ impl BodyProtocol {
                     render::bind_resources(&html, resolve)
                 };
                 // The target was checked against core's fixed table at prepare time.
-                let lang = document
-                    .translation
-                    .as_ref()
-                    .map_or_else(String::new, |(target, _)| format!(" lang=\"{target}\""));
+                // In bilingual mode, original text stays in the source language while each
+                // translated block carries its own `lang="{target}"`.
+                let lang = match (&document.translation, bilingual) {
+                    (Some((target, _)), None) => format!(" lang=\"{target}\""),
+                    _ => String::new(),
+                };
                 let autosize_css = if autosize { AUTOSIZE_CSS } else { "" };
                 let link_menu_script = if self.numbered_links {
                     String::new()
@@ -1015,10 +1081,12 @@ impl BodyProtocol {
                     (false, true) => Some(autosize_script_hash().to_owned()),
                     (false, false) => None,
                 };
+                let theme_css = {
+                    let appearance = self.appearance.lock().map_err(|_| missing())?;
+                    render_body_css(&appearance, dark)
+                };
                 let html = format!(
-                    "<!doctype html><html{lang}><head><meta charset=\"utf-8\"><style>{base_css}{dark_css}{autosize_css}</style>{link_menu_script}{autosize_script}</head><body><div class=\"mailx-page\">{html}</div></body></html>",
-                    base_css = self.base_css.lock().map_err(|_| missing())?,
-                    dark_css = if dark { DARK_CSS } else { "" },
+                    "<!doctype html><html{lang}><head><meta charset=\"utf-8\"><style>{theme_css}{autosize_css}</style>{link_menu_script}{autosize_script}</head><body><div class=\"mailx-page\">{html}</div></body></html>",
                 );
                 let scope =
                     format!("{origin}/part/{id}/ {origin}/partindex/{id}/ {origin}/remote/{id}/");
@@ -1293,6 +1361,214 @@ impl BodyProtocol {
         }
         Ok(url)
     }
+
+    /// Resolves a validated raster image bound to an active document token for
+    /// the main-window in-app image lightbox, clipboard copy, or save-as.
+    /// Remote images require the exact same explicit grant, security policy,
+    /// and non-blocked-sender checks as `Route::Remote`.
+    pub(crate) async fn preview_image(
+        &self,
+        core: &MailxCore,
+        id: &str,
+        token: &str,
+        source: BodyImageSource,
+        policy: mailx_core::RemoteImagePolicy,
+    ) -> Result<render::InlineImage, AppError> {
+        let document = self.resolve(id, token)?;
+        let image = match source {
+            BodyImageSource::Part { cid } => {
+                if cid.is_empty() || cid.chars().any(char::is_control) {
+                    return Err(missing());
+                }
+                document.binding.part(core, cid).await?
+            }
+            BodyImageSource::PartIndex { index } => {
+                document.binding.part_index(core, index).await?
+            }
+            BodyImageSource::Data { index } => {
+                let html = document.binding.document(core).await?;
+                self.resolve(id, token)?;
+                render::data_image_at(&html, index).map_err(|_| missing())?
+            }
+            BodyImageSource::Remote { index } => {
+                if !document.remote_images
+                    || matches!(policy, mailx_core::RemoteImagePolicy::Never)
+                    || (matches!(policy, mailx_core::RemoteImagePolicy::Ask)
+                        && !document.explicit_images)
+                {
+                    return Err(missing());
+                }
+                let sender_blocked = {
+                    let core = core.clone();
+                    let id_check = id.to_owned();
+                    tokio::task::spawn_blocking(move || core.is_email_sender_blocked(&id_check))
+                        .await
+                        .map_err(|_| missing())??
+                };
+                if sender_blocked {
+                    return Err(missing());
+                }
+                let image = core
+                    .body_remote_image(document.binding.email()?, index)
+                    .await?;
+                if !self.resolve(id, token)?.remote_images {
+                    return Err(missing());
+                }
+                image
+            }
+        };
+        self.resolve(id, token)?;
+        Ok(image)
+    }
+
+    /// Resolves the original `http(s)` URL for a remote image slot bound to an
+    /// active document token without making any network request. Works even
+    /// while remote images are blocked.
+    pub(crate) async fn resolve_remote_image_url(
+        &self,
+        core: &MailxCore,
+        id: &str,
+        index: usize,
+        token: &str,
+    ) -> Result<String, AppError> {
+        let document = self.resolve(id, token)?;
+        let url = core
+            .body_remote_image_url(document.binding.email()?, index)
+            .await?;
+        self.resolve(id, token)?;
+        if crate::commands::web_link(&url).is_none() {
+            return Err(missing());
+        }
+        Ok(url)
+    }
+
+    /// Suggests a clean local filename (and canonical extension from the
+    /// validated MIME type) for saving a body image.
+    pub(crate) async fn suggested_image_filename(
+        &self,
+        core: &MailxCore,
+        id: &str,
+        token: &str,
+        source: &BodyImageSource,
+        mime_type: &str,
+    ) -> (String, &'static str) {
+        let ext = image_extension_for_mime(mime_type);
+        let raw_name = match self.resolve(id, token).ok() {
+            Some(document) => match source {
+                BodyImageSource::Part { cid } => match document.binding.email().ok() {
+                    Some(binding) => core
+                        .body_part_filename(binding, Some(cid.clone()), None)
+                        .await
+                        .or_else(|| cid.split('@').next().map(str::to_owned)),
+                    None => cid.split('@').next().map(str::to_owned),
+                },
+                BodyImageSource::PartIndex { index } => match document.binding.email().ok() {
+                    Some(binding) => core.body_part_filename(binding, None, Some(*index)).await,
+                    None => None,
+                },
+                BodyImageSource::Remote { index } => match document.binding.email().ok() {
+                    Some(binding) => core
+                        .body_remote_image_url(binding, *index)
+                        .await
+                        .ok()
+                        .and_then(|url| filename_from_url(&url)),
+                    None => None,
+                },
+                BodyImageSource::Data { .. } => None,
+            },
+            None => None,
+        };
+        let stem = raw_name
+            .as_deref()
+            .and_then(sanitize_image_stem)
+            .unwrap_or_else(|| "image".to_owned());
+        (format!("{stem}.{ext}"), ext)
+    }
+}
+
+fn image_extension_for_mime(mime_type: &str) -> &'static str {
+    match mime_type {
+        "image/jpeg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        "image/avif" => "avif",
+        "image/bmp" => "bmp",
+        "image/x-icon" => "ico",
+        _ => "png",
+    }
+}
+
+fn filename_from_url(raw_url: &str) -> Option<String> {
+    let url = Url::parse(raw_url).ok()?;
+    let segment = url.path_segments()?.next_back()?;
+    if segment.is_empty() {
+        return None;
+    }
+    percent_encoding::percent_decode_str(segment)
+        .decode_utf8()
+        .ok()
+        .map(|s| s.into_owned())
+}
+
+fn sanitize_image_stem(raw: &str) -> Option<String> {
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or(raw).trim();
+    let stem = match base.rfind('.') {
+        Some(index) if index > 0 => &base[..index],
+        _ => base,
+    };
+    let cleaned: String = stem
+        .chars()
+        .filter(|c| {
+            !c.is_control() && !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.');
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        return None;
+    }
+    let truncated: String = trimmed.chars().take(120).collect();
+    let truncated = truncated.trim().trim_matches('.');
+    if truncated.is_empty() || is_windows_reserved_stem(truncated) {
+        return None;
+    }
+    Some(truncated.to_owned())
+}
+
+fn is_windows_reserved_stem(stem: &str) -> bool {
+    matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) enum BodyImageSource {
+    Part { cid: String },
+    PartIndex { index: usize },
+    Remote { index: usize },
+    Data { index: usize },
 }
 
 /// Only the real app origin is allowed as frame ancestor; URL text from an

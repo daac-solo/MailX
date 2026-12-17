@@ -35,14 +35,22 @@ const PAGE_SIZE: usize = 200;
 // unlimited number of requests in one polling round.
 const MAX_PAGES: usize = 20;
 
-pub(super) async fn sync_once(shared: &Arc<Shared>, token: &WorkerToken) -> Outcome {
-    match round(shared, token).await {
+pub(super) async fn sync_once(
+    shared: &Arc<Shared>,
+    token: &WorkerToken,
+    requested_folders: &HashSet<String>,
+) -> Outcome {
+    match round(shared, token, requested_folders).await {
         Ok(outcome) => outcome,
         Err(error) => manager::from_sync_error(error),
     }
 }
 
-async fn round(shared: &Arc<Shared>, token: &WorkerToken) -> Result<Outcome, SyncError> {
+async fn round(
+    shared: &Arc<Shared>,
+    token: &WorkerToken,
+    requested_folders: &HashSet<String>,
+) -> Result<Outcome, SyncError> {
     let id = token.account_id.clone();
     let plan = with_store(shared, token, move |service| Ok(service.ews_plan(&id))).await?;
     let plan = match plan {
@@ -71,7 +79,8 @@ async fn round(shared: &Arc<Shared>, token: &WorkerToken) -> Result<Outcome, Syn
     let records = folder_records(&folders);
     let account = token.account_id.clone();
     let source = token.source.clone();
-    let (targets, listed) = with_store(shared, token, move |service| {
+    let requested = requested_folders.clone();
+    let (targets, preserved, listed) = with_store(shared, token, move |service| {
         let shape = |folders: Vec<crate::mail::Folder>| {
             let mut shape: Vec<_> = folders
                 .into_iter()
@@ -93,10 +102,14 @@ async fn round(shared: &Arc<Shared>, token: &WorkerToken) -> Result<Outcome, Syn
             return Err(AppError::new(ErrorCode::Conflict));
         }
         let listed = before != shape(service.mail_folders(&account)?);
-        Ok((service.sync_folders(&account, &source)?, listed))
+        Ok((
+            service.sync_folders_with_requested(&account, &source, &requested)?,
+            service.on_demand_mirror_folder_ids(&account, &source)?,
+            listed,
+        ))
     })
     .await?;
-    shared.reconcile_targets(token, &targets, listed);
+    shared.reconcile_targets_with_preserved(token, &targets, &preserved, listed);
     let counts: HashMap<_, _> = folders
         .into_iter()
         .map(|folder| (folder.id, (folder.unread, folder.total)))
@@ -453,12 +466,27 @@ fn identifier(value: &str) -> Option<String> {
 }
 
 pub(super) fn message_record(uid: u32, item: &EwsItem, now: DateTime<Utc>) -> MessageRecord {
+    let from_name = item.from.as_ref().and_then(|from| from.name.clone());
+    let from_address = item
+        .from
+        .as_ref()
+        .map(|from| from.address.clone())
+        .unwrap_or_default();
+    let in_reply_to = item.in_reply_to.as_deref().and_then(identifier);
+    let (detected_category, is_code_candidate) =
+        crate::mail::category::classify_message(crate::mail::category::ClassificationInput {
+            from_address: &from_address,
+            from_name: from_name.as_deref(),
+            subject: &item.subject,
+            in_reply_to_present: in_reply_to.is_some(),
+            ..Default::default()
+        });
     MessageRecord {
         uid,
         message_id_header: item.internet_message_id.as_deref().and_then(identifier),
         original_message_id: None,
         sent_identity_policy: crate::providers::for_imap_host("").policy_key(),
-        in_reply_to: item.in_reply_to.as_deref().and_then(identifier),
+        in_reply_to,
         references_header: item
             .references
             .as_deref()
@@ -471,12 +499,8 @@ pub(super) fn message_record(uid: u32, item: &EwsItem, now: DateTime<Utc>) -> Me
             })
             .filter(|value| !value.is_empty()),
         subject: item.subject.clone(),
-        from_name: item.from.as_ref().and_then(|from| from.name.clone()),
-        from_address: item
-            .from
-            .as_ref()
-            .map(|from| from.address.clone())
-            .unwrap_or_default(),
+        from_name,
+        from_address,
         to_addresses: item.to.clone(),
         cc_addresses: item.cc.clone(),
         reply_to_addresses: item.reply_to.clone(),
@@ -492,11 +516,14 @@ pub(super) fn message_record(uid: u32, item: &EwsItem, now: DateTime<Utc>) -> Me
         is_flagged: item.is_flagged,
         flags: flags(item),
         has_attachment: item.has_attachments,
-        classification_hints: 0,
+        detected_category,
+        is_code_candidate,
+        list_unsubscribe: None,
     }
 }
 
 fn folder_records(folders: &[EwsFolder]) -> Vec<FolderRecord> {
+    let archive_root = crate::ews::primary_inbox(folders).map(|(_, root)| root);
     let ids: HashSet<_> = folders.iter().map(|folder| folder.id.as_str()).collect();
     let parents: HashMap<_, _> = folders
         .iter()
@@ -540,7 +567,12 @@ fn folder_records(folders: &[EwsFolder]) -> Vec<FolderRecord> {
                 Some(EwsFolderRole::Drafts) => FolderRole::Drafts,
                 Some(EwsFolderRole::Deleted) => FolderRole::Trash,
                 Some(EwsFolderRole::Junk) => FolderRole::Junk,
-                None => FolderRole::Other,
+                Some(EwsFolderRole::Archive)
+                    if archive_root.is_some() && folder.parent_id.as_deref() == archive_root =>
+                {
+                    FolderRole::Archive
+                }
+                Some(EwsFolderRole::Archive) | None => FolderRole::Other,
             },
             selectable: true,
             attributes: Vec::new(),
@@ -571,13 +603,31 @@ pub(crate) async fn fetch_mime(
     item: &RemoteItem,
     limit: usize,
 ) -> Result<Option<Vec<u8>>, ImapError> {
-    let mut client = EwsClient::connect(&plan.route, &plan.endpoint, &plan.user, &plan.password)
-        .await
-        .map_err(error)?;
-    match client
-        .mime(&item.item_id, item.change_key.as_deref(), limit)
-        .await
-    {
+    fetch_mime_bounded(plan, item, limit, None).await
+}
+
+pub(crate) async fn fetch_mime_bounded(
+    plan: &EwsPlan,
+    item: &RemoteItem,
+    limit: usize,
+    timeouts: Option<(std::time::Duration, std::time::Duration)>,
+) -> Result<Option<Vec<u8>>, ImapError> {
+    let connect = EwsClient::connect(&plan.route, &plan.endpoint, &plan.user, &plan.password);
+    let mut client = match timeouts {
+        Some((connect_timeout, _)) => tokio::time::timeout(connect_timeout, connect)
+            .await
+            .map_err(|_| ImapError::Timeout)?
+            .map_err(error)?,
+        None => connect.await.map_err(error)?,
+    };
+    let mime = client.mime(&item.item_id, item.change_key.as_deref(), limit);
+    let fetched = match timeouts {
+        Some((_, fetch_timeout)) => tokio::time::timeout(fetch_timeout, mime)
+            .await
+            .map_err(|_| ImapError::Timeout)?,
+        None => mime.await,
+    };
+    match fetched {
         Ok(raw) => Ok(Some(raw)),
         Err(EwsError::NotFound) => Ok(None),
         Err(failure) => Err(error(failure)),

@@ -1,18 +1,25 @@
 import '@testing-library/jest-dom/vitest'
-import { cleanup } from '@testing-library/react'
+import { cleanup, configure } from '@testing-library/react'
 import { afterEach, vi } from 'vitest'
 import { i18n } from '@/i18n'
+import { resetGaveUp } from '@/features/mail/preview-gave-up'
 import { testViewport } from './viewport'
 
-afterEach(() => {
+// Whole-workbench and lazy editor mounts can take 1.5–4 s under 2-vCPU CI contention;
+// keep Testing Library's findBy/waitFor headroom aligned with vitest's 15 s testTimeout.
+configure({ asyncUtilTimeout: 5000 })
+
+afterEach(async () => {
   cleanup()
-  void i18n.changeLanguage('zh-CN')
-  localStorage.removeItem('mailx.language')
-  localStorage.removeItem('mailx.mock.settings')
-  // Remembered sidebar folding must not leak from one test into the next.
-  localStorage.removeItem('mailx.sidebar.expanded')
-  localStorage.removeItem('mailx.sidebar.collapsed')
+  document.querySelectorAll('[id^="dnd-kit-"]').forEach((node) => node.remove())
+  resetGaveUp()
+  localStorage.clear()
+  sessionStorage.clear()
+  document.documentElement.className = ''
+  document.documentElement.removeAttribute('style')
+  testViewport.width = 400
   testViewport.height = 10000
+  await i18n.changeLanguage('zh-CN')
 })
 
 Object.defineProperty(window, 'matchMedia', {
@@ -31,6 +38,8 @@ class TestResizeObserver {
 vi.stubGlobal('ResizeObserver', TestResizeObserver)
 Element.prototype.scrollIntoView = vi.fn()
 Element.prototype.getAnimations = vi.fn(() => [])
+Range.prototype.getBoundingClientRect ??= () => new DOMRect()
+Range.prototype.getClientRects ??= () => [] as unknown as DOMRectList
 
 // jsdom has no layout. Scroll-area viewports report a large box so virtualized lists
 // render every row of a small dataset; other elements keep reporting nothing.

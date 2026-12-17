@@ -54,6 +54,8 @@ bridge 读取发现文件后连接核心，先发送一行握手（bridge 协议
 | OpenCode | 用户级 JSON / JSONC；识别已有配置格式后添加本地服务，命令为参数数组 | [OpenCode MCP](https://opencode.ai/docs/mcp-servers/) |
 | Hermes | 用户级 YAML 的 `mcp_servers.mailx`（Unix 默认 `~/.hermes/config.yaml`，Windows 默认 `%LOCALAPPDATA%\hermes\config.yaml`，支持绝对路径 `HERMES_HOME`），保留其他配置与注释；命名 profile、远程配置后端或含 `${…}` 插值路径时退回手动复制 | [Hermes MCP](https://hermes-agent.nousresearch.com/docs/user-guide/features/mcp) |
 | Trae | 官方 `trae://trae.ai-ide/mcp-import?type=stdio`；单个服务配置编码方式同上，仍需在客户端确认 | [Trae 安装链接](https://docs.trae.ai/ide/mcp-server-install-links) |
+| Kimi Code | 用户级 `~/.kimi-code/mcp.json` 的 `mcpServers.mailx`（支持绝对路径 `KIMI_CODE_HOME` 覆盖），保留其他配置与注释；项目级配置与组织策略仍可能优先 | [Kimi Code MCP](https://www.kimi.com/code/docs/en/kimi-code-cli/customization/mcp.html) |
+| ZCode | 用户级 `~/.zcode/cli/config.json` 的 `mcp.servers.mailx`（检测到 `ZCODE_HOME` 时退回手动复制），保留其他 CLI 设置；严格 schema 只写 `command` 与 `args`，已打开的任务需发送 `/reload` | [ZCode MCP](https://zcode.z.ai/docs/mcp-services) |
 | DeepSeek Harness | 提供 `@deepseek-ai/dsh-mcp-client` 的 Cordis YAML 配置与官方设置指引，不自动改写 Harness 的配置树 | [官方 MCP 管理器](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/mcp/mcp-manager/README.md) |
 
 配置写入只改 MailX 条目；重复相同配置不写盘，同名不同配置需用户明确替换。完整内容先写入同目录的临时文件并同步；新建用不覆盖目标的硬链接发布。更新已有配置时先将实际文件移到唯一的 `.mailx-<UUID>.bak` 备份，再核对内容并发布；若其他程序创建了新目标则保留它并返回不可用，普通失败只在目标缺失时从备份恢复。实际备份始终保留，不根据旧快照重写，也不自动合并外部改动。硬链接不可用的文件系统拒绝自动写入，仍可复制配置。移除只删除匹配 MailX 的条目，不恢复整个旧文件。无效或无法安全解析的文件保持原样。客户端自身的项目配置或组织策略仍可能覆盖用户级配置。
@@ -64,12 +66,12 @@ bridge 读取发现文件后连接核心，先发送一行握手（bridge 协议
 
 | 命令 | 输入 | 结果 |
 | --- | --- | --- |
-| `mcp_agents` | `{}` | 七个客户端的接入方式、配置状态、可用性、专属片段和官方说明链接；只读取本机配置 |
+| `mcp_agents` | `{}` | 九个客户端的接入方式、配置状态、可用性、专属片段和官方说明链接；只读取本机配置 |
 | `mcp_agent_setup` | `id, replace?` | `configured / unchanged / handoff / conflict / unavailable` 与重新读取的客户端状态 |
 | `mcp_agent_remove` | `id` | `removed / unchanged / conflict / unavailable` 与重新读取的客户端状态 |
 | `mcp_diagnose` | `{}` | `ok, code, toolCount?`；错误类别为 disabled、coreUnavailable、bridgeUnavailable、timeout 或 protocolError |
 
-`id` 为 `claudeCode / codex / cursor / openCode / hermes / trae / deepseekHarness`；片段以当前适配器的格式为准，不统一包装为 `mcpServers`。DeepSeek Harness 没有自动写入或移除入口。手动配置与接入状态都不改变 `Grant`。
+`id` 为 `claudeCode / codex / cursor / openCode / hermes / trae / kimiCode / zcode / deepseekHarness`；片段以当前适配器的格式为准，不统一包装为 `mcpServers`。DeepSeek Harness 没有自动写入或移除入口。手动配置与接入状态都不改变 `Grant`。
 
 界面分别显示接入配置、服务器运行与实际会话。官方安装链接打开成功返回待客户端确认状态，不代表配置已保存或已连接。连接诊断通过真实 bridge 执行 `initialize` 与 `tools/list`，不读取邮件，不执行写入工具；超时或异常时清理子进程。诊断通过只证明 bridge 可用，不代表目标客户端已接受配置。会话名称仍为客户端自报信息，不能据此授予权限。接入和诊断不会自动开启总开关，也不会启动另一个邮件核心。
 
@@ -79,16 +81,17 @@ stdio 的 stdout 只输出协议消息，诊断写 stderr 且脱敏。取消按�
 
 ## 3. 工具草案
 
-下表列出对 MCP 可见的工具，其中 `show_in_app`、`mail_save_attachment`、`mail_move` 与 `mail_trash` 仅 MCP 可见，其余（含 `mail_help`）与内置 Agent 共用。工具 ID 按用途分组命名（`accounts_*`、`mail_*`、`draft_*`、`outbox_*`），MCP 名称再加 `mailx_` 前缀；旧名称（如 `list_accounts`、`search_emails`）已不存在，客户端升级后须重新执行 `tools/list`。整理工具与搜索增强的行为详见[整理邮件与 MCP 工具扩展](../architecture/mail-organize-tools.md)。
+下表列出对 MCP 可见的工具，其中 `show_in_app`、`mail_save_attachment`、`mail_move`、`mail_folder_create` 与 `mail_trash` 仅 MCP 可见，其余（含 `mail_help`）与内置 Agent 共用。工具 ID 按用途分组命名（`accounts_*`、`mail_*`、`draft_*`、`outbox_*`），MCP 名称再加 `mailx_` 前缀；旧名称（如 `list_accounts`、`search_emails`）已不存在，客户端升级后须重新执行 `tools/list`。整理工具与搜索增强的行为详见[整理邮件与 MCP 工具扩展](../architecture/mail-organize-tools.md)。
 
 工具 JSON Schema 拒绝未知字段；ID 与字符串长度有上限。表内字段采用 camelCase，与应用 DTO 一致。
 
 | 工具 | 输入 | 输出 | 权限 |
 | --- | --- | --- | --- |
 | `mailx_accounts_list` | `{}` | `accounts[]`：`id, displayName, emailAddress, senderAddresses[], defaultSenderAddress, isDefault, syncStatus, lastSyncedAt?`，范围内账号（首版为全部账号）。`senderAddresses` 为该账号能发信的全部地址（主地址在前，通配别名原样列为 `*@domain`，可选用该域名下的具体地址；v46 已有的同形字面地址仅授权它本身），`defaultSenderAddress` 为新草稿默认使用的地址。`isDefault` 标记省略新草稿账号时的实际选择。`syncStatus` 取自同步状态：`ok`（最近一轮同步成功）、`syncing`、`authError`（认证、凭据缺失 / 不可信、服务商策略；需用户在 MailX 中处理）、`connectionError`（网络、代理、TLS、超时、协议或本地存储等其他失败）、`unknown`（本次启动尚无同步结果，不表示异常）；不含服务器原文。`lastSyncedAt` 为 RFC 3339，本次启动后尚无成功同步时省略 | `accounts:read` |
-| `mailx_mail_search` | `query?, fromAddress?, accountIds?, folderRole?, folderId?, receivedAfter?, receivedBefore?, unread?, starred?, archive?, hasAttachment?, limit?, cursor?` | `emails[]`：`id, accountId, folderId, subject, from{name?,address}, to{addresses[],total}, receivedAt, preview, matchSnippet?, isRead, isStarred, archived, pendingChanges, localOnly, hasAttachment, bodyCached`；`coverage, nextCursor` | `mail:read` |
-| `mailx_mail_read` | `emailId, offset?, maxChars?, download?` | `id, accountId, folderId, isRead, isStarred, archived, pendingChanges, localOnly, subject, from, to[], cc[], receivedAt, attachments[]{id,name,mimeType,size,isInline}, text, nextOffset（末尾省略）, totalChars, bodyTruncated, remoteImagesBlocked, textSource（plain / html）, html?`；`attachments` 含正文里引用的内嵌图片（`isInline: true`），`text` 只有纯文本；`textSource` 表示 `text` 来自邮件自带纯文本（`plain`）还是由 HTML 展平（`html`，会丢失表格与图片）；`html` 仅对内置 Agent 且设置 `assistant.readHtml` 开启时返回，MCP 不返回 | `mail:read` |
-| `mailx_mail_folders` | `accountId?` | `folders[]`：`id, accountId, name, role, unreadCount?, totalCount?`（计数服务器尚未报告时省略） | `mail:read` |
+| `mailx_mail_search` | `query?, fromAddress?, accountIds?, folderRole?, folderId?, receivedAfter?, receivedBefore?, unread?, starred?, priority?, tag?, archive?, hasAttachment?, limit?, cursor?` | `emails[]`：`id, accountId, folderId, subject, from{name?,address}, to{addresses[],total}, receivedAt, preview, matchSnippet?, isRead, isStarred, isPriority, archived, pendingChanges, localOnly, hasAttachment, bodyCached, tags[]{id,name,color}`；`coverage, nextCursor` | `mail:read` |
+| `mailx_mail_read` | `emailId, offset?, maxChars?, download?` | `id, accountId, folderId, isRead, isStarred, isPriority, archived, pendingChanges, localOnly, tags[]{id,name,color}, subject, from, to[], cc[], receivedAt, attachments[]{id,name,mimeType,size,isInline}, text, nextOffset（末尾省略）, totalChars, bodyTruncated, remoteImagesBlocked, textSource（plain / html）, html?`；`attachments` 含正文里引用的内嵌图片（`isInline: true`），`text` 只有纯文本；`textSource` 表示 `text` 来自邮件自带纯文本（`plain`）还是由 HTML 展平（`html`，会丢失表格与图片）；`html` 仅对内置 Agent 且设置 `assistant.readHtml` 开启时返回，MCP 不返回 | `mail:read` |
+| `mailx_mail_folders` | `accountId?` | `folders[]`：`id, accountId, parentId?, name, role, selectable, unreadCount?, totalCount?`（计数服务器尚未报告时省略） | `mail:read` |
+| `mailx_tags_list` | `{}` | `tags[]`：`id, name, color, unreadCount, totalCount`（仅本机标签目录） | `mail:read` |
 | `mailx_draft_create` | `accountId?, senderAddress?, to[], cc?, bcc?, subject, bodyHtml, clientMutationId?` | `draftId, accountId, senderEmailAddress, subject, revision` | `draft:create` |
 | `mailx_draft_reply` | `emailId, mode（reply / replyAll / forward）, senderAddress?, bodyHtml?, clientMutationId?` | `draftId, accountId, senderEmailAddress, subject, mode, revision, quoteTruncated`；转发带上原邮件附件与正文引用的内嵌图片，回复只保留引用的替代文字；`quoteTruncated` 为 true 表示原邮件超出引用预算、结尾被截断 | `draft:create` + `mail:read` |
 | `mailx_draft_list` | `accountId?, origin?, query?, limit?, cursor?` | `drafts[]`：`id, accountId, senderEmailAddress, subject, to[]（最多 5 个地址）, toCount, updatedAt, origin（user / mcp / ai）, revision, locked, open`；`truncated, nextCursor?` | `mail:read` |
@@ -96,19 +99,22 @@ stdio 的 stdout 只输出协议消息，诊断写 stderr 且脱敏。取消按�
 | `mailx_draft_update` | `draftId, expectedRevision, to?, cc?, bcc?, subject?, bodyHtml?, senderAddress?` | `draftId, revision, subject` | `draft:write` |
 | `mailx_draft_delete` | `draftId, expectedRevision` | `deleted` | `draft:write` |
 | `mailx_mail_flags` | `emailIds`（1–50 个不同 ID）、`isRead?`、`isStarred?` | `results[]`：每封、每个请求字段的 `status`（queued / unchanged / localOnly / failed）与失败时的 `errorCode` | `mail:organize` |
+| `mailx_mail_tags` | `emailIds`（1–50 个不同 ID）、`addTags?[]`、`removeTags?[]`（标签 UUID 或名称）、`createMissing?`（默认 `false`）、`color?`（`#rrggbb`） | `processedCount, changedCount, createdTags?[]{id,name,color,unreadCount,totalCount}`；仅本机，严格校验邮件账号授权范围 | `mail:organize` |
 | `mailx_mail_archive` | `emailIds`（1–50 个不同 ID）、`archive`（必填布尔：true 隐藏，false 恢复本机收件箱显示） | `processedCount, changedCount`，仅本机，全有或全无 | `mail:archive` |
 | `mailx_mail_move` | `accountId, sourceFolderId, targetFolderId, emailIds`（1–50 个不同 ID） | `batchId, undoUntil`，本地整批入队，后台按邮件写回服务器 | `mail:move` |
+| `mailx_mail_folder_create` | `accountId, name, parentId?` | `FolderInfo`（`id, accountId, parentId?, name, role, selectable, unreadCount?, totalCount?`）；在授权账号（IMAP / EWS / Microsoft Graph / 本机文件夹；POP3 不支持）新建文件夹或子文件夹，远端账号需联网同步执行；不暴露删除或清空文件夹能力 | `mail:move` |
 | `mailx_mail_trash` | `emailIds`（1–50 个不同非废纸篓可见邮件 ID） | `batchId, undoUntil`，整批入队移入各账号废纸篓（不含永久删除）；仅当 `mcp.allowTrash` 开启时开放 | `mail:trash` |
 | `mailx_accounts_refresh_sync` | `accountId` | `accountId, accepted, syncStatus, userActionRequired`；只请求正常同步任务刷新，不等待完成 | `mail:sync` |
 | `mailx_show_in_app` | `emailId` 或 `draftId`（二选一，仅 MCP） | `opened`；邮件在主窗口打开，草稿只打开 / 聚焦写信窗口，不发送 | `mail:read` |
 | `mailx_outbox_send` | `action: send`：`draftId, expectedRevision, clientMutationId, scheduledAt?`；`action: retry`：`outboxId` | 发送任务；直接入队（可选定时发送） / 唤醒已有 queued 项 | `mail:send` |
 | `mailx_outbox_read` | 带 `outboxId`：查询单个任务；不带：`accountId?, states?[], limit?, cursor?` | 带 `outboxId` 返回 `item`（状态、时间含可选 `scheduledAt`、尝试次数与稳定错误类别）；不带返回 `items[], nextCursor?`，默认 20 / 最大 100，按范围和状态在 SQL 中过滤 | `outbox:read` |
 | `mailx_outbox_cancel` | `outboxId` | 取消 queued 后的任务；sending 报 alreadySending | `outbox:write` |
-| `mailx_draft_attachments` | `action: add`：`draftId, expectedRevision, filePath, fileName?, inline?`；`action: remove`：`draftId, expectedRevision, attachmentId` | add 返回 `draftId, revision, attachment{id,name,mediaType,size,inline,contentId（仅内嵌）,origin}`；`inline: true` 把图片存为内嵌图片并返回 `contentId`，非图片文件报 `unsupportedImage`；remove 返回 `draftId, revision, removed`，普通附件与内嵌图片行均可移除 | `draft:write`（add 另需 `files:read`） |
+| `mailx_draft_attachments` | `action: add`：`draftId, expectedRevision, (filePath | contentBase64 + fileName), inline?`；`action: remove`：`draftId, expectedRevision, attachmentId` | add 返回 `draftId, revision, attachment{id,name,mediaType,size,inline,contentId（仅内嵌）,origin}`（`filePath` 需 `files:read`；`filePath` 与 `contentBase64` 二选一互斥，传 `contentBase64` 时必须同时给 `fileName`，仅需 `draft:write`）；`inline: true` 把图片存为内嵌图片并返回 `contentId`，非图片文件报 `unsupportedImage`；remove 返回 `draftId, revision, removed`，普通附件与内嵌图片行均可移除 | `draft:write`（传 `filePath` 另需 `files:read`） |
+| `mailx_mail_read_attachment` | `emailId, attachmentId, format（auto / base64）?, maxBytes?` | `emailId, attachmentId, fileName, mimeType, size, encoding（utf8 / base64）, content`；对本地 MCP、远程 MCP 与内置 Agent 均开放，正文须已缓存 | `mail:read` |
 | `mailx_mail_conversation` | `emailId, limit?, cursor?` | `emails[]`（同搜索摘要）、`possiblyIncomplete, nextCursor?`，旧到新 | `mail:read` |
 | `mailx_mail_contacts` | `query, accountId?, limit?` | `contacts[]{name?,address}, accountIds[]`，仅本机授权范围内的往来地址 | `mail:read` |
-| `mailx_mail_save_attachment` | `emailId, attachmentId` | `filePath, name, size`，写入宿主受控导出目录中的新文件 | `mail:read` + `files:write` |
-| `mailx_mail_help` | `tool?` | `tools[]`（调用方可用工具的 `id, title, summary`）、`overview`；给出 `tool` 时另有 `detail`（该工具的长说明，未知工具报 `invalidInput`）；内置 Agent 同样可用 | `mail:read` |
+| `mailx_mail_save_attachment` | `emailId, attachmentId` | `filePath, name, size`，写入宿主受控导出目录中的新文件（仅本地 MCP 可见，托管端通过 `Tools::without_local_filesystem` 隐藏） | `mail:read` + `files:write` |
+| `mailx_mail_help` | `tool?` | `tools[]`（调用方可用工具的 `id, title, summary`）、`overview`；给出 `tool`（可带或不带 `mailx_` 前缀）时另有 `detail`（该工具的长说明）与 `inputSchema`（该工具的输入参数 JSON Schema，未知或未授权工具报 `invalidInput`）；内置 Agent 同样可用 | `mail:read` |
 
 搜索增强：`fromAddress` 是忽略 ASCII 大小写的精确发件地址筛选，可与文本及其他筛选组合；游标包含该条件，不能跨条件继续使用。`to` 只含最多三个收件人与总数，`matchSnippet` 是有界纯文本片段的 `{text,hit}` 数组，没有正文或附件名命中时省略。搜索不会因此下载正文。
 
@@ -116,7 +122,9 @@ stdio 的 stdout 只输出协议消息，诊断写 stderr 且脱敏。取消按�
 
 `mail_contacts` 默认 8、最大 20 个建议，query 最多 320 字符，空白查询返回空列表。候选、已发送 / 已收到次数、显示名和自身地址排除都先限制授权账号，再排序与限量；指定范围外或不存在的账号均报 `notFound`。`accountIds` 标明本次实际查询的授权账号，供宿主追踪会话来源。结果是地址建议，不是已验证身份；同名或有歧义时不能据此猜测收件人并发送。
 
-`mail_save_attachment` 仅对 MCP 可见。`attachmentId` 来自 `mail_read.attachments`，正文须已缓存（否则先显式调用 `mail_read` 的 `download: true`）。宿主为工具注入 `<数据目录>/mcp/exports`；未配置时报 `unavailable`。工具只在该目录创建唯一命名的新文件，拒绝导出目录中的符号链接，不接受目标路径，不覆盖已有文件，也不解压或执行附件。返回本次导出文件的路径、清洗后的名称和字节数，内部 blob 路径不会返回。目录与文件使用当前用户权限；写入失败报 `fileWriteFailed`。导出文件留在本机，需要时由用户清理。
+`mail_read_attachment` 同时对 MCP（含远程 HTTP MCP）与内置 Agent 开放，只需 `mail:read` 而不依赖宿主机文件系统路径。`attachmentId` 来自 `mail_read.attachments`，正文须已缓存（否则先调用 `mail_read` 带 `download: true`）；账号范围与存在性均校验（范围外返回 `notFound`）。默认单次上限 4 MiB（可通过 `maxBytes` 在 1..=8 MiB 之间调节，超出实际大小返回 `attachmentTooLarge`）；在 `format` 为省略或 `auto` 时，若 MIME 属于常见 UTF-8 文本类型（`text/*`、`application/json` / `+json`、`application/xml` / `+xml`、`application/javascript`、`application/ecmascript`、`application/csv`、`application/ics`、`message/rfc822`）、大小不超过 512 KiB 且为合法 UTF-8，自动内联返回 `encoding: "utf8"`，否则返回 `encoding: "base64"`。`fileName` 与 `content` 均为不可信邮件内容。内置 Agent 的单次结果另有 24 KiB 上限，超过报 `attachmentTooLarge`：助手循环会按固定字符预算截断工具结果，宁可直接报错，也不让模型拿到半截 base64 或未闭合的 JSON。`text/html` 附件与 `mail_read` 的 `html` 字段遵循同一开关，用户关闭助手读取 HTML 时内置 Agent 报 `notPermitted`；MCP 调用方不受这两项限制。`contentBase64` 还受单条传输消息大小约束：本地 stdio 单条消息上限 32 MiB，覆盖单个附件 20 MiB 经 base64 膨胀后的约 28 MiB；客户端与 MailX 同机时大文件应改用 `filePath`。
+
+`mail_save_attachment` 仅对本机 MCP 可见（多租户托管端 `mailx-server` 经 `Tools::without_local_filesystem` 隐藏此工具且不授予 `files:read` / `files:write`）。`attachmentId` 来自 `mail_read.attachments`，正文须已缓存（否则先显式调用 `mail_read` 的 `download: true`）。宿主为工具注入 `<数据目录>/mcp/exports`；未配置时报 `unavailable`。工具只在该目录创建唯一命名的新文件，拒绝导出目录中的符号链接，不接受目标路径，不覆盖已有文件，也不解压或执行附件。返回本次导出文件的路径、清洗后的名称和字节数，内部 blob 路径不会返回。目录与文件使用当前用户权限；写入失败报 `fileWriteFailed`。导出文件留在本机，需要时由用户清理。
 
 账号识别：指定发件人时先用 `mailx_accounts_list` 按 `emailAddress` 选择 `accountId`。该工具只读本地账号元数据，不访问钥匙串；`isDefault` 与当前授权范围内省略 `draft_create.accountId` 的选择一致：有效的宿主默认账号优先，否则沿用草稿回退规则。用别名发信时把列表中的具体地址或 `*@domain` 覆盖的具体地址作为 `senderAddress` 传给草稿工具：`draft_create` 省略 `accountId` 时由拥有该地址的范围内账号发信；`draft_reply` 省略时用原邮件发到的地址，否则用账号默认地址；地址不属于范围内账号时报 `invalidInput`（字段 `senderAddress`），与不存在的地址无法区分；先查范围内的主地址和具体别名，再查通配域名，同层多个账号命中时同样报 `invalidInput`，需同时给出 `accountId`。通配匹配原邮件 From 时，只沿用已发送文件夹、本机已发送副本或本账号已接受的发件地址。发件箱与本机已发送副本的收件人预览及 `recipientCount` 都只含显式 To/Cc/Bcc。发件箱失败原因 `senderRejected` 表示服务器不接受该发件地址。工具不公开自动密送地址，也不能修改主地址设置、管理别名、读取建议或忽略地址（见[邮箱别名](../architecture/identities.md)）。草稿结果直接返回当前 `senderEmailAddress`（别名草稿为别名地址）；发送及发件箱结果返回入队时冻结的 SMTP 发件地址，不随账号设置变化。Agent 应使用返回的邮箱地址说明发件人，不从 UUID 推断。
 
@@ -132,9 +140,9 @@ stdio 的 stdout 只输出协议消息，诊断写 stderr 且脱敏。取消按�
 
 草稿限制：`to` / `cc` / `bcc` 各最多 50 个收件人，地址最长 320、显示名最长 200 字符，`subject` 最长 998 字符，`bodyHtml` 最长 200,000 字节，`clientMutationId` 最长 64 字符。
 
-创建草稿可显式指定账号，缺省使用默认发件账号，规则同上，`draft_create` 不接受附件路径、URL 附件或可执行 HTML；本机文件附件通过 `draft_attachments`（`action: add`）单独添加；`inline: true` 添加内嵌图片，正文用 `cid:` 引用其 `contentId`；草稿正文提交 `bodyHtml`，核心按写信白名单净化并生成只读 `bodyText`，客户端不能写入派生纯文本。返回不代表发送。UI 展示创建来源，供用户检查后发送：应用服务已提供不可由请求指定的 `Draft.origin`（MCP 主体写 `mcp`，内置 AI 主体经同一工具写 `ai`）及草稿列表 / 写信窗口的“由 MCP 创建”“由 AI 创建”标记；MCP 宿主已接通来源写入；内置 Agent 入口仍待接入。
+创建草稿可显式指定账号，缺省使用默认发件账号，规则同上，`draft_create` 不接受附件路径、URL 附件或可执行 HTML；附件通过 `draft_attachments`（`action: add`）单独添加，支持本机绝对路径 `filePath`（需 `files:read`）或内联字节 `contentBase64` + `fileName`（仅需 `draft:write`，两者互斥且同样走草稿编辑状态与账号附件限额校验）；`inline: true` 添加内嵌图片，正文用 `cid:` 引用其 `contentId`；草稿正文提交 `bodyHtml`，核心按写信白名单净化并生成只读 `bodyText`，客户端不能写入派生纯文本。返回不代表发送。UI 展示创建来源，供用户检查后发送：应用服务已提供不可由请求指定的 `Draft.origin`（MCP 主体写 `mcp`，内置 AI 主体经同一工具写 `ai`）及草稿列表 / 写信窗口的“由 MCP 创建”“由 AI 创建”标记；MCP 宿主已接通来源写入；内置 Agent 入口仍待接入。
 
-本批整理与刷新能力随现有 MCP 总开关统一开放，没有额外整理开关；已开启的用户升级后获得新能力。例外是 `mailx_mail_trash`（`mail:trash`）：遵循危险能力默认关闭原则，由独立持久开关 `mcp.allowTrash`（默认 `false`）控制，不进入 `Grant::mcp_default()`。桌面宿主只在 MCP 已启用且用户弹窗确认开启后授予 `mail:trash`，并在运行中的 MCP 服务上实时生效（开启后也只能移入废纸篓，始终不能清空废纸篓或永久删除）；关闭 `mcp.allowTrash` 时立即从 `tools/list` 隐藏并拒绝调用，关闭 MCP 总开关时还会将 `mcp.allowTrash` 重置为 `false`（下次开启 MCP 需重新确认），同时界面在总开关关闭期间仍允许将残留开启状态的 `mcp.allowTrash` 拨回关闭。该工具在调用链路中固定传 `confirmed_permanent = false`，对已在废纸篓中或账号无废纸篓的邮件整批拒绝（`invalidInput`），绝不触发永久删除（`EXPUNGE`）。标记使用目标值，返回 queued 时仅本地提交、尚未确认服务器写回；两个标志分别报告结果，允许部分成功。归档先检查整批账号范围，再在同一事务中执行；processedCount 包含已经处于目标状态的请求目标，changedCount 反映同 Message-ID 副本的实际变更数，重复操作为零。界面通过 core 变更事件刷新并提供精确撤销；撤销只恢复本次变化，后续改动导致旧回执失效，token 不返回 MCP。
+本批整理与刷新能力随现有 MCP 总开关统一开放，没有额外整理开关；已开启的用户升级后获得新能力。例外是 `mailx_mail_trash`（`mail:trash`）：遵循危险能力默认关闭原则，由独立持久开关 `mcp.allowTrash`（默认 `false`）控制，不进入 `Grant::mcp_default()`。桌面宿主只在 MCP 已启用且用户弹窗确认开启后授予 `mail:trash`，并在运行中的 MCP 服务上实时生效（开启后也只能移入废纸篓，始终不能清空废纸篓或永久删除）；关闭 `mcp.allowTrash` 时立即从 `tools/list` 隐藏并拒绝调用，关闭 MCP 总开关时还会将 `mcp.allowTrash` 重置为 `false`（下次开启 MCP 需重新确认），同时界面在总开关关闭期间仍允许将残留开启状态的 `mcp.allowTrash` 拨回关闭。该工具在调用链路中固定传 `confirmed_permanent = false`，对已在废纸篓中或账号无废纸篓的邮件整批拒绝（`invalidInput`），绝不触发永久删除（`EXPUNGE`）。标记使用目标值，返回 queued 时仅本地提交、尚未确认服务器写回；两个标志分别报告结果，允许部分成功。归档先检查整批账号范围，再在同一事务中执行；processedCount 包含已经处于目标状态的请求目标，changedCount 反映同 Message-ID 副本的实际变更数，重复操作为零。界面通过 core 变更事件刷新并提供精确撤销；撤销只恢复本次变化，后续改动导致旧回执失效，token 不返回 MCP。此外，`mailx_mail_search` 默认排除本机已屏蔽发件人（仅显式指定 `junk` / `trash` 时可见），并支持 `priority` 参数与返回 `isPriority`；优先发件人与本机屏蔽规则仅由用户在桌面 / Web 界面管理，不开放 MCP 修改接口。
 
 `accounts_refresh_sync` 只唤醒正常任务，不重启因服务商策略或认证 / 凭据问题停止的账号，不涉及发送重试；accepted 为 false 时不表示邮箱没有新邮件。`show_in_app` 给 `draftId` 时复用宿主写信窗口并固定为已有草稿模式，先检查范围，打开失败返回 unavailable。
 

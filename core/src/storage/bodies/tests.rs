@@ -42,6 +42,7 @@ fn rendered(text: &str) -> Rendered {
             size: 9,
             is_inline: false,
         }],
+        list_unsubscribe: None,
     }
 }
 
@@ -115,9 +116,15 @@ fn blobs_are_hashed_reused_bounded_and_not_referenced_by_partial_writes() {
         .root
         .join(&reference.sha256[..2])
         .join(&reference.sha256);
-    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    let modified = SystemTime::now() - std::time::Duration::from_secs(600);
+    OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
     assert_eq!(blobs.clone().put(raw).unwrap(), reference);
-    assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), modified);
+    assert!(fs::metadata(&path).unwrap().modified().unwrap() > modified);
     assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
 
     fs::write(&path, b"changed").unwrap();
@@ -257,6 +264,40 @@ fn commit_is_atomic_and_preview_counts_unicode_characters() {
             .sanitizer_version,
         SANITIZER_VERSION
     );
+}
+
+#[test]
+fn partial_body_marker_defaults_off_and_full_replacement_clears_it() {
+    let (_directory, mut store, identity) = fixture();
+    let partial = store.blobs.put(b"synthetic partial MIME").unwrap();
+    assert!(store.body_begin(&identity).unwrap());
+    assert!(
+        store
+            .body_commit_download(&identity, &partial, &rendered("partial"), true)
+            .unwrap()
+    );
+    let cached = store.body_cache(&identity).unwrap().unwrap();
+    assert!(cached.is_partial);
+    assert!(store.body_is_partial(&identity).unwrap());
+
+    let complete = store.blobs.put(b"synthetic complete MIME").unwrap();
+    assert!(
+        store
+            .body_commit_download(&identity, &complete, &rendered("complete"), false)
+            .unwrap()
+    );
+    let cached = store.body_cache(&identity).unwrap().unwrap();
+    assert!(!cached.is_partial);
+    assert!(!store.body_is_partial(&identity).unwrap());
+    let retired: i64 = store
+        .db
+        .query_row(
+            "SELECT COUNT(*) FROM blob_retirements WHERE raw_sha256 = ?1",
+            [&partial.sha256],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(retired, 1);
 }
 
 #[test]
@@ -767,4 +808,110 @@ fn cleanup_keeps_draft_attachment_blobs_and_unreleased_snapshots() {
     assert!(store.blobs.read(&attached).is_ok());
     assert!(store.blobs.read(&snapshot).is_ok());
     assert!(store.blobs.read(&released).is_err());
+}
+
+#[test]
+fn body_prefetch_neighbors_returns_missing_linked_adjacent_rows_in_same_folder() {
+    let (_directory, store, _) = fixture();
+    store
+        .db
+        .execute_batch(
+            "DELETE FROM messages;
+             INSERT INTO folders(id, account_id, mailbox_source_id, remote_name, name, role,
+                selectable, attributes, unread_count, total_count, synced_at)
+                VALUES ('other', 'account', 'source', 'Archive', 'Archive', 'archive', 1, '[]', 0, 1, '2026-10-19');
+             INSERT INTO folder_sync_cursors(folder_id, uid_validity, window_start, window_capped,
+                backfill_done, highest_uid, updated_at)
+                VALUES ('other', 10, '2026-09-19', 0, 1, 1, '2026-10-19');",
+        )
+        .unwrap();
+    let rows = [
+        (
+            "m0",
+            "folder",
+            1,
+            "2026-10-19T00:00:00.000Z",
+            "missing",
+            "linked",
+        ),
+        (
+            "m1",
+            "folder",
+            2,
+            "2026-10-19T00:01:00.000Z",
+            "missing",
+            "linked",
+        ),
+        (
+            "m2",
+            "folder",
+            3,
+            "2026-10-19T00:02:00.000Z",
+            "ready",
+            "linked",
+        ),
+        (
+            "m3",
+            "folder",
+            4,
+            "2026-10-19T00:03:00.000Z",
+            "ready",
+            "linked",
+        ),
+        (
+            "m4",
+            "folder",
+            5,
+            "2026-10-19T00:04:00.000Z",
+            "missing",
+            "detached",
+        ),
+        (
+            "m5",
+            "folder",
+            6,
+            "2026-10-19T00:05:00.000Z",
+            "missing",
+            "linked",
+        ),
+        (
+            "m6",
+            "folder",
+            7,
+            "2026-10-19T00:06:00.000Z",
+            "missing",
+            "linked",
+        ),
+        (
+            "other1",
+            "other",
+            1,
+            "2026-10-19T00:03:30.000Z",
+            "missing",
+            "linked",
+        ),
+    ];
+    for (id, folder, uid, received_at, body_state, link_state) in rows {
+        store
+            .db
+            .execute(
+                "INSERT INTO messages(id, account_id, mailbox_source_id, folder_id, uid_validity, uid,
+                    subject, from_address, to_addresses, cc_addresses, reply_to_addresses,
+                    received_at, is_read, is_flagged, flags, has_attachment, remote_state,
+                    body_state, sync_link_state, updated_at)
+                 VALUES (?1, 'account', 'source', ?2, 10, ?3, ?1, 'test@example.invalid',
+                    '[]', '[]', '[]', ?4, 0, 0, '[]', 0, 'present', ?5, ?6, '2026-10-19')",
+                params![id, folder, uid, received_at, body_state, link_state],
+            )
+            .unwrap();
+    }
+
+    // Immediate 2 older of m3 are m2 (ready, skipped) and m1 (missing, included); m0 is distance 3.
+    // Immediate 2 newer of m3 are m4 (detached, skipped) and m5 (missing, included); m6 is distance 3.
+    assert_eq!(
+        store.body_prefetch_neighbors("m3").unwrap(),
+        vec!["m1".to_string(), "m5".to_string()]
+    );
+    assert!(store.body_prefetch_neighbors("m4").unwrap().is_empty());
+    assert!(store.body_prefetch_neighbors("unknown").unwrap().is_empty());
 }

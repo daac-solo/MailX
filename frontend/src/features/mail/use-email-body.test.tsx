@@ -1,13 +1,14 @@
 import { StrictMode, type ReactNode } from 'react'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { act, renderHook, waitFor } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
-import type { EmailDetail } from '@/generated/accounts'
+import { describe, expect, it, vi } from 'vitest'
+import type { Account, EmailDetail, Folder } from '@/generated/accounts'
 import { exampleAccount, exampleSyncState, testClient } from '@/features/accounts/test-fixtures'
 import { createQueryClient, mailKeys } from '@/lib/query-client'
 import type { MailxClient } from '@/lib/mailx-client'
 import { clearRemovedAccount } from './account-removal'
-import { bodyIdentity, useEmailBody } from './use-email-body'
+import { BODY_AUTO_RETRY_COOLDOWN_MS, bodyIdentity, canRefetchEmailBody, useConversationCardBody, useEmailBody } from './use-email-body'
+import { createBodyDownloadQueue } from './body-download-queue'
 
 const account = exampleAccount()
 const state = exampleSyncState()
@@ -130,5 +131,186 @@ describe('on-demand body queries', () => {
     const { result } = renderHook(() => useEmailBody(client, null, [account], { [account.id]: state }), { wrapper })
     expect(result.current.email).toBeNull()
     expect(client.getEmail).not.toHaveBeenCalled()
+  })
+
+  it('keeps failed body attempts locked during cooldown and retries transient failures after it', async () => {
+    const { client, wrapper } = setup()
+    let oneState = mail('one')
+    client.getEmail.mockImplementation(async (id) => id === 'one' ? oneState : mail('two', true))
+    let now = 1_000
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
+    client.fetchBody
+      .mockImplementation(async (id) => {
+        if (id !== 'one') return mail(id, true)
+        if (oneState.summary.bodyState === 'missing') {
+          oneState = { ...oneState, summary: { ...oneState.summary, bodyState: 'failed' } }
+          throw new Error('temporary network failure')
+        }
+        oneState = mail('one', true)
+        return oneState
+      })
+    const { result, rerender } = renderHook(({ id }) => useEmailBody(client, { id, accountId: account.id }, [account], { [account.id]: state }), { wrapper, initialProps: { id: 'one' } })
+    await waitFor(() => expect(result.current.email?.summary.bodyState).toBe('failed'))
+    expect(client.fetchBody.mock.calls.filter(([id]) => id === 'one')).toHaveLength(1)
+    now += BODY_AUTO_RETRY_COOLDOWN_MS - 1
+    rerender({ id: 'two' })
+    await waitFor(() => expect(result.current.email?.summary.id).toBe('two'))
+    rerender({ id: 'one' })
+    await waitFor(() => expect(result.current.email?.summary.id).toBe('one'))
+    expect(client.fetchBody.mock.calls.filter(([id]) => id === 'one')).toHaveLength(1)
+    now += BODY_AUTO_RETRY_COOLDOWN_MS
+    rerender({ id: 'two' })
+    await waitFor(() => expect(result.current.email?.summary.id).toBe('two'))
+    rerender({ id: 'one' })
+    await waitFor(() => expect(result.current.email?.summary.bodyState).toBe('ready'))
+    expect(client.fetchBody.mock.calls.filter(([id]) => id === 'one')).toHaveLength(2)
+    clock.mockRestore()
+  })
+
+  it.each(['providerPolicy', 'authentication', 'tooLarge', 'corrupt'] as const)('does not automatically retry %s after cooldown', async (bodyFailure) => {
+    const { client, wrapper } = setup()
+    let now = 5_000
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
+    try {
+      client.fetchBody.mockResolvedValue({ ...mail(), summary: { ...mail().summary, bodyState: 'failed' }, bodyFailure })
+      const { result, rerender } = renderHook(({ id }) => useEmailBody(client, { id, accountId: account.id }, [account], { [account.id]: state }), { wrapper, initialProps: { id: 'one' } })
+      await waitFor(() => expect(result.current.email?.bodyFailure).toBe(bodyFailure))
+      now += BODY_AUTO_RETRY_COOLDOWN_MS
+      rerender({ id: 'two' })
+      rerender({ id: 'one' })
+      await waitFor(() => expect(result.current.email?.summary.bodyState).toBe('failed'))
+      expect(client.fetchBody).toHaveBeenCalledTimes(1)
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('applies attempt cooldown and transient recovery to conversation cards across unmount and remount', async () => {
+    const { client, wrapper } = setup()
+    let oneState = mail('one')
+    client.getEmail.mockImplementation(async (id) => id === 'one' ? oneState : mail('two', true))
+    let now = 10_000
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
+    try {
+      client.fetchBody
+        .mockImplementation(async (id) => {
+          if (id !== 'one') return mail(id, true)
+          if (oneState.summary.bodyState === 'missing') {
+            oneState = { ...oneState, summary: { ...oneState.summary, bodyState: 'failed' }, bodyFailure: 'network' }
+            return oneState
+          }
+          oneState = mail('one', true)
+          return oneState
+        })
+      const queue = createBodyDownloadQueue()
+      const props = { client, message: { id: 'one', accountId: account.id }, identity: bodyIdentity(account, state), queue, enabled: true, priority: 1 }
+
+      const first = renderHook(() => useConversationCardBody(props), { wrapper })
+      await waitFor(() => expect(first.result.current.email?.summary.bodyState).toBe('failed'))
+      expect(client.fetchBody.mock.calls.filter(([id]) => id === 'one')).toHaveLength(1)
+      first.unmount()
+
+      now += BODY_AUTO_RETRY_COOLDOWN_MS - 1
+      const duringCooldown = renderHook(() => useConversationCardBody(props), { wrapper })
+      await waitFor(() => expect(duringCooldown.result.current.email?.summary.bodyState).toBe('failed'))
+      expect(client.fetchBody.mock.calls.filter(([id]) => id === 'one')).toHaveLength(1)
+      duringCooldown.unmount()
+
+      now += 1
+      const afterCooldown = renderHook(() => useConversationCardBody(props), { wrapper })
+      await waitFor(() => expect(afterCooldown.result.current.email?.summary.bodyState).toBe('ready'))
+      expect(client.fetchBody.mock.calls.filter(([id]) => id === 'one')).toHaveLength(2)
+      afterCooldown.unmount()
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('refetches a ready body with force=true, increments reloadVersion on success, and preserves it on failure', async () => {
+    const { client, wrapper } = setup()
+    client.getEmail.mockResolvedValue(mail('one', true))
+    client.fetchBody
+      .mockResolvedValueOnce({
+        ...mail('one', true),
+        body: { text: 'freshly reloaded', hasHtml: true, truncated: false, remoteImagesBlocked: 0 },
+      })
+      .mockResolvedValueOnce({
+        ...mail('one', true),
+        body: { text: 'freshly reloaded', hasHtml: true, truncated: false, remoteImagesBlocked: 0 },
+        bodyFailure: 'network',
+      })
+      .mockRejectedValueOnce(new Error('transport down'))
+
+    const { result } = renderHook(() => useEmailBody(client, mail('one', true).summary, [account], { [account.id]: state }), { wrapper })
+    await waitFor(() => expect(result.current.email?.body?.text).toBe('cached text'))
+    expect(result.current.reloadVersion).toBe(0)
+
+    act(() => result.current.refetch())
+    await waitFor(() => expect(result.current.email?.body?.text).toBe('freshly reloaded'))
+    expect(client.fetchBody).toHaveBeenLastCalledWith('one', { force: true })
+    expect(result.current.reloadVersion).toBe(1)
+
+    // A transient backend failure during forced refetch keeps the ready body clean and intact.
+    act(() => result.current.refetch())
+    await waitFor(() => expect(client.fetchBody).toHaveBeenCalledTimes(2))
+    expect(result.current.email?.summary.bodyState).toBe('ready')
+    expect(result.current.email?.body?.text).toBe('freshly reloaded')
+    expect(result.current.email?.bodyFailure).toBeNull()
+    expect(result.current.reloadVersion).toBe(1)
+
+    // An IPC/transport rejection during forced refetch also preserves the cached ready body.
+    act(() => result.current.refetch())
+    await waitFor(() => expect(client.fetchBody).toHaveBeenCalledTimes(3))
+    expect(result.current.email?.summary.bodyState).toBe('ready')
+    expect(result.current.email?.body?.text).toBe('freshly reloaded')
+  })
+
+  it('allows body refetch only for remote-linked IMAP and EWS messages', () => {
+    const remoteFolder: Folder = {
+      id: 'inbox', accountId: account.id, parentId: null, name: 'INBOX', role: 'inbox',
+      origin: 'remote', selectable: true, countsKnown: true, totalCount: 1, unreadCount: 0,
+      archivedCount: 0, archivedUnreadCount: 0,
+    }
+    const localFolder: Folder = { ...remoteFolder, id: 'local-f', origin: 'local' }
+    const accountBase = { ...account } as Record<string, unknown>
+    delete accountBase.imap
+    delete accountBase.smtp
+    const pop3Account: Account = {
+      ...accountBase,
+      id: 'acc-pop3',
+      backend: 'pop3',
+      pop3: { host: 'pop.example.com', port: 995, tls: 'implicit', username: 'test@example.com' },
+      smtp: null,
+      authentication: { kind: 'pop3', pop3: { credentialConfigured: true, trust: 'trusted', generation: 1 }, smtp: null },
+      serverCopyPolicy: { mode: 'keepForever', keepDays: null },
+      firstSyncMarkHistoryRead: false,
+      firstSyncCompletedAt: null,
+    } as unknown as Account
+    const localAccount: Account = {
+      ...accountBase,
+      id: 'acc-local',
+      backend: 'local',
+      authentication: { kind: 'local' },
+    } as unknown as Account
+    const ewsAccount: Account = {
+      ...accountBase,
+      id: 'acc-ews',
+      backend: 'ews',
+      ews: { url: 'https://mail.example.com/EWS/Exchange.asmx', username: 'test@example.com' },
+    } as unknown as Account
+    const graphAccount: Account = {
+      ...accountBase,
+      id: 'acc-graph',
+      backend: 'graph',
+    } as unknown as Account
+
+    const base = mail('one', true).summary
+    expect(canRefetchEmailBody(base, [account], [remoteFolder])).toBe(true)
+    expect(canRefetchEmailBody({ ...base, accountId: ewsAccount.id }, [ewsAccount], [{ ...remoteFolder, accountId: ewsAccount.id }])).toBe(true)
+    expect(canRefetchEmailBody({ ...base, accountId: graphAccount.id }, [graphAccount], [{ ...remoteFolder, accountId: graphAccount.id }])).toBe(true)
+    expect(canRefetchEmailBody({ ...base, localOnly: true }, [account], [remoteFolder])).toBe(false)
+    expect(canRefetchEmailBody({ ...base, folderId: 'local-f' }, [account], [localFolder])).toBe(false)
+    expect(canRefetchEmailBody({ ...base, accountId: pop3Account.id }, [pop3Account], [{ ...remoteFolder, accountId: pop3Account.id }])).toBe(false)
+    expect(canRefetchEmailBody({ ...base, accountId: localAccount.id }, [localAccount], [{ ...remoteFolder, accountId: localAccount.id }])).toBe(false)
   })
 })

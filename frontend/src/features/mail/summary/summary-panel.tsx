@@ -239,7 +239,7 @@ export function SummaryCard({ summary, client, onAsk, onOpenSettings }: {
     const notConfigured = summary.error === 'aiNotConfigured' || summary.error === 'assistantDisabled'
     body = (
       <div className="flex flex-wrap items-center gap-2">
-        <span className="min-w-0 flex-1">{t('mail:summaryFailed')}{summary.error ? ` · ${errorText({ code: summary.error })}` : ''}</span>
+        <span className="min-w-0 flex-1 select-text">{t('mail:summaryFailed')}{summary.error ? ` · ${errorText({ code: summary.error })}` : ''}</span>
         {notConfigured
           ? <Button size="sm" variant="outline" className="h-6 text-xs" onClick={onOpenSettings}>{t('mail:summaryOpenSettings')}</Button>
           : <Button size="sm" variant="outline" className="h-6 text-xs" onClick={summary.resume}>{t('mail:summaryRetry')}</Button>}
@@ -249,15 +249,23 @@ export function SummaryCard({ summary, client, onAsk, onOpenSettings }: {
     body = <span className="text-muted-foreground">{t('mail:summaryWorking')}</span>
   } else {
     body = collapsed && !working
-      ? <p className="truncate" title={summary.text}>{summary.text.replace(/^[-*]\s+/gm, '').replace(/\*\*/g, '').split('\n').filter(Boolean).join(' ').replace(/([。！？；：，])\s+/g, '$1')}</p>
+      ? <p className="truncate select-text" title={summary.text}>{summary.text.replace(/^[-*]\s+/gm, '').replace(/\*\*/g, '').split('\n').filter(Boolean).join(' ').replace(/([。！？；：，])\s+/g, '$1')}</p>
       : <>
         <Markdown text={summary.text} streaming={working} onOpenLink={openLink} className="text-sm" />
         {summary.cut && <p className="mt-1 text-xs text-muted-foreground">{t('mail:summaryCut')}</p>}
       </>
   }
 
+  const animateEntrance = working && !reduced
   return (
-    <section aria-label={t('mail:summaryCardLabel')} aria-busy={working || undefined} className="relative isolate w-full shrink-0 animate-in rounded-lg text-sm duration-[var(--motion-normal)] fade-in-0 slide-in-from-top-1">
+    <section
+      aria-label={t('mail:summaryCardLabel')}
+      aria-busy={working || undefined}
+      className={cn(
+        'relative isolate w-full shrink-0 rounded-lg text-sm',
+        animateEntrance && 'animate-in duration-200 fade-in-0 slide-in-from-top-1',
+      )}
+    >
       {/* The chat input's treatment: a faint glow behind while writing, and the AI gradient edge, drifting while writing. */}
       <div aria-hidden className={cn('ai-glow absolute -inset-0.5 -z-10 rounded-[inherit] opacity-0 transition-opacity', reduced ? 'duration-[var(--motion-quick)]' : 'duration-[var(--motion-fast)]', working && 'opacity-[0.28]')} />
       <div className="relative rounded-[inherit] bg-muted px-3 py-2">
@@ -280,7 +288,14 @@ export function SummaryCard({ summary, client, onAsk, onOpenSettings }: {
       <div className={cn('mt-1 overflow-y-auto leading-relaxed', !collapsed && 'max-h-60')}>{body}</div>
       <div aria-hidden data-slot="ai-border" data-flow={working && !reduced && visible} className="ai-border pointer-events-none absolute inset-0 rounded-[inherit]" />
       </div>
-      <AiConsentDialog client={client} service={summary.service} open={consenting} onOpenChange={setConsenting} onGranted={summary.resume} />
+      <AiConsentDialog
+        client={client}
+        service={summary.service}
+        open={consenting}
+        onOpenChange={setConsenting}
+        onGranted={summary.resume}
+        grant={summary.separateConsent ? () => client.assistantGrantConsent('summary') : undefined}
+      />
     </section>
   )
 }

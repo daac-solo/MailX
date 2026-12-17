@@ -83,7 +83,9 @@ fn record(uid: u32, subject: &str, from: &str, is_read: bool) -> MessageRecord {
         is_flagged: false,
         flags: vec![],
         has_attachment: false,
-        classification_hints: 0,
+        detected_category: crate::mail::MailCategory::Personal,
+        is_code_candidate: false,
+        list_unsubscribe: None,
     }
 }
 
@@ -248,6 +250,7 @@ fn cache_body(service: &mut AccountService, id: &str, text: &str) {
         remote_images_blocked: 0,
         truncated: false,
         parts: vec![],
+        list_unsubscribe: None,
     };
     assert!(service.body_commit(&identity, &blob, &rendered).unwrap());
 }
@@ -267,7 +270,7 @@ fn uidvalidity_reset_atomically_stales_old_generation_across_every_read() {
         .unwrap();
     assert_eq!(
         f.service
-            .overview_new_mail("2026-01-01T00:00:00.000Z", 10)
+            .overview_new_mail(&Default::default(), "2026-01-01T00:00:00.000Z", 10)
             .unwrap()
             .0
             .iter()
@@ -304,7 +307,7 @@ fn uidvalidity_reset_atomically_stales_old_generation_across_every_read() {
     assert!(f.service.body_identity(&second).is_ok());
     assert_eq!(
         f.service
-            .overview_new_mail("2026-01-01T00:00:00.000Z", 10)
+            .overview_new_mail(&Default::default(), "2026-01-01T00:00:00.000Z", 10)
             .unwrap()
             .0
             .iter()
@@ -417,7 +420,7 @@ fn uidvalidity_reset_atomically_stales_old_generation_across_every_read() {
     );
     assert!(
         f.service
-            .overview_new_mail("2026-01-01T00:00:00.000Z", 10)
+            .overview_new_mail(&Default::default(), "2026-01-01T00:00:00.000Z", 10)
             .unwrap()
             .0
             .is_empty()
@@ -445,7 +448,7 @@ fn uidvalidity_reset_atomically_stales_old_generation_across_every_read() {
     );
     assert!(
         f.service
-            .overview_new_mail("2026-01-01T00:00:00.000Z", 10)
+            .overview_new_mail(&Default::default(), "2026-01-01T00:00:00.000Z", 10)
             .unwrap()
             .0
             .is_empty()
@@ -507,7 +510,7 @@ fn cursorless_local_mail_is_readable_archivable_and_complete() {
     );
     assert_eq!(
         f.service
-            .overview_new_mail("2026-01-01T00:00:00.000Z", 10)
+            .overview_new_mail(&Default::default(), "2026-01-01T00:00:00.000Z", 10)
             .unwrap()
             .0
             .iter()
@@ -592,23 +595,9 @@ fn local_flags_never_queue_writes_and_keep_unread_counts() {
 }
 
 #[test]
-fn local_and_exchange_accounts_refuse_server_moves() {
+fn local_accounts_refuse_server_moves_while_exchange_schedules_them() {
     let mut f = setup();
     let id = message_id(&f.db, &f.inbox_id, 1);
-    f.service.set_test_backend(&f.account_id, MailBackend::Ews);
-    assert_eq!(
-        f.service
-            .schedule_move(
-                std::slice::from_ref(&id),
-                &f.projects_id,
-                MoveMode::All,
-                now(),
-                Duration::zero(),
-            )
-            .unwrap_err()
-            .code,
-        ErrorCode::Unsupported
-    );
     f.service
         .set_test_backend(&f.account_id, MailBackend::Local);
     assert_eq!(
@@ -624,6 +613,18 @@ fn local_and_exchange_accounts_refuse_server_moves() {
             .code,
         ErrorCode::Unsupported
     );
+    f.service.set_test_backend(&f.account_id, MailBackend::Ews);
+    let scheduled = f
+        .service
+        .schedule_move(
+            std::slice::from_ref(&id),
+            &f.projects_id,
+            MoveMode::All,
+            now(),
+            Duration::zero(),
+        )
+        .unwrap();
+    assert!(!scheduled.immediate);
 }
 
 #[test]
@@ -904,7 +905,11 @@ fn accounts_without_inbox_or_backfill_do_not_block_overview_history() {
         [],
     )
     .unwrap();
-    assert!(f.service.overview_history_complete("2026-06-01").unwrap());
+    assert!(
+        f.service
+            .overview_history_complete(&Default::default(), "2026-06-01")
+            .unwrap()
+    );
 
     // A cursorless, inbox-less local container must not turn the answer false.
     let local_account = Uuid::new_v4().to_string();
@@ -924,7 +929,11 @@ fn accounts_without_inbox_or_backfill_do_not_block_overview_history() {
     .unwrap();
     f.service
         .set_test_backend(&local_account, MailBackend::Local);
-    assert!(f.service.overview_history_complete("2026-06-01").unwrap());
+    assert!(
+        f.service
+            .overview_history_complete(&Default::default(), "2026-06-01")
+            .unwrap()
+    );
 
     // A POP3-like account also syncs but never backfills: its cursorless
     // inbox is inherently complete.
@@ -945,7 +954,11 @@ fn accounts_without_inbox_or_backfill_do_not_block_overview_history() {
     .unwrap();
     f.service
         .set_test_capabilities(&pop_account, MailBackend::Pop3.capabilities());
-    assert!(f.service.overview_history_complete("2026-06-01").unwrap());
+    assert!(
+        f.service
+            .overview_history_complete(&Default::default(), "2026-06-01")
+            .unwrap()
+    );
 
     // A synced, backfilling account still decides the answer.
     f.db.execute(
@@ -954,7 +967,11 @@ fn accounts_without_inbox_or_backfill_do_not_block_overview_history() {
         [&f.sent_id],
     )
     .unwrap();
-    assert!(!f.service.overview_history_complete("2026-06-01").unwrap());
+    assert!(
+        !f.service
+            .overview_history_complete(&Default::default(), "2026-06-01")
+            .unwrap()
+    );
 }
 
 #[test]
@@ -962,7 +979,11 @@ fn an_empty_store_is_incomplete_but_a_lone_local_container_is_complete() {
     let directory = TempDir::new().unwrap();
     let mut service =
         AccountService::open(directory.path(), Arc::new(MemorySecrets::default())).unwrap();
-    assert!(!service.overview_history_complete("2026-06-01").unwrap());
+    assert!(
+        !service
+            .overview_history_complete(&Default::default(), "2026-06-01")
+            .unwrap()
+    );
 
     let db = Connection::open(directory.path().join("mailx.sqlite3")).unwrap();
     db.pragma_update(None, "foreign_keys", true).unwrap();
@@ -975,69 +996,9 @@ fn an_empty_store_is_incomplete_but_a_lone_local_container_is_complete() {
     )
     .unwrap();
     service.set_test_backend(&account, MailBackend::Local);
-    assert!(service.overview_history_complete("2026-06-01").unwrap());
-}
-
-#[test]
-fn fog_category_filled_on_list() {
-    use crate::mail::fog_category::FogCategory;
-
-    let f = setup();
-
-    // A list-unsubscribe message → Reading
-    let list_msg = {
-        let mut r = record(10, "weekly-digest", "news@newsletter.example.com", false);
-        r.classification_hints = crate::mail::fog_category::HINT_LIST_HEADER;
-        r
-    };
-    // A noreply address (no hints needed) → Notifications
-    let noreply_msg = record(11, "verify-email", "noreply@service.com", false);
-    // A personal sender → People
-    let people_msg = record(12, "lunch-plans", "alice@personal.com", false);
-
-    let target = SyncTarget {
-        account_id: f.account_id.clone(),
-        mailbox_source_id: f.source_id.clone(),
-        folder_id: f.inbox_id.clone(),
-        uid_validity: INBOX_GENERATION,
-    };
-    let mut service = f.service;
-    service
-        .store_message_batch(&target, &[list_msg, noreply_msg, people_msg], 3)
-        .unwrap();
-
-    let page = service.list_emails(&inbox_query()).unwrap();
-    let by_subject: std::collections::HashMap<String, _> = page
-        .items
-        .into_iter()
-        .map(|e| (e.subject.clone(), e))
-        .collect();
-
-    assert_eq!(
-        by_subject["weekly-digest"].fog_category,
-        Some(FogCategory::Reading)
-    );
-    assert_eq!(
-        by_subject["verify-email"].fog_category,
-        Some(FogCategory::Notifications)
-    );
-    assert_eq!(
-        by_subject["lunch-plans"].fog_category,
-        Some(FogCategory::People)
-    );
-
-    // Override: move alice to Reading
-    service
-        .set_sender_fog_category("alice@personal.com", FogCategory::Reading)
-        .unwrap();
-    let page = service.list_emails(&inbox_query()).unwrap();
-    let by_subject: std::collections::HashMap<String, _> = page
-        .items
-        .into_iter()
-        .map(|e| (e.subject.clone(), e))
-        .collect();
-    assert_eq!(
-        by_subject["lunch-plans"].fog_category,
-        Some(FogCategory::Reading),
+    assert!(
+        service
+            .overview_history_complete(&Default::default(), "2026-06-01")
+            .unwrap()
     );
 }

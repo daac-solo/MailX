@@ -1,6 +1,6 @@
 // Generated from Rust by `cargo run -p mailx-core --example export_types`. Do not edit.
 
-export type ErrorCode = "validation" | "notFound" | "conflict" | "idempotencyConflict" | "draftLocked" | "senderUnavailable" | "forbidden" | "alreadySending" | "confirmationRequired" | "authoritativeDestroyConfirmationRequired" | "alreadyDeleting" | "alreadyMoving" | "bodyNotCached" | "attachmentTooLarge" | "tooManyAttachments" | "unsupportedImage" | "unsupported" | "oauthNetwork" | "oauthProxy" | "oauthTls" | "oauthRateLimited" | "oauthServerUnavailable" | "oauthTimeout" | "oauthAuthorizationDenied" | "oauthSessionExpired" | "oauthInvalidResponse" | "oauthReauthorizationRequired" | "oauthMailboxRefused" | "oauthUsePersonalEntry" | "oauthUseOrganizationEntry" | "translationNotConfigured" | "translationConsentRequired" | "translationKeyRejected" | "translationQuotaExceeded" | "translationRateLimited" | "translationNetwork" | "translationProxy" | "translationTimeout" | "translationUnavailable" | "translationInvalidResponse" | "translationLanguageUnsupported" | "translationTooLarge" | "translationCancelled" | "aiNotConfigured" | "aiKeyRejected" | "aiQuotaExceeded" | "aiModelNotFound" | "aiRateLimited" | "aiRequestRejected" | "aiUnavailable" | "aiNetwork" | "aiProxy" | "aiTimeout" | "aiInvalidResponse" | "assistantDisabled" | "assistantBusy" | "assistantContextFull" | "storageUnavailable" | "storageIncompatible" | "alreadyOpen" | "secretStoreLocked" | "secretStoreUnavailable" | "secretMissing" | "coreNotReady" | "internal";
+export type ErrorCode = "validation" | "notFound" | "conflict" | "idempotencyConflict" | "draftLocked" | "senderUnavailable" | "forbidden" | "alreadySending" | "confirmationRequired" | "authoritativeDestroyConfirmationRequired" | "alreadyDeleting" | "alreadyMoving" | "bodyNotCached" | "bodyFetchFailed" | "attachmentTooLarge" | "tooManyAttachments" | "unsupportedImage" | "unsupported" | "network" | "proxy" | "tls" | "certificate" | "timeout" | "authentication" | "signInRequired" | "providerPolicy" | "credentialUntrusted" | "credentialMissing" | "protocol" | "folderUnavailable" | "folderAlreadyExists" | "folderRejected" | "oauthNetwork" | "oauthProxy" | "oauthTls" | "oauthRateLimited" | "oauthServerUnavailable" | "oauthTimeout" | "oauthAuthorizationDenied" | "oauthSessionExpired" | "oauthInvalidResponse" | "oauthReauthorizationRequired" | "oauthMailboxRefused" | "oauthUsePersonalEntry" | "oauthUseOrganizationEntry" | "translationNotConfigured" | "translationConsentRequired" | "translationKeyRejected" | "translationQuotaExceeded" | "translationRateLimited" | "translationNetwork" | "translationProxy" | "translationTimeout" | "translationUnavailable" | "translationInvalidResponse" | "translationLanguageUnsupported" | "translationTooLarge" | "translationCancelled" | "aiNotConfigured" | "aiKeyRejected" | "aiQuotaExceeded" | "aiModelNotFound" | "aiRateLimited" | "aiRequestRejected" | "aiUnavailable" | "aiNetwork" | "aiProxy" | "aiTimeout" | "aiInvalidResponse" | "assistantDisabled" | "assistantBusy" | "assistantContextFull" | "syncNotConfigured" | "syncLocked" | "syncPassphraseInvalid" | "syncRecoveryKeyInvalid" | "syncRecoveryKeyVaultMismatch" | "syncVaultIncompatible" | "syncCorruptData" | "syncRemoteConflict" | "syncAuthFailed" | "syncResourceNotFound" | "syncDirectoryMissing" | "syncNetwork" | "syncProxy" | "syncTls" | "syncCertificate" | "syncTimeout" | "syncUnavailable" | "openPgpNoKeys" | "openPgpKeyTooLarge" | "openPgpPassphraseRequired" | "openPgpWrongPassphrase" | "openPgpNoSecretKey" | "openPgpDecryptFailed" | "openPgpLookupFailed" | "openPgpRecipientKeyMissing" | "openPgpSenderKeyMissing" | "storageUnavailable" | "storageIncompatible" | "alreadyOpen" | "secretStoreLocked" | "secretStoreUnavailable" | "secretMissing" | "coreNotReady" | "internal";
 
 export type AppError = { code: ErrorCode, message: string, field: string | null,
 /**
@@ -35,6 +35,8 @@ trustedCertificate?: string, };
 
 export type EwsBackend = "ews";
 
+export type GraphBackend = "graph";
+
 export type LocalBackend = "local";
 
 export type Pop3Backend = "pop3";
@@ -62,6 +64,18 @@ leaveOnServerDays?: number,
  */
 deleteOnServerWhenDeletedLocally: boolean,
 /**
+ * Mark the mail that was already on the server as read once, on the round
+ * that completes this account's first full sync. Mail that arrives later
+ * keeps whatever state the server gave it. Off unless the user asks.
+ */
+markHistoryReadOnFirstSync: boolean,
+/**
+ * When the first complete sync finished, and therefore when the one-time
+ * option above stopped applying. Part of the account's sync history, not
+ * a setting: written by the round and ignored on input.
+ */
+initialSyncCompletedAt?: string,
+/**
  * What the last CAPA probe said about `UIDL`. A probe result, not a
  * setting: written by the sync round and ignored on input. Absent means
  * not probed yet.
@@ -72,7 +86,7 @@ supportsUidl?: boolean,
  */
 supportsTop?: boolean, };
 
-export type MailConnection = { backend: EwsBackend, ews: EwsConnectionConfig, } | { backend: LocalBackend, } | { backend: Pop3Backend, pop3: Pop3Connection,
+export type MailConnection = { backend: EwsBackend, ews: EwsConnectionConfig, } | { backend: GraphBackend, } | { backend: LocalBackend, } | { backend: Pop3Backend, pop3: Pop3Connection,
 /**
  * POP3 accounts may send through an optional SMTP server. Without one
  * the account is receive-only and the outbox never starts.
@@ -142,7 +156,7 @@ useProviderIcon: boolean,
  */
 syncWindow: SyncWindow | null, };
 
-export type ConnectionInput = { emailAddress: string, providerId: string | null, authentication: AuthenticationInput, route: RouteInput, } & ({ backend: EwsBackend, ews: EwsConnectionConfig, } | { backend: LocalBackend, } | { backend: Pop3Backend, pop3: Pop3Connection,
+export type ConnectionInput = { emailAddress: string, providerId: string | null, authentication: AuthenticationInput, route: RouteInput, } & ({ backend: EwsBackend, ews: EwsConnectionConfig, } | { backend: GraphBackend, } | { backend: LocalBackend, } | { backend: Pop3Backend, pop3: Pop3Connection,
 /**
  * POP3 accounts may send through an optional SMTP server. Without one
  * the account is receive-only and the outbox never starts.
@@ -165,7 +179,7 @@ useProviderIcon: boolean,
 /**
  * Optional per-account override of the global history sync window.
  */
-syncWindow: SyncWindow | null, emailAddress: string, providerId: string | null, authentication: AuthenticationInput, route: RouteInput, } & ({ backend: EwsBackend, ews: EwsConnectionConfig, } | { backend: LocalBackend, } | { backend: Pop3Backend, pop3: Pop3Connection,
+syncWindow: SyncWindow | null, emailAddress: string, providerId: string | null, authentication: AuthenticationInput, route: RouteInput, } & ({ backend: EwsBackend, ews: EwsConnectionConfig, } | { backend: GraphBackend, } | { backend: LocalBackend, } | { backend: Pop3Backend, pop3: Pop3Connection,
 /**
  * POP3 accounts may send through an optional SMTP server. Without one
  * the account is receive-only and the outbox never starts.
@@ -179,6 +193,8 @@ export type LocalFolderSourcePolicy = "reject" | "migrateLocalFolders";
 export type UpdateConnectionRequest = { accountId: string, expectedRevision: number, connection: ConnectionInput, confirmAuthoritativeDestroy?: boolean, localFolderSourcePolicy?: LocalFolderSourcePolicy, };
 
 export type UpdateProfileRequest = { accountId: string, profile: AccountProfileInput, };
+
+export type UpdateAccountRouteRequest = { accountId: string, expectedRevision: number, route: RouteInput, };
 
 export type RemoveAccountRequest = { accountId: string, expectedRevision: number, confirmAuthoritativeDestroy?: boolean, };
 
@@ -245,7 +261,7 @@ syncWindow: SyncWindow | null, emailAddress: string, providerId: string | null, 
 /**
  * The initial application default is direct at revision 1.
  */
-defaultRouteRevision: number | null, connectionStatus: ConnectionStatus, createdAt: string, updatedAt: string, } & ({ backend: EwsBackend, ews: EwsConnectionConfig, } | { backend: LocalBackend, } | { backend: Pop3Backend, pop3: Pop3Connection,
+defaultRouteRevision: number | null, connectionStatus: ConnectionStatus, createdAt: string, updatedAt: string, } & ({ backend: EwsBackend, ews: EwsConnectionConfig, } | { backend: GraphBackend, } | { backend: LocalBackend, } | { backend: Pop3Backend, pop3: Pop3Connection,
 /**
  * POP3 accounts may send through an optional SMTP server. Without one
  * the account is receive-only and the outbox never starts.
@@ -301,9 +317,9 @@ export type ProtocolVerification = { status: ConnectionVerificationStatus, stage
  */
 certificate?: CertificateDetails, };
 
-export type AccountConnectionVerification = { accountId: string, revision: number, imap: ProtocolVerification, smtp: ProtocolVerification, ews?: ProtocolVerification, };
+export type AccountConnectionVerification = { accountId: string, revision: number, imap: ProtocolVerification, smtp: ProtocolVerification, ews?: ProtocolVerification, graph?: ProtocolVerification, };
 
-export type DraftConnectionVerification = { verificationId: string, imap: ProtocolVerification, smtp: ProtocolVerification, ews?: ProtocolVerification, };
+export type DraftConnectionVerification = { verificationId: string, imap: ProtocolVerification, smtp: ProtocolVerification, ews?: ProtocolVerification, graph?: ProtocolVerification, };
 
 export type FolderRole = "inbox" | "sent" | "drafts" | "archive" | "junk" | "trash" | "other";
 
@@ -341,7 +357,55 @@ snoozedCount?: number,
 /**
  * Actively snoozed unread messages of this inbox (`None` when 0 or non-inbox).
  */
-snoozedUnreadCount?: number, };
+snoozedUnreadCount?: number,
+/**
+ * `true` when child folders cannot be created under this folder (such as
+ * IMAP `\NoInferiors`, flat servers without a hierarchy delimiter, Trash,
+ * or provider-managed root containers).
+ */
+noInferiors?: boolean,
+/**
+ * `true` when a `FolderRole::Other` folder is provider-managed and must
+ * not be renamed or deleted (for example Gmail's `[Gmail]` container).
+ */
+systemProtected?: boolean,
+/**
+ * `true` when the server marks this folder as a virtual summary view
+ * (`\All`, `\Flagged`, `\Important`), so its unread count must not be
+ * added to parent or account totals or shown as a folder unread badge.
+ */
+virtualSummary?: boolean,
+/**
+ * `true` when the folder is a virtual mirror (`\Flagged`, `\Important`)
+ * skipped during automatic background polling and synced on demand when
+ * opened directly.
+ */
+onDemandSync?: boolean,
+/**
+ * `true` when this folder's effective `role` comes from a user-configured
+ * special-folder override rather than server auto-detection.
+ */
+roleOverridden?: boolean,
+/**
+ * Zero-based position in the sidebar's Pinned section (`None` when not pinned).
+ */
+pinnedPosition?: number,
+/**
+ * Optional custom display label in the sidebar's Pinned section.
+ */
+pinnedAlias?: string,
+/**
+ * `true` when hidden from the sidebar's default folder tree.
+ */
+hidden?: boolean,
+/**
+ * `true` when automatic background sync is paused by the user (still syncs on demand when opened).
+ */
+syncPaused?: boolean,
+/**
+ * Optional zero-based local display order among siblings under the same parent.
+ */
+sortOrder?: number, };
 
 export type MailAddress = { name: string | null, address: string, };
 
@@ -402,7 +466,11 @@ snoozeAwakenedAt?: string,
 /**
  * True while a woken snoozed message still awaits the user's attention (local-only).
  */
-snoozePending?: boolean,
+snoozePending?: boolean, isPriority?: boolean, isBlocked?: boolean, category?: MailCategory, categoryGroup?: CategoryGroup,
+/**
+ * Local user tags attached to this message, ordered by tag `sort_order`.
+ */
+tagIds?: Array<string>,
 /**
  * Plain-text excerpt around a full-text hit in the body or attachment
  * names; `None` when there is no text search or the hit is only in the
@@ -414,17 +482,27 @@ matchSnippet: Array<SnippetSegment> | null,
  * the list (see [`EmailListQuery::group_senders`]); the row itself is
  * that sender's newest message in scope.
  */
-senderGroup: SenderGroup | null,
-/**
- * Fog mode classification: people, reading, or notifications.
- */
-fogCategory?: FogCategory, };
+senderGroup: SenderGroup | null, };
 
 export type SenderGroup = {
 /**
  * Normalized (ASCII lowercase) sender address.
  */
-address: string, total: number, unread: number, };
+address: string,
+/**
+ * Trimmed sender display name when scoped to `(address + senderName)`;
+ * `None` for address-wide rules.
+ */
+senderName?: string,
+/**
+ * Effective display title (`customName` -> rule `senderName` ->
+ * single-sender `from_name`, or `address` when multi-sender).
+ */
+displayName?: string,
+/**
+ * User-defined custom display name for this group, if set.
+ */
+customName?: string, total: number, unread: number, };
 
 export type ContactAggregation = {
 /**
@@ -432,13 +510,118 @@ export type ContactAggregation = {
  */
 address: string,
 /**
- * Display name of the newest visible message from this address.
+ * Display name of the newest visible message matching this rule.
  */
 name: string | null,
 /**
- * Visible messages from this address in every account, outside junk and trash.
+ * Trimmed sender display name when scoped to `(address + senderName)`;
+ * `None` for address-wide rules.
+ */
+senderName?: string,
+/**
+ * User-defined custom display name, if set.
+ */
+customName?: string,
+/**
+ * Effective display title (`customName` -> `senderName` -> single-sender
+ * `name`, or `address` when multi-sender).
+ */
+displayName?: string,
+/**
+ * True when the underlying `address` has multiple distinct non-empty sender names.
+ */
+multiSenderAddress?: boolean,
+/**
+ * Visible messages matching this rule in every account, outside junk and trash.
  */
 messageCount: number, latestReceivedAt: string | null, createdAt: string, };
+
+export type SavedContactAggregation = {
+/**
+ * Normalized (ASCII lowercase) sender address.
+ */
+address: string, senderName?: string, customName?: string, };
+
+export type ContactSenderPreview = {
+/**
+ * Normalized (ASCII lowercase) sender address.
+ */
+address: string,
+/**
+ * Up to five recent distinct non-empty display names seen on this address.
+ */
+distinctSenderNames: Array<string>,
+/**
+ * Total distinct non-empty display names seen on this address (capped at 50).
+ */
+distinctSenderCount: number,
+/**
+ * True when the address has multiple senders, existing sub-sender rules,
+ * or matches a shared notification relay address with an individual sender name.
+ */
+isSharedAddress: boolean,
+/**
+ * Count of existing sub-sender (`address + senderName`) aggregation rules on this address.
+ */
+existingSubRuleCount: number,
+/**
+ * True if an address-wide aggregation rule currently exists on this address.
+ */
+hasAddressRule: boolean, };
+
+export type SenderRuleState = { isPriority: boolean, isBlocked: boolean, categoryOverride?: MailCategory, showInMainList?: boolean, };
+
+export type SenderRule = {
+/**
+ * Normalized (ASCII lowercase) exact sender address.
+ */
+address: string,
+/**
+ * Display name of the newest visible message from this address outside junk and trash.
+ */
+name: string | null, isPriority: boolean, isBlocked: boolean, categoryOverride?: MailCategory, detectedCategory?: MailCategory, showInMainList?: boolean,
+/**
+ * Visible messages from this address in every account outside junk and trash.
+ */
+messageCount: number, latestReceivedAt: string | null, updatedAt: string, };
+
+export type SenderRulesSnapshot = { rules: Array<SenderRule>,
+/**
+ * Normalized (ASCII lowercase) addresses belonging to the user's accounts or aliases.
+ */
+ownAddresses: Array<string>, };
+
+export type MailCategory = "personal" | "notifications" | "newsletters";
+
+export type CategoryGroup = { category: MailCategory, total: number, unread: number,
+/**
+ * Display names (or addresses when unnamed) of up to three most recent distinct senders.
+ */
+senders: Array<string>, };
+
+export type CategoryUnreadCounts = { notifications: number, newsletters: number, };
+
+export type ArchiveInboxCategoryRequest = { category: MailCategory, accountId?: string,
+/**
+ * Omit for all accounts. An empty list matches no accounts.
+ */
+accountIds?: Array<string> | null,
+/**
+ * When true, archive only folded items (excluding main-list passthrough items).
+ */
+focusedOnly?: boolean, };
+
+export type MailTag = { id: string, name: string, color: string, sortOrder: number, unreadCount: number, totalCount: number, createdAt: string, updatedAt: string, };
+
+export type CreateMailTagRequest = { name: string, color: string, };
+
+export type UpdateMailTagRequest = { id: string, name?: string, color?: string, };
+
+export type ReorderMailTagsRequest = { tagIds: Array<string>, };
+
+export type SetEmailTagsRequest = { emailIds: Array<string>, addTagIds: Array<string>, removeTagIds: Array<string>, };
+
+export type SetEmailTagsOutcome = { processedCount: number, changedCount: number, skippedIds: Array<string>, };
 
 export type ContactSuggestion = {
 /**
@@ -452,6 +635,8 @@ name: string | null,
 address: string, };
 
 export type SnippetSegment = { text: string, hit: boolean, };
+
+export type BlockedScope = "exclude" | "only" | "include";
 
 export type EmailListQuery = {
 /**
@@ -485,12 +670,17 @@ keepIds: Array<string>,
 /**
  * Match the local desired star state, including pending server writes.
  */
-starred: boolean | null, hasAttachment: boolean | null,
+starred: boolean | null, priority?: boolean | null, blocked?: BlockedScope | null, category?: MailCategory | null, focusedInbox?: boolean | null, tagId?: string | null, hasAttachment: boolean | null,
 /**
  * Only messages from this sender address (case-insensitive). Local Sent
  * copies match on the account's own address.
  */
 fromAddress: string | null,
+/**
+ * Optional sender display name filter paired with `from_address` (trimmed,
+ * ASCII case-insensitive). Rejected when `from_address` is `None`.
+ */
+fromSenderName?: string | null,
 /**
  * Collapse messages of aggregated senders into one row each. Ignored in
  * a text search and together with `from_address`.
@@ -526,7 +716,11 @@ since: string | null,
  * Day `i` runs to the next start, the last day to now. Omitted or `null`
  * asks for no activity section.
  */
-dayStarts?: Array<string>, };
+dayStarts?: Array<string>,
+/**
+ * Omitted or null includes all accounts. An empty selection includes none.
+ */
+accountIds?: Array<string> | null, };
 
 export type AccountMailCount = { accountId: string, count: number, };
 
@@ -664,6 +858,18 @@ export type MailOverview = { newMail: NewMailOverview,
  */
 starredUnread: number,
 /**
+ * Unread inbox messages from priority senders.
+ */
+priorityUnread?: number,
+/**
+ * Up to six newest unread inbox messages belonging to the Focused Inbox main list.
+ */
+focusedUnread?: Array<EmailSummary>,
+/**
+ * Unread counts of folded non-main-list inbox messages (`notifications`, `newsletters`).
+ */
+categoryUnread?: CategoryUnreadCounts,
+/**
  * Senders with at least three unread messages in the unified inbox
  * (locally archived mail left out), most unread first, then the most
  * recent; at most five.
@@ -702,13 +908,15 @@ export type ConversationPage = { messages: Array<EmailSummary>,
  */
 possiblyIncomplete: boolean, };
 
-export type SelectedEmail = { id: string, accountId: string, folderId: string, isRead: boolean, isStarred: boolean, archived: boolean, localOnly: boolean, snoozed?: boolean, };
+export type SelectedEmail = { id: string, accountId: string, folderId: string, isRead: boolean, isStarred: boolean, archived: boolean, localOnly: boolean, snoozed?: boolean, tagIds?: Array<string>, };
 
 export type EmailSelection = { items: Array<SelectedEmail>, truncated: boolean, };
 
 export type AttachmentSummary = { id: string, filename: string, mimeType: string, size: number, isInline: boolean, };
 
 export type EmailBody = { text: string | null, hasHtml: boolean, truncated: boolean, remoteImagesBlocked: number, };
+
+export type EmailUnsubscribe = { webUrl: string | null, mailtoUrl: string | null, };
 
 export type EmailDetail = { summary: EmailSummary, to: Array<MailAddress>, cc: Array<MailAddress>,
 /**
@@ -718,7 +926,11 @@ receivedAs: string | null, replyTo: Array<MailAddress>,
 /**
  * `None` until `summary.body_state` is `ready`.
  */
-body: EmailBody | null, bodyFailure: BodyFailureCode | null, attachments: Array<AttachmentSummary>, };
+body: EmailBody | null, bodyFailure: BodyFailureCode | null, attachments: Array<AttachmentSummary>,
+/**
+ * Validated `List-Unsubscribe` targets when the message provides one.
+ */
+unsubscribe?: EmailUnsubscribe, };
 
 export type VerificationCodeState = "unchecked" | "ready" | "notFound" | "ambiguous" | "unavailable";
 
@@ -730,7 +942,7 @@ export type VerificationCodeCopyOutcome = { emailId: string, accountId: string, 
 
 export type SyncPhase = "syncing" | "idle" | "failed";
 
-export type SyncFailureCode = "authentication" | "signInRequired" | "providerPolicy" | "credentialUntrusted" | "credentialMissing" | "network" | "proxy" | "tls" | "certificate" | "timeout" | "unsupported" | "protocol" | "flagsIncomplete" | "storage";
+export type SyncFailureCode = "authentication" | "signInRequired" | "providerPolicy" | "credentialUntrusted" | "credentialMissing" | "network" | "proxy" | "tls" | "certificate" | "timeout" | "unsupported" | "protocol" | "folderUnavailable" | "flagsIncomplete" | "storage";
 
 export type SyncFailure = { code: SyncFailureCode, message: string,
 /**
@@ -785,13 +997,13 @@ export type SyncWindow = "days30" | "days90" | "year1" | "all";
 
 export type ThemeMode = "system" | "light" | "dark";
 
-export type FontSize = "small" | "default" | "large";
-
 export type MailTheme = "follow" | "light";
 
 export type WeekStartsOn = "sunday" | "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday";
 
 export type ThreadOrder = "oldestFirst" | "newestFirst";
+
+export type ThreadExpand = "all" | "unreadAndLatest";
 
 export type AppearanceSettings = { theme: ThemeMode,
 /**
@@ -805,7 +1017,19 @@ interfaceFont: string,
 /**
  * `""` or comma-separated font families for message bodies, tried in order.
  */
-mailFont: string, mailTheme: MailTheme, fontSize: FontSize, attachmentDisplay: AttachmentDisplay, listDensity: ListDensity,
+mailFont: string, mailTheme: MailTheme,
+/**
+ * Root interface font size in CSS pixels, `14..=20`.
+ */
+interfaceFontSize: number,
+/**
+ * Base message body font size in CSS pixels, `12..=20`.
+ */
+mailFontSize: number, attachmentDisplay: AttachmentDisplay,
+/**
+ * Where the attachment list sits inside an open message card.
+ */
+attachmentPosition: AttachmentPosition, listDensity: ListDensity,
 /**
  * Draw subtle horizontal dividers between rows in message, draft and outbox lists.
  */
@@ -817,7 +1041,11 @@ showOfflineMarker: boolean, previewLines: PreviewLines, mailboxLabel: MailboxLab
 /**
  * Which end of a conversation shows the newest message.
  */
-threadOrder: ThreadOrder, groupByDate: boolean, weekStartsOn: WeekStartsOn, };
+threadOrder: ThreadOrder,
+/**
+ * Which messages open expanded by default when entering a conversation.
+ */
+threadExpand: ThreadExpand, groupByDate: boolean, weekStartsOn: WeekStartsOn, };
 
 export type SystemFont = { family: string, label: string, };
 
@@ -838,7 +1066,17 @@ export type SecuritySettings = { remoteImages: RemoteImagePolicy,
  * Look sender avatars up on Gravatar, which learns a hash of each sender
  * address. Off by default.
  */
-senderAvatars: boolean, };
+senderAvatars: boolean,
+/**
+ * Lowercased exact sender addresses whose remote images load without asking
+ * when `remote_images` is `Ask`.
+ */
+trustedImageSenders?: Array<string>,
+/**
+ * Lowercased sender domains (without leading `@`) whose remote images load
+ * without asking when `remote_images` is `Ask`.
+ */
+trustedImageDomains?: Array<string>, };
 
 export type ReadingMode = "split" | "single";
 
@@ -880,11 +1118,15 @@ export type LayoutSettingsPatch = { navWidth?: number, navCollapsed?: boolean, l
 
 export type AttachmentDisplay = "full" | "compact" | "hover";
 
+export type AttachmentPosition = "bottom" | "top";
+
 export type ListDensity = "compact" | "default" | "comfortable";
 
 export type PreviewLines = "none" | "one" | "two" | "three";
 
 export type MailboxLabel = "name" | "bar" | "icon";
+
+export type NotificationScope = "all" | "mainList" | "priorityOnly";
 
 export type NotificationSound = "system" | "chime" | "ding" | "droplet" | "bubble" | "marimba" | "sparkle" | "knock" | "chord" | "none";
 
@@ -902,11 +1144,24 @@ whenFocused: boolean, sound: NotificationSound,
  */
 mutedAccounts: Array<string>,
 /**
+ * Lowercased sender addresses whose new mail never notifies.
+ */
+mutedSenders: Array<string>,
+/**
  * Flash the tray icon when new mail arrives while the MailX window is
  * not in front, until the window is opened. Only hosts with a tray that
  * can flash use it (Windows).
  */
-trayFlash: boolean, };
+trayFlash: boolean,
+/**
+ * Only notify for mail from priority senders (still subject to account and
+ * sender mute rules).
+ */
+priorityOnly?: boolean,
+/**
+ * Scope of new-mail notifications (`all`, `mainList`, `priorityOnly`).
+ */
+scope?: NotificationScope, };
 
 export type BadgeSettings = { enabled: boolean,
 /**
@@ -962,6 +1217,8 @@ export type SupportedLocale = "zh-CN" | "en";
 
 export type CloseBehavior = "ask" | "background" | "quit";
 
+export type UpdateSource = "github" | "cnb";
+
 export type StartupView = "inbox" | "now";
 
 export type GeneralSettings = { language: LanguagePreference,
@@ -970,6 +1227,11 @@ export type GeneralSettings = { language: LanguagePreference,
  * exit. Update checks always run; the desktop never restarts by itself.
  */
 autoUpdate: boolean,
+/**
+ * Preferred host for desktop update checks and downloads (`github` by
+ * default, or `cnb` mirror); the other source acts as fallback.
+ */
+updateSource: UpdateSource,
 /**
  * Ask until the user chooses whether closing should keep MailX running.
  * The desktop host applies platform and tray availability constraints.
@@ -1011,9 +1273,42 @@ downloadDirectory: string | null,
  */
 askDownloadLocation: boolean, };
 
+export type DefaultNetworkRoute = { "kind": "system" } | { "kind": "direct" } | { "kind": "custom", proxyKind: ProxyKind, host: string, port: number, username: string, imageProxyDns: boolean, };
+
+export type NetworkSettings = { route: DefaultNetworkRoute, };
+
+export type NetworkProxyPasswordState = { configured: boolean, };
+
+export type NetworkProxySecretScope = "network" | "translation" | "ai" | "e2eeSync";
+
+export type NetworkProxyTestPassword = { "kind": "none" } | { "kind": "stored", scope: NetworkProxySecretScope, } | { "kind": "inline", value: string, };
+
+export type NetworkRouteTestInput = { "kind": "system" } | { "kind": "proxy", proxyKind: ProxyKind, host: string, port: number, username: string, password: NetworkProxyTestPassword, };
+
+export type DetectedSystemProxy = { proxyKind: ProxyKind, host: string, port: number, };
+
+export type NetworkTestStepId = "proxyConnect" | "targetConnect";
+
+export type NetworkTestStepStatus = "passed" | "failed" | "skipped";
+
+export type NetworkTestFailureKind = "dnsFailed" | "connectionRefused" | "timeout" | "authFailed" | "protocolError" | "proxyRejected" | "targetUnreachable" | "tlsFailed" | "connectFailed" | "blockedByPolicy";
+
+export type NetworkTestStepResult = { step: NetworkTestStepId, status: NetworkTestStepStatus, durationMs: number | null, failure: NetworkTestFailureKind | null,
+/**
+ * Numeric HTTP status when an HTTP CONNECT proxy rejected the tunnel (e.g. 407, 502).
+ * Never contains untrusted text or headers from the proxy.
+ */
+httpStatus: number | null, };
+
+export type NetworkRouteTestResult = { ok: boolean, targetHost: string, targetPort: number, checkedSystemProxy: boolean, detectedSystemProxy: DetectedSystemProxy | null, steps: Array<NetworkTestStepResult>, };
+
 export type SwipeAction = "none" | "read" | "archive" | "snooze" | "delete" | "star" | "summary" | "aiTranslate";
 
 export type MailSettings = {
+/**
+ * Fetch small, recently synced inbox messages before they are opened.
+ */
+prefetchInboxBodies: boolean,
 /**
  * Copy newly arrived, unambiguous verification codes to the system clipboard.
  * Independent of notification delivery; never cleans up the email.
@@ -1045,23 +1340,39 @@ swipeRight: SwipeAction,
  */
 autoMarkAsRead: boolean,
 /**
- * Keyword-based notification triage for job-application accounts.
- */
-triage: MailTriageSettings,
-/**
  * Automatically mark unread messages as read when archived locally or moved to Trash.
  */
-markReadOnArchiveOrDelete: boolean, };
+markReadOnArchiveOrDelete: boolean,
+/**
+ * Fold Notifications and Newsletters into summary rows in Inbox views.
+ */
+focusedInbox?: boolean,
+/**
+ * Exclude folded non-main-list categories from Inbox folder unread counts and badge.
+ */
+unreadCountsMainListOnly?: boolean, };
 
-export type TriageCategory = "interview" | "rejection" | "confirmation" | "noise" | "humanFollowup";
+export type MailProfile = { id: string, name: string, color: string, accountIds: string[], defaultSenderAccountId: string | null, };
 
-export type MailTriageSettings = { enabled: boolean, };
+export type ProfilesSettings = { profiles: Array<MailProfile>,
+/**
+ * `None` selects the built-in All Accounts view.
+ */
+activeProfileId: string | null,
+/**
+ * Index zero is Command-1. Empty positions keep their number after deletion.
+ */
+shortcutSlots: (string | null)[], };
 
-export type FogCategory = "people" | "reading" | "notifications";
+export type ProfilesSettingsPatch = { profiles?: Array<MailProfile>,
+/**
+ * Omit to preserve the current selection. Send null to select All Accounts.
+ */
+activeProfileId?: string | null, shortcutSlots?: (string | null)[], };
 
-export type AppSettings = { general: GeneralSettings, mail: MailSettings, appearance: AppearanceSettings, security: SecuritySettings, layout: LayoutSettings, notifications: NotificationSettings, badge: BadgeSettings, compose: ComposeSettings, mcp: McpSettings, translation: TranslationSettings, assistant: AssistantSettings, now: NowSettings, };
+export type AppSettings = { general: GeneralSettings, network: NetworkSettings, mail: MailSettings, appearance: AppearanceSettings, security: SecuritySettings, layout: LayoutSettings, notifications: NotificationSettings, badge: BadgeSettings, compose: ComposeSettings, mcp: McpSettings, translation: TranslationSettings, assistant: AssistantSettings, now: NowSettings, profiles: ProfilesSettings, };
 
-export type SettingsPatch = { general?: GeneralSettings, mail?: MailSettings, appearance?: AppearanceSettings, security?: SecuritySettings, layout?: LayoutSettingsPatch, notifications?: NotificationSettings, badge?: BadgeSettings, compose?: ComposeSettings, translation?: TranslationSettings, assistant?: AssistantSettings, now?: NowSettings, };
+export type SettingsPatch = { general?: GeneralSettings, mail?: MailSettings, appearance?: AppearanceSettings, security?: SecuritySettings, layout?: LayoutSettingsPatch, notifications?: NotificationSettings, badge?: BadgeSettings, compose?: ComposeSettings, translation?: TranslationSettings, assistant?: AssistantSettings, now?: NowSettings, profiles?: ProfilesSettingsPatch, network?: NetworkSettings, };
 
 export type SettingsSnapshot = { settings: AppSettings,
 /**
@@ -1094,13 +1405,20 @@ localOnlyStars: number, };
 
 export type MailChangeSource = "user" | "mcp" | "ai";
 
-export type MailStateChangeKind = "flags" | "archive" | "unarchive" | "undoArchive" | "snooze" | "unsnooze" | "undoSnooze" | "snoozeAwakened";
+export type MailStateChangeKind = "flags" | "archive" | "unarchive" | "undoArchive" | "snooze" | "unsnooze" | "undoSnooze" | "snoozeAwakened" | "senderRule" | "tags";
 
 export type MailStateChanged = { accountIds: Array<string>, emailIds: Array<string>, source: MailChangeSource, kind: MailStateChangeKind, changedCount: number,
 /**
  * A short-lived, one-use capability delivered only to the trusted UI.
  */
 undoToken: string | null, };
+
+export type BodyDownloadProgress = { emailId: string, downloadedBytes: number,
+/**
+ * Total wire bytes expected (`Some` from the IMAP literal declaration or
+ * known `RFC822.SIZE`; `None` only when neither is known).
+ */
+totalBytes: number | null, done: boolean, };
 
 export type MessagesDeleted = { accountId: string, deleted: number, givenBack: number, };
 
@@ -1126,6 +1444,31 @@ export type LocalFolderDeletion = { folderId: string,
  */
 movedMessages: number, trashFolderId: string, };
 
+export type DeleteFolderStrategy = "moveToTrash" | "permanent";
+
+export type FolderDeletion = { folderId: string,
+/**
+ * All deleted folder ids in the subtree, including `folder_id`.
+ */
+deletedFolderIds: Array<string>,
+/**
+ * Messages moved into Trash before removing the folder (0 for permanent
+ * deletion or providers whose folder delete preserves messages).
+ */
+movedMessages: number, trashFolderId: string | null, };
+
+export type FolderEmptyOutcome = { folderId: string, deletedCount: number, };
+
+export type FolderRoleEntry = { role: FolderRole, overrideFolderId: string | null, detectedFolderId: string | null, effectiveFolderId: string | null, };
+
+export type AccountFolderRoles = { accountId: string, roles: Array<FolderRoleEntry>, };
+
+export type FolderPreferencePatch = { folderId: string, pinned?: boolean,
+/**
+ * `Some("")` (or whitespace) clears the alias; non-empty sets a trimmed 1..=120 char alias.
+ */
+pinnedAlias?: string, hidden?: boolean, syncPaused?: boolean, };
+
 export type LocalFolderSave = {
 /**
  * The new messages in the local folder, in input order.
@@ -1142,9 +1485,19 @@ export type MessagesMoved = { accountId: string, moved: number, givenBack: numbe
 
 export type EmailMove = { batchId: string,
 /**
- * RFC 3339, UTC.
+ * RFC 3339, UTC. For a local move this is the moment it was carried out.
  */
 undoUntil: string,
+/**
+ * Whether `undo_move` can still take the move back. False for a move
+ * into a local folder, which happened at once.
+ */
+undoable: boolean,
+/**
+ * How many restored messages the server no longer holds a copy of. They
+ * are back in the inbox on this device only.
+ */
+serverCopiesGone: number,
 /**
  * Ids skipped by a `partial` request, in input order; always empty
  * otherwise.
@@ -1175,7 +1528,7 @@ undoToken: string | null,
  */
 skippedIds: Array<string>, };
 
-export type SnoozeDueItem = { emailId: string, accountId: string, accountName: string, from: MailAddress, subject: string, };
+export type SnoozeDueItem = { emailId: string, accountId: string, accountName: string, from: MailAddress, subject: string, isPriority?: boolean, };
 
 export type SnoozeDue = { count: number, items: Array<SnoozeDueItem>, };
 
@@ -1189,7 +1542,7 @@ code: ErrorCode | null, };
 
 export type FlagBatchOutcome = { results: Array<FlagBatchItem>, };
 
-export type MarkReadScope = { "kind": "folder", folderId: string, } | { "kind": "account", accountId: string, } | { "kind": "archived", accountId: string | null, } | { "kind": "unifiedRole", role: FolderRole, };
+export type MarkReadScope = { "kind": "folder", folderId: string, } | { "kind": "account", accountId: string, } | { "kind": "archived", accountId: string | null, } | { "kind": "unifiedRole", role: FolderRole, } | { "kind": "inboxCategory", category: MailCategory, accountId: string | null, focusedOnly?: boolean, } | { "kind": "tag", tagId: string, };
 
 export type MarkScopeReadOutcome = { changedCount: number, };
 
@@ -1197,7 +1550,7 @@ export type NewMailMessage = { emailId: string, from: MailAddress, subject: stri
 /**
  * RFC 3339 timestamp.
  */
-receivedAt: string, };
+receivedAt: string, isPriority?: boolean, inMainList?: boolean, };
 
 export type NewMail = { accountId: string, accountName: string,
 /**
@@ -1320,7 +1673,12 @@ signature?: DraftSignatureSelection,
  * Optional template override; omitted uses the sending account's default
  * for this kind of draft.
  */
-template?: DraftTemplateSelection, };
+template?: DraftTemplateSelection,
+/**
+ * Optional plain-text excerpt selected by the user; when present on a
+ * `reply` or `replyAll`, quotes only this excerpt instead of the full body.
+ */
+quotedText?: string, };
 
 export type UpdateDraftRequest = { id: string, expectedRevision: number,
 /**
@@ -1485,6 +1843,245 @@ bcc?: Array<string>, };
 
 export type SetDefaultIdentityRequest = { accountId: string, identityId: string | null, };
 
+export type OpenPgpKeySource = { "kind": "armored", text: string, } | { "kind": "file", base64: string, };
+
+export type OpenPgpKeyStatus = "valid" | "expired" | "revoked";
+
+export type OpenPgpUserId = {
+/**
+ * The User ID as written, usually `Name <address>`.
+ */
+value: string, name: string | null,
+/**
+ * Lowercased address, when the User ID has one.
+ */
+email: string | null, primary: boolean, revoked: boolean, };
+
+export type OpenPgpSubkey = { fingerprint: string, keyId: string,
+/**
+ * Display label such as `RSA 4096` or `Curve25519`.
+ */
+algorithm: string, createdAt: string, expiresAt: string | null, status: OpenPgpKeyStatus, canEncrypt: boolean, canSign: boolean, canAuthenticate: boolean, };
+
+export type OpenPgpKeyInfo = {
+/**
+ * Uppercase hex fingerprint of the primary key.
+ */
+fingerprint: string, keyId: string, version: number, algorithm: string, createdAt: string, expiresAt: string | null, status: OpenPgpKeyStatus,
+/**
+ * Primary User ID first.
+ */
+userIds: Array<OpenPgpUserId>, subkeys: Array<OpenPgpSubkey>,
+/**
+ * A usable (unexpired, unrevoked) component can encrypt.
+ */
+canEncrypt: boolean,
+/**
+ * A usable component can sign.
+ */
+canSign: boolean,
+/**
+ * The secret key is stored in MailX.
+ */
+hasSecret: boolean,
+/**
+ * When this key was first imported; `null` in an import preview.
+ */
+importedAt: string | null, };
+
+export type OpenPgpExisting = "none" | "public" | "secret";
+
+export type OpenPgpImportCandidate = { key: OpenPgpKeyInfo,
+/**
+ * The secret key is passphrase protected; importing it needs the passphrase.
+ */
+secretLocked: boolean, existing: OpenPgpExisting, };
+
+export type OpenPgpImportPreview = { candidates: Array<OpenPgpImportCandidate>,
+/**
+ * Keys in the data that MailX cannot use (no valid self-signed User ID,
+ * unsupported algorithm or damaged packets).
+ */
+skipped: number, };
+
+export type ImportOpenPgpKeysRequest = { source: OpenPgpKeySource,
+/**
+ * Fingerprints from the preview the user chose to import.
+ */
+fingerprints: Array<string>,
+/**
+ * Unlocks protected secret keys. MailX then protects them with its own
+ * passphrase in the system secret store; this one is not kept.
+ */
+passphrase: string | null, };
+
+export type OpenPgpImportChange = "added" | "updated" | "unchanged";
+
+export type OpenPgpImportOutcome = { fingerprint: string, change: OpenPgpImportChange,
+/**
+ * This import added the secret key.
+ */
+secretAdded: boolean, };
+
+export type OpenPgpImportResult = { outcomes: Array<OpenPgpImportOutcome>, state: OpenPgpState, };
+
+export type OpenPgpSenderKey = { address: string, fingerprint: string,
+/**
+ * New messages from this address start with encryption on.
+ */
+encryptByDefault: boolean,
+/**
+ * New messages from this address start with signing on.
+ */
+signByDefault: boolean, };
+
+export type OpenPgpState = {
+/**
+ * Keys with a secret key first, then by primary User ID.
+ */
+keys: Array<OpenPgpKeyInfo>,
+/**
+ * The user's own sending addresses (lowercased, wildcards excluded).
+ */
+ownAddresses: Array<string>, senderKeys: Array<OpenPgpSenderKey>, };
+
+export type DeleteOpenPgpKeyRequest = { fingerprint: string,
+/**
+ * Required to delete a key whose secret key is stored: without a backup
+ * the user can no longer read mail encrypted to it.
+ */
+confirmSecret: boolean, };
+
+export type SetOpenPgpSenderKeyRequest = { address: string,
+/**
+ * `null` turns OpenPGP off for the address.
+ */
+fingerprint: string | null, };
+
+export type OpenPgpEncryptionKind = "pgpMime" | "inline";
+
+export type OpenPgpSignatureStatus = { "kind": "unsigned" } | { "kind": "verified", fingerprint: string,
+/**
+ * The signing key's primary User ID.
+ */
+signer: string | null, keyStatus: OpenPgpKeyStatus,
+/**
+ * Addresses in the signing key's valid User IDs.
+ */
+signerAddresses: Array<string>,
+/**
+ * One of `signer_addresses` is the message's `From` address. When not,
+ * the content is intact but the sender is not who the key says.
+ */
+matchesSender: boolean, } | { "kind": "unknownKey", keyId: string | null, } | { "kind": "invalid", fingerprint: string | null, };
+
+export type OpenPgpDecryptedAttachment = {
+/**
+ * Pass to `openpgp_save_attachment` (via the attachment save command).
+ */
+index: number, fileName: string, mimeType: string, size: number, };
+
+export type OpenPgpDecryptedMessage = { encryption: OpenPgpEncryptionKind,
+/**
+ * Fingerprint of the stored key that decrypted it.
+ */
+decryptedWith: string,
+/**
+ * The protected subject inside the encryption, when there is one.
+ */
+subject: string | null,
+/**
+ * The decrypted content as plain text; HTML is converted to text.
+ */
+text: string,
+/**
+ * The decrypted content has an HTML body: the reader shows it in the
+ * isolated body view (`openpgp_prepare_body`) and falls back to `text`.
+ */
+hasHtml: boolean,
+/**
+ * Inline PGP only: the message also has text outside the encrypted
+ * block. It is not protected, so it is left out of `text`.
+ */
+hasUnencryptedText: boolean, truncated: boolean, attachments: Array<OpenPgpDecryptedAttachment>, signature: OpenPgpSignatureStatus, };
+
+export type OpenPgpMessageResult = { "status": "notEncrypted" } | { "status": "signed", signature: OpenPgpSignatureStatus, } | { "status": "noSecretKey", encryption: OpenPgpEncryptionKind,
+/**
+ * Key IDs (or fingerprints) the message is encrypted to.
+ */
+recipientKeyIds: Array<string>, } | { "status": "decrypted", message: OpenPgpDecryptedMessage, };
+
+export type OpenPgpKeyAlgorithm = "curve25519" | "rsa3072" | "rsa4096";
+
+export type GenerateOpenPgpKeyRequest = { address: string,
+/**
+ * Display name in the User ID; empty means the address only.
+ */
+name: string, algorithm: OpenPgpKeyAlgorithm,
+/**
+ * Days until the key expires; `null` never expires.
+ */
+expiresInDays: number | null, };
+
+export type OpenPgpGenerateResult = { fingerprint: string, state: OpenPgpState, };
+
+export type SetOpenPgpExpiryRequest = { fingerprint: string,
+/**
+ * Days from now; `null` never expires.
+ */
+expiresInDays: number | null, };
+
+export type OpenPgpRevocationReason = "noReason" | "superseded" | "compromised" | "retired";
+
+export type RevokeOpenPgpKeyRequest = { fingerprint: string, reason: OpenPgpRevocationReason,
+/**
+ * Must be `true`: revocation is permanent.
+ */
+confirm: boolean, };
+
+export type ExportOpenPgpSecretKeyRequest = { fingerprint: string, passphrase: string, };
+
+export type LookupOpenPgpKeyRequest = { accountId: string, address: string, };
+
+export type OpenPgpLookupSource = "wkd" | "keysOpenpgpOrg";
+
+export type OpenPgpLookupResult = { "status": "notFound" } | { "status": "found", source: OpenPgpLookupSource, armored: string, preview: OpenPgpImportPreview, };
+
+export type OpenPgpSendOptions = {
+/**
+ * Encrypt to every recipient and to the sender; sending fails when any
+ * recipient has no usable public key, never falling back to plain text.
+ */
+encrypt: boolean,
+/**
+ * Sign with the sending address's personal key.
+ */
+sign: boolean, };
+
+export type OpenPgpComposeStatusRequest = {
+/**
+ * The sending address; `null` means the account's primary address.
+ */
+accountId: string, senderAddress: string | null, recipients: Array<string>, };
+
+export type OpenPgpRecipientKey = { address: string,
+/**
+ * The key mail would be encrypted to; `null` when none is usable.
+ */
+fingerprint: string | null, };
+
+export type OpenPgpComposeStatus = {
+/**
+ * The sending address's personal key, when it has a usable one.
+ */
+senderKey: string | null,
+/**
+ * Defaults for new messages from this address.
+ */
+encryptByDefault: boolean, signByDefault: boolean, recipients: Array<OpenPgpRecipientKey>, };
+
+export type SetOpenPgpSenderDefaultsRequest = { address: string, encryptByDefault: boolean, signByDefault: boolean, };
+
 export type TemplateImage = { id: string, fileName: string, mediaType: string, size: number, contentId: string, };
 
 export type TemplateAttachment = { id: string, fileName: string, mediaType: string, size: number, };
@@ -1639,7 +2236,12 @@ export type QueueSendRequest = { draftId: string, expectedRevision: number, clie
 /**
  * Optional RFC 3339 future timestamp for scheduled sending.
  */
-scheduledAt?: string, };
+scheduledAt?: string,
+/**
+ * Sign and/or encrypt with OpenPGP (docs/architecture/openpgp.md).
+ * Absent sends the message as composed.
+ */
+openpgp?: OpenPgpSendOptions, };
 
 export type ResolveUnknownRequest = { id: string, resolution: UnknownResolution, clientMutationId: string, };
 
@@ -1656,7 +2258,11 @@ export type DraftChanged = { draftId: string, accountId: string, change: DraftCh
 
 export type TranslationProviderId = "deepl" | "microsoft" | "google" | "microsoftFree" | "googleFree" | "ai";
 
-export type ServiceRoute = { "kind": "direct" } | { "kind": "proxy", proxyKind: ProxyKind, host: string, port: number, username: string, };
+export type TranslationComparisonLayout = "inline" | "stacked";
+
+export type TranslationComparisonStyle = "quote" | "dashed" | "tint" | "plain";
+
+export type ServiceRoute = { "kind": "inherit" } | { "kind": "direct" } | { "kind": "proxy", proxyKind: ProxyKind, host: string, port: number, username: string, };
 
 export type AiConsent = { connectionId: string, baseUrl: string, };
 
@@ -1688,7 +2294,15 @@ alwaysTranslate: Array<string>,
 /**
  * Translate folded quoted text too.
  */
-includeQuotes: boolean, consentedProvider: TranslationProviderId | null,
+includeQuotes: boolean,
+/**
+ * Arrangement used when the reader opens original-vs-translation comparison.
+ */
+comparisonLayout: TranslationComparisonLayout,
+/**
+ * Visual style applied to translated text while comparison mode is active.
+ */
+comparisonStyle: TranslationComparisonStyle, consentedProvider: TranslationProviderId | null,
 /**
  * With `consented_provider = ai`: which connection the agreement covers.
  */
@@ -1724,6 +2338,30 @@ export type TranslationCacheStats = { count: number, bytes: number, };
 
 export type AiProtocol = "openaiCompatible" | "anthropic";
 
+export type AiThinkingOverride = { "mode": "unsupported" } | { "mode": "toggle" } | { "mode": "effort", levels?: Array<ThinkingLevel>, } | { "mode": "budget", minBudget: number, maxBudget?: number, };
+
+export type AiModelConfig = { id: string,
+/**
+ * Custom display name; `None` uses the provider/catalog name, else `id`.
+ */
+name?: string,
+/**
+ * Custom context window override in tokens (`1024..=10_000_000`).
+ */
+contextLength?: number,
+/**
+ * Custom max output tokens override (`256..=1_000_000`).
+ */
+outputLength?: number,
+/**
+ * Custom tool-calling capability override (`None` = auto).
+ */
+toolCall?: boolean,
+/**
+ * Custom thinking capability override (`None` = auto).
+ */
+thinking?: AiThinkingOverride, };
+
 export type AiConnection = {
 /**
  * Generated by the core.
@@ -1740,7 +2378,15 @@ baseUrl: string,
 /**
  * Goes through the AI proxy when one is set; otherwise connects directly.
  */
-useProxy: boolean, };
+useProxy: boolean,
+/**
+ * Names of custom HTTP headers whose values are kept in `SecretStore`.
+ */
+headerNames?: Array<string>,
+/**
+ * User-added custom models and per-model parameter overrides.
+ */
+models?: Array<AiModelConfig>, };
 
 export type ThinkingLevel = "default" | "none" | "enabled" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | { "budget": number };
 
@@ -1766,7 +2412,21 @@ translationModel: AiModelRef | null,
  */
 route: ServiceRoute, };
 
+export type AiHeaderInput = { name: string, value: string | null, };
+
 export type AiConnectionState = { hasKey: boolean,
+/**
+ * Number of models in the local `/models` cache (`None` when never fetched or unsupported).
+ */
+cachedModelCount?: number,
+/**
+ * RFC 3339 timestamp of the last `/models` fetch (`None` when never fetched).
+ */
+modelsFetchedAt?: string,
+/**
+ * `Some(true)` when the last `/models` fetch returned 404/405.
+ */
+modelsUnsupported?: boolean,
 /**
  * Generated by the core.
  */
@@ -1782,11 +2442,19 @@ baseUrl: string,
 /**
  * Goes through the AI proxy when one is set; otherwise connects directly.
  */
-useProxy: boolean, };
+useProxy: boolean,
+/**
+ * Names of custom HTTP headers whose values are kept in `SecretStore`.
+ */
+headerNames?: Array<string>,
+/**
+ * User-added custom models and per-model parameter overrides.
+ */
+models?: Array<AiModelConfig>, };
 
 export type AiState = { connections: Array<AiConnectionState>, defaultModel: AiModelRef | null, translationModel: AiModelRef | null, route: ServiceRoute, proxyPasswordSet: boolean, };
 
-export type SaveAiConnection = { id: string | null, providerId: string, name: string, protocol: AiProtocol, baseUrl: string, useProxy: boolean, apiKey: string | null, verify: boolean, };
+export type SaveAiConnection = { id: string | null, providerId: string, name: string, protocol: AiProtocol, baseUrl: string, useProxy: boolean, apiKey: string | null, headers?: Array<AiHeaderInput>, verify: boolean, };
 
 export type SavedAiConnection = { state: AiState,
 /**
@@ -1797,6 +2465,10 @@ connectionId: string,
  * The provider's models when `verify` was set and listing is supported.
  */
 models: Array<AiModel> | null, };
+
+export type SaveAiModel = { connectionId: string, model: AiModelConfig, };
+
+export type RemoveAiModel = { connectionId: string, modelId: string, };
 
 export type AiCatalogProvider = { id: string, name: string, protocol: AiProtocol, baseUrl: string, builtIn: boolean,
 /**
@@ -1824,7 +2496,7 @@ stale: boolean,
  */
 refreshError: ErrorCode | null, };
 
-export type AiModelSource = "provider" | "catalog";
+export type AiModelSource = "provider" | "catalog" | "local" | "custom";
 
 export type AiModel = { reasoning?: ModelThinking, id: string, name: string, contextLength: number | null, outputLength: number | null,
 /**
@@ -1843,6 +2515,8 @@ export type AiProviderIcon = { mimeType: "image/svg+xml",
  * Base64 of the SVG text.
  */
 data: string, };
+
+export type AssistantPurpose = "chat" | "summary";
 
 export type AssistantMode = "direct" | "ask";
 
@@ -1888,6 +2562,10 @@ promptDismissed: boolean, };
 
 export type AssistantSettings = { reasoning?: { [key in string]?: ThinkingLevel },
 /**
+ * Per-model thinking level for summaries, action items and compose assist.
+ */
+summaryReasoning?: { [key in string]?: ThinkingLevel },
+/**
  * Off: no run starts, whatever asks for it.
  */
 enabled: boolean,
@@ -1896,9 +2574,18 @@ enabled: boolean,
  */
 model: AiModelRef | null,
 /**
+ * Model for summaries, Now summary, action items and compose assist;
+ * `None` follows `assistant.model`, else `ai.defaultModel`.
+ */
+summaryModel?: AiModelRef,
+/**
  * The connection and base URL the user agreed to send mail content to.
  */
 consented: AiConsent | null,
+/**
+ * Consent for `summary_model` when it uses a different connection from `model`.
+ */
+summaryConsented?: AiConsent,
 /**
  * Account ids the assistant cannot see.
  */
@@ -1980,7 +2667,7 @@ export type CachedEmailActionItems = { items: Array<DetectedActionItem>,
  */
 updatedAt: string, };
 
-export type UiArea = "app" | "readingPane" | "summary" | "actionItems" | "verificationCode" | "translation" | "imageStatus" | "providerHelp" | "assistant";
+export type UiArea = "app" | "readingPane" | "summary" | "actionItems" | "verificationCode" | "translation" | "imageStatus" | "providerHelp" | "assistant" | "contactCard" | "e2eeSync" | "openPgp";
 
 export type StartRun = { kind: RunKind, };
 
@@ -2071,9 +2758,11 @@ export type FinishedReason = "stop" | "limit" | "length";
 
 export type ToolStatus = "running" | "done" | "failed" | "denied";
 
-export type ToolUndo = { "type": "archive", token: string, } | { "type": "flags", restore: Array<FlagRestore>, };
+export type ToolUndo = { "type": "archive", token: string, } | { "type": "flags", restore: Array<FlagRestore>, } | { "type": "tags", restore: Array<TagRestore>, };
 
 export type FlagRestore = { emailId: string, isRead: boolean | null, isStarred: boolean | null, };
+
+export type TagRestore = { emailId: string, addTagIds: Array<string>, removeTagIds: Array<string>, };
 
 export type ConfirmAction = "send" | "cancelSend" | "organize" | "aiDraft" | "userDraft";
 
@@ -2081,7 +2770,7 @@ export type ConfirmWarning = "newRecipient" | "notInConversation" | "hasAttachme
 
 export type ConfirmAttachment = { fileName: string, size: number, };
 
-export type OrganizeChange = { "type": "archive" } | { "type": "unarchive" } | { "type": "flags", isRead: boolean | null, isStarred: boolean | null, } | { "type": "refresh" };
+export type OrganizeChange = { "type": "archive" } | { "type": "unarchive" } | { "type": "flags", isRead: boolean | null, isStarred: boolean | null, } | { "type": "tags", add: Array<string>, remove: Array<string>, } | { "type": "refresh" };
 
 export type ConfirmDraftChange = { "type": "create" } | { "type": "update", fields: Array<string>, } | { "type": "delete" } | { "type": "attachmentAdded", fileName: string, } | { "type": "attachmentRemoved", fileName: string, };
 
@@ -2247,3 +2936,68 @@ export type ConversationDetail = { id: string, title: string, createdAt: string,
 export type ConversationChange = "saved" | "deleted" | "cleared";
 
 export type ConversationsChanged = { conversationId: string | null, change: ConversationChange, };
+
+export type E2eeSyncCategories = { accounts: boolean,
+/**
+ * Explicitly opt-in: syncs non-OAuth passwords and API keys as separate records.
+ */
+secrets: boolean, composeAssets: boolean, organize: boolean, preferences: boolean,
+/**
+ * Explicitly opt-in: syncs global default network route and per-feature/account
+ * proxy routes. Never syncs Sync & Backup's own transport route.
+ */
+networkRoutes: boolean, };
+
+export type E2eeBackendKind = "webdav" | "s3" | "githubGist" | "gitee" | "gitea" | "gitlab" | "cnb";
+
+export type E2eeDocumentSource = "cloudSync" | "manualBackup" | "safetySnapshot";
+
+export type E2eeBackendConfigInput = { "kind": "webdav", url: string, remotePath: string, username: string, password: SecretUpdate, allowInsecureHttp: boolean, trustedCertificate: string | null, } | { "kind": "s3", endpoint: string, region: string, bucket: string, prefix: string, accessKeyId: string, secretAccessKey: SecretUpdate, pathStyle: boolean, allowInsecureHttp: boolean, trustedCertificate: string | null, } | { "kind": "githubGist", gistId: string, filename: string, apiUrl: string, token: SecretUpdate, allowInsecureHttp: boolean, trustedCertificate: string | null, } | { "kind": "gitee", gistId: string, filename: string, apiUrl: string, token: SecretUpdate, allowInsecureHttp: boolean, trustedCertificate: string | null, } | { "kind": "gitea", serverUrl: string, repo: string, filePath: string, token: SecretUpdate, allowInsecureHttp: boolean, trustedCertificate: string | null, } | { "kind": "gitlab", serverUrl: string, repo: string, filePath: string, token: SecretUpdate, allowInsecureHttp: boolean, trustedCertificate: string | null, } | { "kind": "cnb", serverUrl: string, repo: string, filePath: string, token: SecretUpdate, allowInsecureHttp: boolean, trustedCertificate: string | null, };
+
+export type E2eeBackendSummary = { "kind": "webdav", url: string, remotePath: string, username: string, credentialConfigured: boolean, allowInsecureHttp: boolean, trustedCertificate: string | null, } | { "kind": "s3", endpoint: string, region: string, bucket: string, prefix: string, accessKeyId: string, credentialConfigured: boolean, pathStyle: boolean, allowInsecureHttp: boolean, trustedCertificate: string | null, } | { "kind": "githubGist", gistId: string, filename: string, apiUrl: string, credentialConfigured: boolean, allowInsecureHttp: boolean, trustedCertificate: string | null, } | { "kind": "gitee", gistId: string, filename: string, apiUrl: string, credentialConfigured: boolean, allowInsecureHttp: boolean, trustedCertificate: string | null, } | { "kind": "gitea", serverUrl: string, repo: string, filePath: string, credentialConfigured: boolean, allowInsecureHttp: boolean, trustedCertificate: string | null, } | { "kind": "gitlab", serverUrl: string, repo: string, filePath: string, credentialConfigured: boolean, allowInsecureHttp: boolean, trustedCertificate: string | null, } | { "kind": "cnb", serverUrl: string, repo: string, filePath: string, credentialConfigured: boolean, allowInsecureHttp: boolean, trustedCertificate: string | null, };
+
+export type E2eeSyncConfigInput = { backend: E2eeBackendConfigInput | null, categories: E2eeSyncCategories, autoSync: boolean, route: ServiceRoute, routePassword: SecretUpdate, };
+
+export type E2eeConnectionTestInput = { backend: E2eeBackendConfigInput, route: ServiceRoute, routePassword: SecretUpdate, };
+
+export type E2eeConnectionTestResult = { reachable: boolean, remoteVaultExists: boolean, remoteVaultId: string | null, remoteFormatVersion?: number, remoteAppVersion: string | null, remoteUpdatedAtMs?: number, remoteIncompatibleFormat: boolean, certificateRejected: CertificateDetails | null, error: AppError | null, };
+
+export type E2eeMergeStrategy = "merge" | "preferRemote" | "preferLocal";
+
+export type E2eeSetupOrUnlockRequest = { passphrase: string, confirmMerge: E2eeMergeStrategy | null, };
+
+export type E2eeMergePreview = { vaultId: string, formatVersion: number, appVersion: string | null, sourceKind: E2eeDocumentSource | null, createdAtMs?: number, updatedAtMs: number, updatedByDevice: string, remoteAccountCount: number, remoteSignatureCount: number, remoteTemplateCount: number, remoteTagCount: number, remoteRuleCount: number, hasRemotePreferences: boolean, hasRemoteSecrets: boolean, passthroughRecordCount: number, duplicateAccountEmails: Array<string>, staleDeviceWarning: boolean, };
+
+export type E2eeSetupOrUnlockOutcome = { "state": "ready", status: E2eeSyncStatus, createdNewVault: boolean, recoveryKey?: E2eeRecoveryKey, } | { "state": "needsMergeConfirmation", preview: E2eeMergePreview, };
+
+export type E2eeChangePassphraseRequest = { currentPassphrase?: string, newPassphrase: string, };
+
+export type E2eeRecoveryKeyRequest = { passphrase: string, };
+
+export type E2eeRecoveryKey = { words: Array<string>, };
+
+export type E2eeResetPassphraseRequest = { recoveryKey: string, newPassphrase: string, };
+
+export type E2eeSyncPhase = "unconfigured" | "locked" | "idle" | "debouncing" | "syncing" | "error";
+
+export type E2eeSyncStatus = { phase: E2eeSyncPhase, autoSync: boolean, categories: E2eeSyncCategories, backend: E2eeBackendSummary | null, route: ServiceRoute, routePasswordConfigured: boolean, deviceId: string | null, vaultId: string | null, remoteAppVersion: string | null, remoteUpdatedByDevice: string | null, remoteUpdatedAtMs?: number, pendingChanges: number, lastSyncAt: string | null, lastError: AppError | null, accountsNeedingOauth: Array<string>, accountsNeedingSecurityConfirmation: Array<string>, skippedAttachmentsCount: number, };
+
+export type E2eeBackupExportRequest = { passphrase: string, includeSecrets: boolean, };
+
+export type E2eePickedBackup = { backupToken: string, fileName: string, sizeBytes: number, };
+
+export type E2eeBackupPreviewRequest = { backupToken: string,
+/**
+ * The sync passphrase of the archive, when the user still has it.
+ */
+passphrase?: string,
+/**
+ * The archive's recovery phrase; exactly one of the two unlocks it.
+ */
+recoveryKey?: string, };
+
+export type E2eeBackupImportRequest = { backupToken: string, passphrase?: string, recoveryKey?: string, strategy: E2eeMergeStrategy, };
+
+export type E2eeBackupImportOutcome = { appliedRecords: number, accountsNeedingOauth: Array<string>, accountsNeedingSecurityConfirmation: Array<string>, };
+
+export type E2eeSyncChanged = { status: E2eeSyncStatus, appliedRecords: number, settingsRevision?: number, };

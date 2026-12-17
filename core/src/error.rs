@@ -29,12 +29,30 @@ pub enum ErrorCode {
     AlreadyMoving,
     /// The message body is not downloaded yet; fetch it, then retry.
     BodyNotCached,
+    /// A network or protocol failure prevented a complete message body fetch.
+    BodyFetchFailed,
     /// The draft's attachments would exceed the total size allowed.
     AttachmentTooLarge,
     /// The draft already carries as many attachments as allowed.
     TooManyAttachments,
     UnsupportedImage,
     Unsupported,
+    Network,
+    Proxy,
+    Tls,
+    Certificate,
+    Timeout,
+    Authentication,
+    SignInRequired,
+    ProviderPolicy,
+    CredentialUntrusted,
+    CredentialMissing,
+    Protocol,
+    FolderUnavailable,
+    /// A folder with the same name already exists under the same parent.
+    FolderAlreadyExists,
+    /// The mail server refused the requested folder operation.
+    FolderRejected,
     #[serde(rename = "oauthNetwork")]
     OAuthNetwork,
     #[serde(rename = "oauthProxy")]
@@ -103,6 +121,58 @@ pub enum ErrorCode {
     AssistantBusy,
     /// The conversation is too long for the model; start a new one.
     AssistantContextFull,
+    /// E2EE sync backend is not configured yet.
+    SyncNotConfigured,
+    /// E2EE sync vault is locked and needs its sync passphrase.
+    SyncLocked,
+    /// Sync passphrase failed to unwrap the vault key.
+    SyncPassphraseInvalid,
+    /// The recovery phrase is malformed, or belongs to a different vault.
+    SyncRecoveryKeyInvalid,
+    /// The recovery phrase is for another vault than the one this device holds.
+    SyncRecoveryKeyVaultMismatch,
+    /// Remote vault or backup uses a newer format version than this build supports.
+    SyncVaultIncompatible,
+    /// Remote vault or backup failed authenticated decryption or MAC verification.
+    SyncCorruptData,
+    /// Concurrent remote modification (HTTP 412).
+    SyncRemoteConflict,
+    /// Sync backend rejected authentication (401/403).
+    SyncAuthFailed,
+    /// Target sync repository, bucket, or snippet was not found (or token lacks access).
+    SyncResourceNotFound,
+    /// Target sync parent folder does not exist and server refused automatic creation (e.g. WebDAV MKCOL 409).
+    SyncDirectoryMissing,
+    /// Network failure reaching the sync backend.
+    SyncNetwork,
+    /// Proxy failure reaching the sync backend (never falls back to direct).
+    SyncProxy,
+    /// TLS failure reaching the sync backend.
+    SyncTls,
+    /// Sync backend presented an untrusted TLS certificate.
+    SyncCertificate,
+    /// Sync backend request timed out.
+    SyncTimeout,
+    /// Sync backend is temporarily unavailable or over quota.
+    SyncUnavailable,
+    /// No usable OpenPGP key was found in the data.
+    OpenPgpNoKeys,
+    /// The key data is larger than the importer accepts.
+    OpenPgpKeyTooLarge,
+    /// A secret key is protected and no passphrase was given.
+    OpenPgpPassphraseRequired,
+    /// The passphrase does not unlock the secret key.
+    OpenPgpWrongPassphrase,
+    /// No stored secret key can decrypt the message.
+    OpenPgpNoSecretKey,
+    /// The encrypted message is damaged, unsupported or lacks integrity protection.
+    OpenPgpDecryptFailed,
+    /// The online key lookup could not reach any key directory.
+    OpenPgpLookupFailed,
+    /// Some recipient has no usable public key, so the message cannot be encrypted.
+    OpenPgpRecipientKeyMissing,
+    /// The sending address has no usable personal key to sign or encrypt with.
+    OpenPgpSenderKeyMissing,
     StorageUnavailable,
     StorageIncompatible,
     AlreadyOpen,
@@ -144,10 +214,31 @@ impl AppError {
             ErrorCode::AlreadyDeleting => "已开始删除，无法撤销。",
             ErrorCode::AlreadyMoving => "已开始移动，无法撤销。",
             ErrorCode::BodyNotCached => "邮件正文尚未下载，请先打开这封邮件。",
+            ErrorCode::BodyFetchFailed => "无法下载完整邮件正文，请检查网络后重试。",
             ErrorCode::AttachmentTooLarge => "附件总大小超过上限。",
             ErrorCode::TooManyAttachments => "附件数量已达上限。",
-            ErrorCode::UnsupportedImage => "不支持该图片，仅支持 PNG、JPEG、GIF 和 WebP 静态图片。",
+            ErrorCode::UnsupportedImage => {
+                "不支持该图片，仅支持 PNG（含 APNG）、JPEG、GIF、WebP、AVIF、BMP 和 ICO 图片。"
+            }
             ErrorCode::Unsupported => "当前版本尚不支持此认证方式。",
+            ErrorCode::Network => "网络连接失败，请稍后重试。",
+            ErrorCode::Proxy => "代理连接失败，请检查代理设置。",
+            ErrorCode::Tls => "无法建立安全连接，请检查服务器的加密配置。",
+            ErrorCode::Certificate => {
+                "邮件服务器的证书无法验证，请到账号设置里验证连接，查看证书后决定是否信任。"
+            }
+            ErrorCode::Timeout => "连接超时，请稍后重试。",
+            ErrorCode::Authentication => "邮箱服务器拒绝了账号登录，请检查密码或授权码。",
+            ErrorCode::SignInRequired => "邮箱登录已过期，请在账号设置中重新登录。",
+            ErrorCode::ProviderPolicy => {
+                "邮箱服务商的安全策略阻止了连接。请先查看官网安全提示，处理后手动重试。"
+            }
+            ErrorCode::CredentialUntrusted => "账号凭证需要重新确认，请在账号设置中处理。",
+            ErrorCode::CredentialMissing => "没有找到账号凭证，请在账号设置中重新输入。",
+            ErrorCode::Protocol => "邮箱服务器返回了无法识别的回复。",
+            ErrorCode::FolderUnavailable => "邮箱服务器拒绝访问此文件夹。",
+            ErrorCode::FolderAlreadyExists => "同一位置已有同名文件夹。",
+            ErrorCode::FolderRejected => "邮箱服务器拒绝了这次文件夹操作。",
             ErrorCode::OAuthProxy => "无法通过你设置的代理连接邮箱服务商，请检查代理设置。",
             ErrorCode::OAuthTls => "无法与邮箱服务商建立安全连接，请检查网络后重试。",
             ErrorCode::OAuthRateLimited => "尝试次数过多，请稍等几分钟再试。",
@@ -161,7 +252,7 @@ impl AppError {
             ErrorCode::OAuthInvalidResponse => "登录没有完成，请重新登录。",
             ErrorCode::OAuthReauthorizationRequired => "邮箱登录已过期，请重新登录。",
             ErrorCode::OAuthMailboxRefused => {
-                "无法用这个微软账号打开该邮箱。请检查邮箱地址。Outlook.com 请确认已在 Outlook 设置中开启 IMAP；工作或学校邮箱可能需要管理员允许 IMAP。"
+                "无法用这个微软账号打开该邮箱。请检查邮箱地址（非微软后缀注册的账号请填写其 @outlook.com / @hotmail.com / @live.com 别名）。Outlook.com 请确认已在网页版开启 IMAP，并在 account.live.com/activity 确认登录未被拦截；使用代理时请确认节点放行 993 端口；工作或学校邮箱可能需要管理员允许 IMAP。"
             }
             ErrorCode::OAuthUsePersonalEntry => "这是个人微软账号，请改用“Outlook”入口添加。",
             ErrorCode::OAuthUseOrganizationEntry => {
@@ -198,8 +289,52 @@ impl AppError {
             ErrorCode::AssistantDisabled => "助手已关闭，可以在设置里重新打开。",
             ErrorCode::AssistantBusy => "助手正忙，请等当前任务结束后再试。",
             ErrorCode::AssistantContextFull => "这段对话太长了，请新开一个对话。",
+            ErrorCode::SyncNotConfigured => "还没有配置同步后端，请先在同步与备份设置中填写。",
+            ErrorCode::SyncLocked => "同步保险库尚未解锁，请输入同步口令。",
+            ErrorCode::SyncPassphraseInvalid => "同步口令不正确，无法解密远端或备份数据。",
+            ErrorCode::SyncRecoveryKeyInvalid => {
+                "恢复密钥不正确，请核对这 24 个词；它只能用于生成时对应的那个同步库。"
+            }
+            ErrorCode::SyncRecoveryKeyVaultMismatch => {
+                "这段恢复密钥属于另一个同步库。本机已绑定其他同步库或已有本地数据，请先断开同步，再用同步密码加入该库后重设密码。"
+            }
+            ErrorCode::SyncVaultIncompatible => {
+                "远端同步或备份格式版本高于当前 MailX，请升级后再试。"
+            }
+            ErrorCode::SyncCorruptData => {
+                "同步或备份数据校验失败，内容可能已损坏或被篡改，本地数据已保留。"
+            }
+            ErrorCode::SyncRemoteConflict => "远端同步文件同时被其他设备修改，请稍后重试。",
+            ErrorCode::SyncAuthFailed => "同步后端拒绝了认证，请检查账号、密钥或访问令牌。",
+            ErrorCode::SyncResourceNotFound => {
+                "未找到远端同步资源，请检查仓库名、存储桶、代码片段 ID 或令牌访问权限。"
+            }
+            ErrorCode::SyncDirectoryMissing => {
+                "远端父目录不存在且服务端不允许自动创建，请先在网盘网页或客户端中手动创建该文件夹。"
+            }
+            ErrorCode::SyncNetwork => "暂时连不上同步后端，请检查网络和地址。",
+            ErrorCode::SyncProxy => "无法通过同步路由设置的代理连接后端，请检查代理设置。",
+            ErrorCode::SyncTls => "无法与同步后端建立安全连接，请检查证书或加密设置。",
+            ErrorCode::SyncCertificate => {
+                "同步后端的证书不受系统信任，请测试连接并核对指纹后再决定是否信任。"
+            }
+            ErrorCode::SyncTimeout => "同步后端响应超时，请稍后重试。",
+            ErrorCode::SyncUnavailable => "同步后端暂时不可用或配额不足，请稍后重试。",
+            ErrorCode::OpenPgpNoKeys => "没有找到可用的 OpenPGP 密钥。",
+            ErrorCode::OpenPgpKeyTooLarge => "密钥文件太大，无法导入。",
+            ErrorCode::OpenPgpPassphraseRequired => "这个私钥受密码保护，请输入密码。",
+            ErrorCode::OpenPgpWrongPassphrase => "密码不正确，无法解锁私钥。",
+            ErrorCode::OpenPgpNoSecretKey => "没有能解密这封邮件的私钥。",
+            ErrorCode::OpenPgpDecryptFailed => {
+                "无法解密这封邮件，它可能已损坏或使用了不支持的格式。"
+            }
+            ErrorCode::OpenPgpLookupFailed => "暂时无法在线查找公钥，请检查网络或代理设置。",
+            ErrorCode::OpenPgpRecipientKeyMissing => "有收件人没有可用的公钥，无法加密发送。",
+            ErrorCode::OpenPgpSenderKeyMissing => "发件地址没有可用的个人密钥，无法签名或加密。",
             ErrorCode::StorageUnavailable => "无法读写本地数据，请检查可用空间与访问权限。",
-            ErrorCode::StorageIncompatible => "数据库版本或迁移校验不兼容，原有数据已保留。",
+            ErrorCode::StorageIncompatible => {
+                "本地数据版本高于或与当前程序不兼容，原有数据已保留。若刚完成更新，请确认打开的是最新版 MailX（而非指向旧安装目录的快捷方式）。"
+            }
             ErrorCode::AlreadyOpen => "此数据目录已由另一个 MailX 实例打开。",
             ErrorCode::SecretStoreLocked => "系统凭据库已锁定，请解锁后重试。",
             ErrorCode::SecretStoreUnavailable => "系统凭据库暂不可用，请稍后重试。",

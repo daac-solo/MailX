@@ -21,6 +21,26 @@ import type { RunTool } from './use-assistant-run'
 
 async function runUndo(client: MailxClient, undo: ToolUndo) {
   if (undo.type === 'archive') return client.undoArchive(undo.token)
+  if (undo.type === 'tags') {
+    const groups = new Map<string, { addTagIds: string[]; removeTagIds: string[]; emailIds: string[] }>()
+    for (const item of undo.restore) {
+      const addTagIds = [...item.addTagIds].sort()
+      const removeTagIds = [...item.removeTagIds].sort()
+      const key = `${addTagIds.join(',')}|${removeTagIds.join(',')}`
+      const group = groups.get(key) ?? { addTagIds, removeTagIds, emailIds: [] }
+      group.emailIds.push(item.emailId)
+      groups.set(key, group)
+    }
+    await Promise.all(
+      [...groups.values()].map((group) =>
+        client.setEmailTags(
+          { emailIds: group.emailIds, addTagIds: group.addTagIds, removeTagIds: group.removeTagIds },
+          true,
+        ),
+      ),
+    )
+    return
+  }
   // Each flag goes back to the value it had, in as few calls as there are distinct values.
   const groups = new Map<string, { flag: 'read' | 'starred'; value: boolean; ids: string[] }>()
   for (const item of undo.restore) {
@@ -106,8 +126,8 @@ function DraftCard({ draftId, subject }: { draftId: string; subject: string }) {
     <div data-slot="draft-card" className="flex items-center gap-3 rounded-xl bg-muted/50 py-2 pr-2 pl-3.5 text-sm">
       <HugeiconsIcon icon={File01Icon} aria-hidden className="size-4 shrink-0 text-muted-foreground" />
       <span className="min-w-0 flex-1">
-        <span className="block truncate font-medium">{subject.trim() || t('mail:noSubject')}</span>
-        <span className="block truncate text-xs text-muted-foreground">{draft.data ? recipients || t('ai:chat.noRecipients') : t('ai:chat.draftBy')}</span>
+        <span className={cn('block truncate font-medium', subject.trim() && 'select-text')}>{subject.trim() || t('mail:noSubject')}</span>
+        <span className={cn('block truncate text-xs text-muted-foreground', draft.data && recipients && 'select-text')}>{draft.data ? recipients || t('ai:chat.noRecipients') : t('ai:chat.draftBy')}</span>
       </span>
       <Button type="button" variant="ghost" size="lg" onClick={() => onOpenDraft(draftId)}>{t('ai:chat.openDraft')}</Button>
     </div>

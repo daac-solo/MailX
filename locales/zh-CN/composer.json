@@ -46,6 +46,7 @@
     "recipientsRequired": "请至少填写一个收件人。",
     "invalidRecipients": "有收件人地址无效，请修改或移除标红的地址。",
     "senderUnavailable": "发件账号不可用，请重新选择。",
+    "receiveOnly": "这个邮箱只收信，不能发送。请换一个发件账号。",
     "credentials": "该账号的发信凭证需要重新确认，请先在主窗口的账号设置中处理。",
     "aliasCredentials": "请在主窗口的「账号 → 发件地址」中检查这个别名的发信服务器密码。",
     "unsaved": "草稿尚未保存成功，暂时不能发送。",
@@ -72,7 +73,9 @@
   "header": {
     "expand": "展开发件人和收件人：{{summary}}",
     "separator": "、",
-    "more": "{{names}} 等 {{total}} 人"
+    "more": "{{names}} 等 {{total}} 人",
+    "ccCount": "抄送 {{count}} 人",
+    "bccCount": "密送 {{count}} 人"
   },
   "editor": {
     "loadFailed": "编辑器加载失败",
@@ -155,8 +158,12 @@
     "horizontalRule": "分隔线",
     "indent": "增加缩进",
     "outdent": "减少缩进",
-    "indentShortcut": "增加缩进（Tab）",
-    "outdentShortcut": "减少缩进（Shift+Tab）"
+    "firstIndent": "首行缩进",
+    "firstIndentTip": "首行缩进（两字符）",
+    "indentShortcut": "增加缩进（{{mod}}+]）",
+    "outdentShortcut": "减少缩进（{{mod}}+[）",
+    "indentListShortcut": "增加缩进（Tab）",
+    "outdentListShortcut": "减少缩进（Shift+Tab）"
   },
   "font": {
     "sans": "无衬线",
@@ -509,5 +516,20 @@
     },
     "followsRecipient": "随收件人更新，改过之后不再自动更新",
     "followsSender": "随发件人更新，改过之后不再自动更新"
+  },
+  "openpgp": {
+    "encrypt": "加密",
+    "sign": "签名",
+    "encrypted": "已加密",
+    "signed": "已签名",
+    "encryptedSigned": "已加密 · 已签名",
+    "off": "未加密",
+    "menu": "OpenPGP：{{state}}",
+    "hint": "只有你拥有其公钥的收件人和你自己能读加密邮件，主题也会被隐藏。",
+    "missingKeys_other": "{{addresses}} 没有公钥，这封邮件无法加密发送。请在 设置 › 端到端加密 中导入或查找公钥。",
+    "turnOffEncryption": "不加密发送",
+    "blocked": "有收件人没有公钥。请关闭加密或添加他们的公钥。",
+    "statusFailed": "无法检查这封邮件的 OpenPGP 密钥，请重新发送。",
+    "noSenderKey": "发件地址没有可用的个人密钥。请关闭加密和签名，或在 设置 › 端到端加密 中选择密钥。"
   }
 }

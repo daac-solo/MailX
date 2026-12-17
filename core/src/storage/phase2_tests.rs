@@ -77,7 +77,9 @@ fn message_record(uid: u32, subject: &str) -> MessageRecord {
         is_flagged: false,
         flags: vec![],
         has_attachment: false,
-        classification_hints: 0,
+        detected_category: crate::mail::MailCategory::Personal,
+        is_code_candidate: false,
+        list_unsubscribe: None,
     }
 }
 
@@ -452,6 +454,7 @@ async fn offline_state_truth_table_and_authoritative_corrupt_protection_prevent_
                 remote_images_blocked: 0,
                 truncated: true,
                 parts: vec![],
+                list_unsubscribe: None,
             },
         )
         .unwrap();
@@ -532,6 +535,7 @@ async fn offline_state_truth_table_and_authoritative_corrupt_protection_prevent_
                 remote_images_blocked: 0,
                 truncated: false,
                 parts: vec![],
+                list_unsubscribe: None,
             },
         )
         .unwrap();
@@ -565,7 +569,7 @@ async fn offline_state_truth_table_and_authoritative_corrupt_protection_prevent_
 
     // `BodyManager::fetch` must never open a network connection for `m2`, `m3`, or `m4`.
     let service_arc = Arc::new(Mutex::new(service));
-    let manager = BodyManager::new(&service_arc, tokio::runtime::Handle::current());
+    let manager = BodyManager::new(&service_arc, tokio::runtime::Handle::current(), None);
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     manager.set_test_connector(tx);
     for non_fetchable in [&m2, &m3, &m4] {

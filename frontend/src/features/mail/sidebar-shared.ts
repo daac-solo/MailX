@@ -1,13 +1,14 @@
 import type { IconSvgElement } from '@hugeicons/react'
 import { Delete02Icon, Folder01Icon, InboxIcon, SentIcon, SpamIcon } from '@hugeicons/core-free-icons'
-import type { Account, AccountSyncState, Folder, FolderRole } from '@/generated/accounts'
+import type { Account, AccountSyncState, CreateMailTagRequest, Folder, FolderRole, MailTag, UpdateMailTagRequest } from '@/generated/accounts'
+import { isMac } from '@/lib/host'
 import type { OpenIntent } from '@/features/outbox/use-compose'
 import type { MailxClient } from '@/lib/mailx-client'
 import type { Mailbox } from './mailbox'
 import type { MarkScopeReadRequest } from './use-mark-scope-read'
 
 /** Shown in the tooltip; the shortcut itself is handled by the workbench. */
-export const COMPOSE_SHORTCUT = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? '') ? '⌘N' : 'Ctrl N'
+export const COMPOSE_SHORTCUT = isMac ? '⌘N' : 'Ctrl N'
 
 /**
  * Icons of the folders under an account. Server drafts and archive folders look
@@ -24,6 +25,7 @@ export const ROLE_ICONS: Record<FolderRole, IconSvgElement> = {
 }
 
 export type MailSidebarProps = {
+  profileScopeKey?: string | null
   accounts: Account[]
   folders: Folder[]
   loading: boolean
@@ -37,8 +39,14 @@ export type MailSidebarProps = {
   onCompose: (intent?: OpenIntent) => void
   /** Unfinished drafts; the entry is always there. */
   draftCount: number
+  /** Unfinished draft counts keyed by accountId, for per-account Drafts tooltips. */
+  draftCountsByAccount?: Record<string, number>
   /** Unfinished sends (queued, sending, failed, unknown); the entry only appears when there are some. */
   outboxCount: number
+  /** Unfinished send counts keyed by accountId, for expanding Outbox by account. */
+  outboxCountsByAccount?: Record<string, number>
+  /** Whether there are locally blocked senders (shows "Blocked" under More). */
+  showBlocked?: boolean
   /** Starts the account's next sync round now. */
   onRefresh: (accountId: string) => Promise<void>
   /** Updates the account's identification color directly from the sidebar menu. */
@@ -46,11 +54,16 @@ export type MailSidebarProps = {
   /** Local folder management; omitted leaves the group read-only. */
   client?: MailxClient
   /** Re-reads accounts and folders after a local folder changes. */
-  onFoldersChanged?: () => void
+  onFoldersChanged?: () => void | Promise<unknown>
   /** Marks all unread mail in a folder subtree, account, archived view, or unified role as read. */
   onMarkScopeRead?: (request: MarkScopeReadRequest) => void
   /** Focus mode: hides the Now page entry. */
   hideNow?: boolean
   /** Fog design language: replaces the standard sidebar with the focused navigation. */
   fogMode?: boolean
+  /** Local user tags; the sidebar group stays hidden until at least one tag exists. */
+  tags?: MailTag[]
+  onCreateTag?: (request: CreateMailTagRequest) => Promise<MailTag>
+  onUpdateTag?: (request: UpdateMailTagRequest) => Promise<MailTag>
+  onDeleteTag?: (id: string) => Promise<void>
 }

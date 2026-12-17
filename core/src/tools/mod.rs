@@ -26,8 +26,10 @@ mod ui;
 
 pub use accounts::{AccountInfo, ListAccountsInput, ListAccountsOutput, SyncStatus};
 pub use attachments::{
-    AddDraftAttachmentInput, AddDraftAttachmentOutput, RemoveDraftAttachmentInput,
-    RemoveDraftAttachmentOutput, SaveEmailAttachmentInput, SaveEmailAttachmentOutput,
+    AddDraftAttachmentInput, AddDraftAttachmentOutput, ReadAttachmentEncoding,
+    ReadAttachmentFormat, ReadEmailAttachmentInput, ReadEmailAttachmentOutput,
+    RemoveDraftAttachmentInput, RemoveDraftAttachmentOutput, SaveEmailAttachmentInput,
+    SaveEmailAttachmentOutput,
 };
 pub use audit::{NoAudit, ToolAudit, ToolCallRecord};
 pub use context::{AccountScope, Action, Audience, Grant, Principal, RequestContext};
@@ -39,16 +41,17 @@ pub use drafts::{
 pub use error::{ToolError, ToolErrorCode};
 pub use help::{HelpEntry, HelpInput, HelpOutput};
 pub use mail::{
-    Address, AttachmentInfo, EmailHit, HitSegment, ReadEmailInput, ReadEmailOutput, Recipients,
-    SearchEmailsInput, SearchEmailsOutput,
+    Address, AttachmentInfo, EmailHit, EmailTagInfo, HitSegment, ReadEmailInput, ReadEmailOutput,
+    Recipients, SearchEmailsInput, SearchEmailsOutput,
 };
 pub use organize::{
-    ArchiveEmailsInput, ArchiveEmailsOutput, SetEmailFlagsInput, SetEmailFlagsOutput,
+    ArchiveEmailsInput, ArchiveEmailsOutput, ListTagsInput, ListTagsOutput, SetEmailFlagsInput,
+    SetEmailFlagsOutput, SetMailTagsInput, SetMailTagsOutput, TagSummary,
 };
 pub use sending::{
     ListOutboxInput, ListOutboxOutput, OutboxFailure, OutboxIdInput, OutboxInfo, SendAction,
     SendEmailInput,
 };
 pub use spec::{Annotations, AudiencePolicy, ToolCall, ToolDescriptor, ToolSpec, Tools};
-pub use trusted::{PreviousFlags, TrustedOutput};
+pub use trusted::{PreviousEmailTags, PreviousFlags, TrustedOutput};
 pub use ui::{ShowEmailInput, ShowEmailOutput};

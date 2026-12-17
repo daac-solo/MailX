@@ -4,6 +4,11 @@ import { providerOf } from './providers'
 import { signInNeeded } from './sign-in-state'
 import { visibleSyncFailure } from './sync-quiet'
 
+/** True when the account uses Microsoft Graph REST API over HTTPS. */
+export function isGraphAccount(account: Account | null | undefined): boolean {
+  return Boolean(account && 'backend' in account && account.backend === 'graph')
+}
+
 /** Whether a saved credential or the route must be confirmed again before MailX uses it. */
 export function needsTrust(account: Account): boolean {
   if (account.authentication.kind === 'local') return false
@@ -65,4 +70,15 @@ export function credentialProblem(account: Account): string | null {
   if (account.authentication.kind === 'pop3' && !(account.authentication.pop3.credentialConfigured && (account.authentication.smtp?.credentialConfigured ?? true))) return t('accounts:missingPassword')
   if (account.authentication.kind === 'password' && !(account.authentication.imap.passwordConfigured && account.authentication.smtp.passwordConfigured)) return t('accounts:missingPassword')
   return null
+}
+
+/**
+ * Whether the account has an outgoing server at all. A receive-only POP3
+ * account never sends, and the outbox never starts for it, so it is not
+ * offered as a sender anywhere.
+ */
+export function canSend(account: Account): boolean {
+  if (account.authentication.kind === 'local') return false
+  if (account.authentication.kind === 'pop3') return account.authentication.smtp != null
+  return true
 }

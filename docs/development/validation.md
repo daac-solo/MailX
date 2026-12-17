@@ -78,13 +78,14 @@
 
 ## 5. 当前工程检查
 
-根 Cargo workspace 包含 core、desktop、`mcp-server` 与 `mcp-bridge`，前端工作区位于 `frontend/`。可执行：
+根 Cargo workspace 包含 `core`、`host-rpc`、`desktop`、`mcp-server`、`mcp-bridge`、`mobile-ffi` 与 `server`，前端工作区位于 `frontend/`。可执行：
 
 ```sh
 bun install --frozen-lockfile
 bun run version:check
 bun run version:test
 bun run i18n:check
+bun run guardrails:check
 bun run typecheck
 bun run lint
 bun run build
@@ -94,6 +95,8 @@ bun run desktop:dev:isolated
 bun run check
 cargo check -p mailx-core --locked
 cargo test -p mailx-core --locked
+bun run server:check
+bun run server:test
 bun run frontend:test
 bun run types:generate
 bun run types:check
@@ -106,7 +109,8 @@ git diff --check
 
 各项能证明什么：
 
-- `bun run check` 串起版本、资源、生成类型、TypeScript、lint、前端测试、生产构建与 `cargo check`；它通过说明这些自动门禁通过，不说明窗口、通知或系统凭据库在某个平台上实测过。
+- `bun run check` 串起版本、脚本测试、资源、多宿主 / 后端门禁（`guardrails:check`）、生成类型、TypeScript、lint、前端测试、生产构建与 `cargo check`；它通过说明这些自动门禁通过，不说明窗口、通知或系统凭据库在某个平台上实测过。
+- `bun run guardrails:check`（`scripts/check-backend-guardrails.mjs`）校验多宿主 `host-rpc` 对齐与后端分层门禁：确认 `host-rpc/src/lib.rs` 声明的共享领域命令与前端 `frontend/src/lib/core-rpc-client.ts` 一一对齐，禁止在 `server/src/api/rpc.rs` 或 `mobile-ffi/src/commands.rs` 复制共享分发分支或为桌面专属系统命令添加伪桩，并校验 `mail_backend` 与 `uid_validity` 的访问边界。
 - `bun run tauri dev` 验证 Vite 开发服务器、Tauri 配置、桌面编译与窗口启动；`desktop:dev:isolated` 用独立数据目录与凭据 service 启动，适合不碰正式用户数据的验收。
 - `bun run tauri build` 验证前端产物进入桌面 release 构建并生成本机平台的安装包。因为 `bundle.createUpdaterArtifacts` 打开，没有 `TAURI_SIGNING_PRIVATE_KEY` 时会在产出 `.app.tar.gz` 之后以退出码 1 结束；本地验证可加 `--config '{"bundle":{"createUpdaterArtifacts":false}}'` 关闭更新包，只在本地临时覆盖，不改仓库发布配置。签名与 `.sig` 只在 CI 的 `release` 环境里验证。
 - `cargo check -p mailx-core` 证明核心可脱离 Tauri 构建；desktop 构建证明资源嵌入、权限生成与平台链接。
@@ -120,21 +124,26 @@ git diff --check
 
 CI、手动 Linux 打包检查与 Release 共用 `scripts/install-linux-build-deps.sh`。x64 优先使用官方 HTTPS archive / security 镜像，ARM64 使用 Ubuntu Ports。失败时恢复 runner 原镜像，再回退到相应架构的社区镜像。APT 校验 Ubuntu 存档签名，并保留下载重试与连接 / 读取超时。每次尝试的索引更新限 3 分钟、依赖安装限 5 分钟，整个步骤上限 20 分钟。修改镜像策略后运行 `actionlint` 和 ShellCheck，并核对两种架构的工作流结果。
 
-`.github/workflows/ci.yml` 在每个 PR 和推送到 main 时运行，应用的 Linux 任务使用与发布构建一致的 Ubuntu 24.04，运行哪些任务由变更范围决定（见[发版流程](release.md#发版-pr-的-ci)）：
+`.github/workflows/ci.yml` 在每个 PR 和推送到 main 时运行，应用的常规 Linux Rust / 前端任务运行在 `ubuntu-24.04` 上，运行哪些任务由变更范围决定（见[发版流程](release.md#发版-pr-的-ci)）：
 
 - 官网：构建所用的文件有变化时运行 `version:check`、`site:check` 与 `site:build`，计入 `CI result`；没有变化时跳过。只改官网时不运行下面的应用检查。
-- Ubuntu：`version:check`、`i18n:check`、`typecheck`、`lint`、`frontend:test` 与前端 `build`。
-- Ubuntu、macOS、Windows（x64）与 Windows 11（ARM64）：运行 `rust:clippy`（`-D warnings`）；Ubuntu 另外运行 `rust:fmt` 与 `types:check`。Linux 任务安装 WebKitGTK、libdbus 等 Tauri 与 Secret Service 依赖，并用 mold 链接。
-- Rust 测试：推送到 main 时四个平台都在前端构建后运行完整的 `rust:test:ci`。PR 上只有 Ubuntu 运行完整测试，macOS、Windows（x64）与 Windows 11（ARM64）只运行 clippy，用占位前端目录省去前端安装和构建。PR 改到以下内容时四个平台都运行完整测试：`Cargo.lock`、工具链、`.cargo/` 构建设置、nextest 配置、根 `package.json`、CI 配置与 Linux 构建依赖脚本，以及改动处或其前后五行含平台条件编译（`cfg(windows)`、`cfg(target_os = ...)` 等）的 Rust 代码。判定由基准提交上的 `scripts/check-change-scope.mjs` 完成，出错时按需要完整测试处理。
+- Ubuntu 前端与仓库门禁（`Frontend and repository checks`）：任意代码改动都运行 `version:check`、`version:test`、`i18n:check` 与 `guardrails:check`（多宿主 `host-rpc` 对齐与后端分层门禁）；当改动涉及前端输入（`frontend=true`，即触及 `frontend/`、`locales/`、`branding/`、前端依赖 / CI 清单、通用脚本或未分类路径）时，继续运行 `typecheck`、`frontend:lint:ci`、`frontend:test` 与 Vite 打包（`frontend:build:bundle`，跳过与 `typecheck` 重复的 `tsc -b`）。仅改 Rust / 后端 / 容器 / 移动端代码（`frontend=false`，含推送到已通过 CI 的 `main` 且 `frontend=false`）在通过仓库门禁后跳过前端界面检查（跨边界 DTO 一致性仍由 Ubuntu Rust 任务的 `types:check` 校验）。
+- 多宿主变更范围裁剪（由基准提交上的 `scripts/check-change-scope.mjs` 与 `scripts/lib/change-scope.mjs` 的 `hostScopes` 判定，出错时回退为全量检查）：
+  - **纯前端改动**（仅修改 `frontend/` 且不含 `frontend/src/generated/`）：`frontend=true`、`rust=false`，跳过全部 Rust 矩阵与 Docker 构建，仅运行前端与仓库门禁。
+  - **仅改桌面宿主**（例如 `desktop/`、`mcp-server/`、`mcp-bridge/`）：`frontend=false`，跳过前端界面检查、macOS 上的 `mobile-ffi` iOS 目标交叉检查（`mobile_ios=false`）与服务端 Docker 构建（`server_docker=false`），运行仓库门禁与桌面四平台 Rust 矩阵（`desktop_matrix=true`）。
+  - **仅改服务端 / 容器配置**（`server/`、`Dockerfile`、`.dockerignore`、`compose*.yml`）：`frontend=false`，运行仓库门禁、Ubuntu Rust 检查与 `Server Docker image`（`docker build`）验证，不触发前端界面检查、Windows 桌面矩阵与 iOS 目标检查。
+  - **仅改移动端**（`mobile-ffi/`、`mobile/`）：`frontend=false`，运行仓库门禁、Ubuntu Rust 检查与 macOS 上的 `mobile-ffi` iOS 目标交叉检查（`aarch64-apple-ios` 与 `aarch64-apple-ios-sim`），不触发前端界面检查、Windows 桌面矩阵与 Docker 构建。
+  - **共享核心 / RPC / 构建清单改动**（`core/`、`host-rpc/`、`Cargo.toml`、`Cargo.lock`、`rust-toolchain.toml`、`package.json` 等）：同时触发完整桌面四平台 Rust 矩阵、`mobile-ffi` iOS 目标检查与 `Server Docker image` 构建，确保所有宿主同步保持可编译与一致；其中仅改 Rust 核心或 Cargo 清单时 `frontend=false`，改动 `package.json` 等前端共享清单时 `frontend=true`。
+- Rust 检查与测试：进入 Rust 矩阵的桌面平台运行 `rust:clippy`（`-D warnings`），Ubuntu 另外运行 `rust:fmt` 与 `types:check`（Linux 任务安装 WebKitGTK、libdbus 等 Tauri 与 Secret Service 依赖，并用 mold 链接）。推送到 `main` 的代码改动会运行四平台完整 `rust:test:ci` 与 `Server Docker image`。PR 上当 `rust=true` 时，Ubuntu 运行完整测试，其余进入矩阵的桌面平台默认只运行 clippy（用占位前端目录省去前端安装和构建）；当 PR 改到 `PLATFORM` 路径（`Cargo.lock`、工具链、`.cargo/` 构建设置、nextest 配置、根 `package.json`、CI 配置与 Linux 构建依赖脚本）或改动处及其前后五行含平台条件编译（`cfg(windows)`、`cfg(target_os = ...)` 等）的 Rust 代码时，进入矩阵的桌面平台都运行完整测试。
 - 草稿 PR 不运行检查，`CI result` 直接通过；转为可审阅时重新运行。
 
 PR 上只编译不测试的平台，测试失败要到合入 main 后才会发现；此时 main 的 `CI result` 失败，发版工作流会拒绝该提交，需追加修复。修复时优先让测试不依赖真实时间与平台计时精度（如使用 tokio 的暂停时钟）；如果某类改动反复只在某个平台失败，把相应路径加进 `scripts/lib/change-scope.mjs` 的 `PLATFORM`。
 
 `rust:test:ci` 用 [cargo-nextest](https://nexte.st/) 运行与 `rust:test` 相同的测试，配置在 `.config/nextest.toml` 的 `ci` 档：每个测试单独进程、失败后继续跑完、超过 30 秒标记为慢测试、超过 5 分钟判为失败，结束时列出慢测试。仓库没有文档测试，nextest 不运行文档测试不影响覆盖。依赖在开发与测试构建中也按 `opt-level = 2` 编译（`.cargo/config.toml`），工作区自身的 crate 不优化。Rust 缓存只在推送到 main 时保存，PR 只读取；缓存键包含 `.cargo/config.toml` 的哈希，改动构建档后不会复用旧设置编译的产物；版本号变化不影响缓存。缓存失效后的首次冷编译在 Windows 上要 40 多分钟，任务上限为 60 分钟。
 
-`.github/workflows/linux-appimage.yml` 通过 `workflow_dispatch` 手动触发，在各自原生的 Ubuntu 24.04 runner 上构建无更新签名的 x64 和 ARM64 AppImage、DEB、RPM。检查安装包架构及主程序和 `mailx-mcp` 的 ELF 架构，并在干净的同架构 Ubuntu 容器中用 APT 安装 DEB。RPM 的安装和启动在目标发行版上验证。
+`.github/workflows/linux-appimage.yml` 通过 `workflow_dispatch` 手动触发，在原生 `ubuntu-24.04` 与 `ubuntu-24.04-arm` runner 上通过 `scripts/build-linux-installers.sh` 在同架构 `ubuntu:22.04` 容器中构建无更新签名的 x64 和 ARM64 AppImage、DEB、RPM。检查安装包架构、DEB `Depends` / `Recommends` 与 RPM 结构化 `REQUIRENAME` / `RECOMMENDNAME` 依赖元数据、以及包内全部 ELF 与 AppImage runtime 的架构和 `GLIBC_2.35` 需求上限；并在干净的同架构 `ubuntu:22.04`、`debian:12`、`ubuntu:24.04` 容器中用 APT 安装 DEB（验证已安装状态与动态库解析），在干净的 `fedora:41` 容器中用 DNF 安装 RPM。图形界面启动与各国产桌面发行版仍需在目标发行版上实测。
 
-- AppImage 使用无系统 AppIndicator 的 Ubuntu 24.04 Docker 环境。检查包内 ELF 和 AppImage runtime 的架构及 glibc 需求上限 2.39，以及五个托盘库的 SONAME、依赖解析与动态加载。正常启动和移除 AppIndicator 后的降级启动都须显示主窗口、持续存活并建立隔离的空数据库。容器以非 root 运行，断网、移除全部 capabilities，并放开外层 seccomp / AppArmor 以保留 WebKit 沙箱。证据按架构存入 `linux-appimage-evidence-*`。可在有 Docker 的同架构 Linux 主机上运行 `bash scripts/smoke-linux-appimage.sh <AppImage 路径>` 重现。发布前还应在有桌面的 Linux 上核对相应环境中的托盘交互。
+- AppImage 冒烟检查同时运行无系统 AppIndicator 的 `ubuntu:22.04` 与 `ubuntu:24.04` Docker 环境。检查包内 ELF 和 AppImage runtime 的架构及 glibc 需求上限 `2.35`（共用 `scripts/lib/check-linux-elf.py`），以及五个托盘库的 SONAME、依赖解析与动态加载。正常启动和移除 AppIndicator 后的降级启动都须显示主窗口、持续存活并建立隔离的空数据库。容器以非 root 运行，断网、移除全部 capabilities，并放开外层 seccomp / AppArmor 以保留 WebKit 沙箱。证据按架构与发行版存入 `linux-appimage-evidence-*`。可在有 Docker 的同架构 Linux 主机上运行 `bash scripts/smoke-linux-appimage.sh <AppImage 路径>` 重现。发布前还应在有桌面的 Linux 上核对相应环境中的托盘交互。
 
 `.github/workflows/provider-tls.yml` 手动触发，不进入 PR CI，不使用账号或凭证。它运行被忽略的 `live_provider_tls` 测试，经生产代码的 TLS 回退路径连接账号预设和 OAuth 服务商的每个 IMAP / SMTP 端点并读取服务器问候。通过标准：每个端点返回 IMAP `* OK`、SMTP `220` 或 STARTTLS 后的 `250`。系统默认禁用了[回退](../architecture/provider-compatibility.md#7-连接-tls-实现)所需套件的平台（如 Windows Server）不计入结论。修改 TLS 回退规则、`native-tls` 版本或预设端点后运行。检查其他服务器时，在本机设置 `MAILX_TLS_SURVEY="host:port ..."` 运行同一测试。
 
@@ -170,14 +179,21 @@ Windows ARM64 安装包由 Release 工作流在 `windows-11-arm` 上原生构建
 
 - `core/src/imap/mod.rs`：脚本化 IMAP 会话验证 STATUS → EXAMINE → UID SEARCH SINCE → UID FETCH，使用头部字面量；禁止 SELECT、STORE 与非 PEEK 正文读取；UID 集合压缩、BODYSTRUCTURE 附件判断，以及短 tag 的精确完成匹配。
 - `core/src/sync/headers.rs`：UTF-8 B / Q、GBK / GB2312 等 encoded-word、损坏字段兜底、地址组、收件日期优先级和 UTC 时间规范化；`mail-parser` 必须启用 `full_encoding`。
-- 全目录同步：完整 LIST → 目录解释 → SQLite → 目录调度链路，可选性来自 `\Noselect`；单目录 STATUS / EXAMINE / SEARCH / FETCH 拒绝、不完整 LIST、超时 / 断线后继续后续目录；目录新增、删除、改名、变为不可选；同 UID 跨目录隔离；STATUS 计数未知与真实零值区分。STATUS 完整成功但目录名不可用时的 EXAMINE 兼容路径（如网易企业邮箱返回问号名称）不得把无法匹配的 STATUS 行当作目标目录数据。
+- 全目录同步：完整 LIST → 目录解释 → SQLite → 目录调度链路，可选性来自 `\Noselect`；单目录 STATUS / EXAMINE / SEARCH / FETCH 拒绝、不完整 LIST、超时 / 断线后继续后续目录；非 `INBOX` 目录在 `EXAMINE` 阶段被服务器以完整 `NO` / `BAD` 拒绝时隔离为目录级 `folderUnavailable`、账号保持正常完成并在同 `LIST` 周期内冷却跳过（不递增目录修订号、不重复发命令），目录刷新或手动刷新后恢复探测，而 `INBOX` 被拒或无 `INBOX` 且全部目录被拒仍报账号部分失败；目录新增、删除、改名、变为不可选；同 UID 跨目录隔离；STATUS 计数未知与真实零值区分。STATUS 完整成功但目录名不可用时的 EXAMINE 兼容路径（如网易企业邮箱返回问号名称）不得把无法匹配的 STATUS 行当作目标目录数据。
 - 无匹配搜索：用脚本化 IMAP 服务分别验证 `UID SEARCH SINCE`、`UID SEARCH FLAGGED`、`UID SEARCH UID` 与 STATUS 计数回退的 `UID SEARCH UNSEEN`。无论 EXAMINE 报告 `0 EXISTS`、非零 EXISTS 还是未报告总数，显式空 SEARCH 和省略 SEARCH 数据的匹配 tagged OK 都视为无匹配，同步完成，计数回退提交零计数。搜索期间出现不同 UIDVALIDITY（untagged 或 tagged 响应码）时仍失败，且不删除缓存；tag 不匹配、命令拒绝和连接中断也不能被当作空结果。显式返回匹配 UID 的常规搜索仍能继续同步。真实服务商验收时，iCloud 应在有邮件但无旗标邮件的目录中完成同步。
+- 邮件头取回不完整：让首批邮件头抓取返回 tagged OK 及零条记录。定向复查无匹配后检查后续批次和同步完成状态。复查仍能找到缺失 UID，或响应报告不同 UIDVALIDITY 时，检查已取得的邮件仍可读，同步覆盖继续标记为未完成。
+- 未读搜索超过目录总数：用脚本化 IMAP 服务在有效历史未读之前返回超过 500 个过期 UID。检查有效未读仍能拉取、已消失的历史未读缓存经 FLAGS 与定向搜索完成对账，且未读计数保留 STATUS。
 - FLAGS 响应不完整：用脚本化 IMAP 服务让 `UID FETCH` 返回 tagged OK 并漏回部分请求的 UID。分别模拟重新搜索确认消失、仍存在且较小批次重试成功、仍存在且重试后仍缺少 FLAGS。确认只移除完整搜索确认消失的邮件，成功重试后应用新状态，始终缺失时保留旧缓存、继续同步其他邮件并报告可重试的 `flagsIncomplete`。目录和账号的成功时间不因未完成的标志同步推进，后续轮次能继续重试。定向搜索被拒绝、中断或只返回 tagged OK 时保留漏回邮件的本地记录。
+- `core/src/net/images/`：用内存 TLS 服务验证 HTTP/2、HTTP/1.1 与未协商 ALPN 三种情况。核对请求的域名、端口、路径与查询参数，确认不发送凭据或片段，HTTP/2 不带 Connection 头。验证图片解码、错误状态与拒绝 HTTPS 降级。
 - `core/src/mail/render/`：真实 HTML 与纯文本区分、字符集解码、alternative / mixed 与嵌套附件、UTF-8 边界截断、MIME 深度、脚本 / URL / CSS 净化、远程图片计数、CID 与 data 图片的真实格式和预算；内嵌图片的通用 / 别名声明按字节识别、标成附件仍被正文引用的段可读取、Content-ID 大小写不一致仍匹配、相对文件名与 `Content-Location` 引用按 MIME 段解析、`background="cid:"` 绑定到同一图片路由，以及伪装成通用类型的 HTML / SVG 仍被拒绝。
 - `core/src/imap/body/`：EXAMINE 与 BODY.PEEK，只接受完整匹配完成响应；超限 literal 在预分配前拒绝，累计 payload 与控制数据预算，截断 / 重复 / 错误 UID / 超时拒绝。
+- 下载时将邮件标为已读，在正文前后插入同一封或其他邮件的独立 FLAGS 通知。确认完整正文可缓存、已读状态保留。仅有标记通知和完成响应时，下载仍应失败且可重试。
+- `core/src/imap/preview/` 与 `core/src/sync/previews/`：在预览批次前后与中间插入同 UID、无 UID 及其他 UID 的独立 FLAGS 通知，以及忽略 `<0.16384>` 直接返回无 `<0>` 的 `BODY[TEXT]` 响应；确认本批与后续队列均正常落库、超限项记为 `Oversized`/`failed`、已读状态不变，同时非零偏移 `BODY[TEXT]<16>`、重复 `BODY[TEXT]` 及夹带非标志属性的异常 FETCH 仍按协议错误拒绝。
 - `core/src/storage/bodies/` 与 `core/src/sync/bodies/`：blob 原子保存与复用、事务失败、启动恢复与孤立文件清理、离线缓存读取与净化版本重建、同邮件单飞、每账号串行、来源 / revision / UIDVALIDITY / 删除保护。
+- 桌面收件箱预取：用合成 IMAP 与 EWS 邮件检查默认关闭、开启后先同步列表再按能力筛选（POP3 / 本地跳过）、超大邮件跳过、完整正文入库且保留未读状态、按批通知已缓存 ID。人工打开同一封时共用下载，打开同账号另一封时优先开始用户下载。检查单封超限/失效仅跳过本封不阻塞后续、网络失败中止本轮、关闭设置/修改连接/退出时取消外层循环与活动任务，且中断项仍可按需打开。
 - `desktop/src/body_protocol/`：两种平台 URL、响应头、当前邮件资源范围、跨邮件拒绝、文档令牌、一次性链接请求、失效身份重检与远程图片策略。
 - 图片失败提示用合成邮件验证：仅 1×1 或隐藏图失败时正文保持安静，封面或有明确用途的二维码失败时提供恢复入口。检查重复资源、未知尺寸、三张及半数阈值两侧、成功与失败混合、加载中及采样截止。分别在原文与译文检查键盘查看详情、手动重试及成功后恢复；尚未授权和离开邮件后的旧会话不能产生提示。
+- 未读视图：用合成账号检查收件箱、自定义目录、服务器归档的跨账号未读聚合、单账号展开过滤与分组隔离。确认搜索预览、分页和全选均排除垃圾邮件、已删除、草稿、已发送、已屏蔽、延后中和本机归档。验证打开后保留、切换后移除、翻页失败重试、超过 500 封时提示截断、仅写入选中项及失败回滚。
 - 前端 `workbench-headers`、`use-email-body`、`body-document`、`mailx-client` 等测试：每页 100 条与加载更多、选中保留与取消、迟到响应、分页失败重试、空状态、格式自动选择、外链确认与一次性打开、IPC 不传任意 URL。
 
 真实账号验收只读执行，检查：
@@ -365,9 +381,10 @@ Windows 额外通过插件的 WebView2 设置关闭浏览器快捷键、触摸�
 
 每种服务商接入后用测试账号在三平台分别记录：
 
-- 支持的地址形态（QQ 数字 / 英文 / `vip.qq.com` / Foxmail、`163.com` / `126.com` / `yeah.net`、`139.com`、`gmail.com` / `googlemail.com`、`icloud.com` / `me.com` / `mac.com`、Outlook 个人与 Microsoft 365）与共享 / 独立用户名组合。
+- 支持的地址形态（QQ 数字 / 英文 / `vip.qq.com` / Foxmail、`163.com` / `126.com` / `yeah.net`、`139.com`、`gmail.com` / `googlemail.com` / Google Workspace 自定义域、`icloud.com` / `me.com` / `mac.com`、Outlook 个人与 Microsoft 365）与共享 / 独立用户名组合。
 - 服务开通、授权码 / 应用专用密码的生成与有效期、停用服务、错误或撤销的凭证、认证失败的提示；预设入口之外的地址仍走手动配置。
 - IMAP 目录（含中文、嵌套与服务器命名差异）、策略拒绝与安全策略恢复、初次与增量同步、已读 / 星标写回、附件、范围变更后旧邮件可见性。
+- Gmail 多标签与虚拟目录：确认 `[Gmail]/All Mail`、`[Gmail]/Starred`、`[Gmail]/Important` 不计入侧栏账号总未读数且不显示目录未读数字；确认后台轮询保留 `All Mail` 并跳过 `Starred`/`Important`（主动点击这两个目录时按需同步）；给同一封邮件附加多个自定义标签并加星标或保持未读，确认星标、未读、全局搜索（含仅单标签缓存正文的关键词命中）、联系人、本地标签与全选跨页均只显示 1 条；在聚合视图执行单次取消星标、标为已读（含未读视图 `keepIds`）、本机归档/延后、删除与撤销，确认不出现其他标签副本弹回，且普通非 Gmail IMAP 账号的跨目录独立副本不受影响。
 - 正文或写回遇到安全策略拒绝时，确认自动同步停止且缓存保留；处理后用手动同步或修改连接验证恢复。
 - 正文：中文与 GBK / GB2312 编码、CID 图片、远程图片加载与失败重试。
 - 直连、继承默认路由、自定义 SOCKS5 / HTTP CONNECT 代理；代理不可用时明确失败，不得回退直连。
@@ -383,6 +400,34 @@ Windows 额外通过插件的 WebView2 设置关闭浏览器快捷键、触摸�
 - 新浪：分别使用 `@sina.com` 和 `@sina.cn` 测试。新建时来回切换后缀，检查高级设置所示主机、登录诊断和保存提交一致；拒绝 VIP 域与形似后缀。用户明确改过的服务器、独立用户名、端口和代理，以及已保存的连接，不应因预设重新初始化。IMAP 经 TLS 回退连接，三个平台各完成一次登录与收信，并经代理连接一次，代理失败时不回退直连。
 - 飞书和 Lark：用同一个合成企业地址分别选择两个入口，核对新建时展示、诊断和保存的固定端点，以及各自的官方帮助。中国版只使用 `imap.feishu.cn` / `smtp.feishu.cn`；国际版只使用 `imap.larksuite.com` / `smtp.larksuite.com`。某一服务拒绝登录后，不得向另一服务或公司域发送凭证。真实测试需分别使用对应服务托管的成员账号，验证管理员放行、禁止第三方客户端以及撤销设备密码后的提示和恢复流程。
 - 三者都用独立测试收件箱确认一次往返投递；核对标记、收件箱更新和已发送副本。服务商列表、账号头像和紧凑标识在中英文及浅深主题下应清楚完整；关闭图标后应回到既有的账号首字显示。
+- 阿里云邮箱与阿里企业邮箱：`aliyun` 精确校验 `@aliyun.com` 并预填 `imap.aliyun.com:993` / `smtp.aliyun.com:465`（拒绝企业域与形似后缀）；`aliyun-qiye` 接受企业自定义域名并预填 `imap.qiye.aliyun.com:993` / `smtp.qiye.aliyun.com:465`，且允许在高级设置修改为香港/海外或旧版 `mxhichina.com` 节点而不被预设覆盖。两者的 `accounts_open_provider_help` 均只接受白名单 ID 并指向阿里云官方帮助页。真实账号验收需分别用 `@aliyun.com` 与阿里企业邮箱租户验证开启/未开启三方客户端安全密码登录、收发往返、已发送副本与目录同步。
+- Yahoo 邮箱与 Yandex 邮箱：`yahoo` 校验国际版 Yahoo 域（`@yahoo.com`、`@ymail.com`、`@rocketmail.com`、`@myyahoo.com` 与国际地区后缀）并预填 `imap.mail.yahoo.com:993` / `smtp.mail.yahoo.com:465`，显式拒绝 `@yahoo.co.jp` / `@yahoo.jp` / `@ymail.ne.jp`（给出 Yahoo! JAPAN 手动配置提示）以及形似仿冒域；`yandex` 接受个人后缀及 Yandex 360 自定义域名并预填 `imap.yandex.com:993` / `smtp.yandex.com:465`，允许在高级设置覆盖为 `imap.ya.ru` 等主机。两者的 `accounts_open_provider_help` 均只接受白名单 ID 并指向各自官方帮助页；通用目录角色单元测试覆盖 `\Spam`、`Bulk` / `Bulk Mail` 与 Modified-UTF-7 俄文系统目录名。真实账号验收需分别使用 Yahoo 国际版与 Yandex 真实账号验证网页端开关（Yandex 启用 IMAP）、应用专用密码登录、撤销后恢复、已发送副本 `Message-ID` 对账、目录角色识别与往返投递。
+
+### POP3 收信
+
+<a id="pop3-validation"></a>
+
+规则见[邮件同步](../architecture/mail-sync.md#pop3-serial-sync)、[服务商兼容层第 8 节](../architecture/provider-compatibility.md#8-pop3-服务商差异与已知限制)与[应用接口](../contracts/app-api.md#pop3-账号服务器副本策略与首次同步选项)。用可控 POP3 服务器（`core/src/pop3/fake_server.rs`）的自动测试覆盖以下行为，每项要有对应的通过条件，不能只凭协议实现存在推断：
+
+- 账号：带与不带 SMTP 的创建与读取；不带 SMTP 时不启动发件箱、不影响收信；账号只启动串行 worker，绝不启动 IMAP 同步或 IDLE；手动刷新与编辑连接唤醒该账号；删除账号后 worker 退出且迟到唤醒不能重建。
+- 拉取：首轮全量、第二轮零重下；`UIDL` 增量只取新邮件；无 `UIDL` 服务器插入新邮件导致序号后移时不重拉；`UIDL` 漂移（成批重编号）按 `(Message-ID, size)` 一对一合并、不整箱重下；单封 `RETR` 被拒只跳过该封、不阻塞整箱。
+- 会话：同步期间服务器看到的并发连接恒为 1；中途断线后下一轮重新登录并从账本继续，不误标删除；单会话失败按 1 秒起指数退避、上限 5 分钟，成功一轮清零。
+- 删服：三种策略（`keepForever` / `deleteAfterFetch` / `deleteAfterDays`）各按预期发出或不发 `DELE`；`deleteAfterDays` 以首次完整拉取时间计时；`DELE` 后 `QUIT` 前断线视为回滚、下一轮重试；下一轮列表确认消失后才迁入 `deleted` 且本地邮件 `detached`，`detached` 后正文仍可读；`keepForever` 下即使数据库行被改出联动标记也绝不发 `DELE`；`keepForever` 与联动删信互相矛盾的保存返回 `validation`；没有 `UIDL` 时按天删除仍按指纹跨轮执行、`deleteAfterFetch` 仍执行，但联动删信不执行；超大邮件不进入删除队列、不重试循环。
+- 本地删除与移动：本地删除移入本地「已删除」后写 `deleted_locally_at`，`keepForever` 下不重复拉回收件箱；清空「已删除」不误删服务器副本；移入本地文件夹后重铸 `uid`、保留 `messages.id`、置 `detached`。
+- 首次同步选项：默认关闭时不标记任何邮件；打开后只有首轮标记当时已在的邮件，之后到达的邮件保持原样且正常通知；关闭选项时空邮箱也会写入完成时刻，之后再打开不追溯；保存连接不会清空完成时刻，切换收信服务器会清空；`CAPA` 探测不改写已选策略；`initialSyncCompletedAt` / `supportsUidl` / `supportsTop` 的客户端输入被丢弃。
+- 网络与安全：代理失败不回退直连；证书被拒返回 `certificate` 摘要，信任同一指纹后通过，换证书再次拒绝；`STLS` 未声明或不接受时按失败处理，不降级明文；`none` 需要确认，且不作为任何失败的回退；登录凭证不进入诊断日志与错误文本。
+- 连接验证：只登录并 `QUIT`，不读邮件、不改状态；无 SMTP 时 `smtp` 槽返回 `unsupported` 而不是收信失败。
+
+真机与真实服务商检查（每个组合分别记录操作系统、服务商、是否支持 `UIDL` / `TOP` / `STLS` 与结论）：
+
+- 三个平台各用至少一个真实 POP3 账号完成添加、首轮全量下载、增量收信、新邮件通知与未读角标；记录首轮下载耗时与邮件数，首轮期间确认只有一条连接。
+- 前台 60 秒、后台 10 分钟的节奏；切回前台立即检查；修改连接、手动刷新和删除后的唤醒；断网恢复与服务端断线后的退避。
+- 在网页版核对「下载后删除」与「若干天后删除」的实际效果：服务器副本消失、本机邮件保留可读；`keepForever` 下本机删除与清空「已删除」后网页端仍有副本；联动删信在各服务商是否按预期删掉服务器副本。
+- 不支持 `UIDL` 或 `TOP` 的服务商：界面风险提示出现，删服策略可选，联动删信不发生，超大邮件的处理符合上文。
+- 系统拒绝证书时的「查看证书 → 信任此证书」往返；`STLS` 与隐式 TLS 各一个端点；自定义代理与代理不可用时停止而非直连；不加密的确认文案与实际明文行为一致。
+- 服务器副本选项与首次同步选项在账号设置中的保存、刷新与重启后保持；首次同步完成后开关变为不可用。
+
+截至 Phase 4 文档收尾，上述真实服务商与三平台手测尚未执行；自动测试通过只证明可控服务器上的行为，结果以当次 PR 描述和 CI 记录为准。
 
 ## 13. 账号管理
 
@@ -393,6 +438,35 @@ Windows 额外通过插件的 WebView2 设置关闭浏览器快捷键、触摸�
 - 移除账号：确认后清除本机配置、邮件记录、草稿与发件记录，关闭受影响的写信窗口；不删除服务器邮件；同步期间移除后主界面、搜索、正文与附件立即失去该账号内容，重启不恢复；等待发送的邮件随账号移除，SMTP 已开始时拒绝移除；系统凭据库锁定时移除成功并提示待清理，解锁后在重启或后续写入时清理完成。
 - 多写信窗口：包括改过发件账号的草稿，移除后仅受影响窗口关闭，其他草稿仍可保存；确认未保存内容与本地草稿丢失的提示与实际一致。
 - 服务商图标偏好、账号颜色（含“不标识”）、添加按钮文字与位置、默认登录用户名：深浅主题与窄窗口下的显示，创建后自动选中、资料保存提示。
+
+### 邮箱分组
+
+准备三个测试账号，让同一个发件人向每个账号各发送一封未读邮件。创建包含两个账号的分组，检查侧栏、收件箱、搜索和「此刻」只显示这两个账号的数据。在组内执行“全部标为已读”或分类归档后，切换到“全部账号”，确认第三个账号的邮件保持原状。再检查默认发件账号、切换时已打开的写信草稿、跨账号通知跳转、重启后恢复所选分组，以及移除最后一个成员后显示空分组。删除分组后检查账号与邮件仍可访问。
+
+在 macOS 测试实例中确认“全部账号”位于侧栏切换菜单首行，在“显示 → 邮箱分组”中位于有快捷键的分组之后。两个菜单中的自定义分组均先按 ⌘1 至 ⌘6 排列（跳过空位），再按保存顺序列出没有快捷键的分组。切换到有或没有快捷键的分组后，重新打开两个菜单，确认只移动勾选标记。用真实按键切换到同一分组，并在重命名、移动列表位置及完全退出再启动后重复。删除该分组并新增另一个，确认原快捷键保持空缺，手动重新绑定后才指向新分组。检查主窗口内联写信和独立写信窗口的发件账号、正文、输入焦点及当前分组不受快捷键影响。在管理窗口连续新建两个分组，确认打开的管理窗口仍在，且创建时可直接选择空缺的快捷键或“无”。确认未改动默认选项时仍按原规则自动分配，选择“无”时不分配快捷键，其他分组的绑定不变。分组超过六个时，验证无快捷键的分组仍可搜索并打开。
+
+在 2 个和 10 个分组的测试实例中，选中非首行分组，用键盘打开切换菜单，直接按回车应关闭菜单并保留当前分组。在长列表中让「Client 10」排在「Client 1」前，输入「Client 1」，确认行顺序不变、回车选中完整名称，方向键仍可改选。在桌面主窗口和切换菜单内，用 ⌘1–6（macOS）或 Ctrl+1–6（Windows、Linux）选择已绑定分组（包括已被搜索过滤掉的分组），确认菜单关闭、当前分组正确。未绑定的键不切换。草稿中按相同快捷键时，检查分组、发件账号、正文和输入焦点保持不变。在三个桌面平台保持内联草稿打开，将焦点移回导航后用已绑定的数字快捷键切换分组，确认同一封草稿的发件账号、主题和正文不变，继续编辑后可保存。
+
+使用两个独立的测试数据目录，在两端为同一邮箱分配不同的本机 ID。同步分组后，检查成员、默认发件账号和快捷键保持对应，且不会改变另一端当前打开的有效分组。删除邮箱或仅在一端添加邮箱，确认不会选错成员，也不会阻止编辑其他分组。导出并导入加密备份，检查当前分组可恢复，失效时回退到“全部账号”。
+
+在这两种实例中保留一封打开的内联草稿，从主窗口按 Ctrl+K（macOS 上为 ⌘K），输入当前语言的完整切换命令。确认对应分组命令已高亮，不按方向键直接回车即可切换。检查草稿仍使用原发件账号，主题和正文不变，继续编辑可保存到同一封草稿。再只输入分组名称或不完整的切换命令，确认回车仍会搜索邮件。
+
+### OpenPGP
+
+自动测试（`core/src/openpgp/` 下的 `tests.rs`、`message_tests.rs`、`manage_tests.rs`、`compose_tests.rs`，`core/src/app/openpgp/` 下的各测试，`core/src/send/openpgp_tests.rs`，`frontend/src/features/settings/encryption-pane.test.tsx`，`frontend/src/features/composer/composer-openpgp.test.tsx`，`frontend/src/features/mail/openpgp/`）覆盖解析、清理、合并、私钥重新保护、整次导入的原子性、生成、改有效期、吊销、备份、在线查找（本地模拟服务器）、解密、三种签名检查、解密后 HTML 与内嵌图片、明文不写入正文缓存与发件箱摘要、解压上限、加密 / 签名发送（含匿名密送收件人、缺公钥不入队、幂等冲突）及界面流程。GnuPG 互通用仓库内由 GnuPG 2.4 生成的测试密钥与邮件（签名并加密的 PGP/MIME、先签名后加密、只签名的 `multipart/signed`、明文签名、内联 PGP、加密给其他密钥的邮件），生成步骤见 `core/src/openpgp/fixtures/README.md`；MailX 生成的签名与加密邮件可用同一说明中的步骤交给 `gpg` 校验。真实验收另需：
+
+- 分别导入 GnuPG、Thunderbird（OpenPGP 密钥管理器导出的公钥与私钥备份）和 Proton / keys.openpgp.org 下载的公钥：ASCII 与二进制文件各一次、多个密钥合在一个文件中一次。核对指纹与 `gpg --fingerprint` 一致，到期时间、用途与子密钥显示正确。
+- 受口令保护的私钥：不填与填错口令时不导入任何密钥并就近提示；填对后显示“私钥”。重启应用后私钥仍在；在系统凭据库中能看到 `mailx/openpgp/…` 条目（macOS 为保险库内条目），删除该密钥后条目消失。
+- 复制公钥后用 `gpg --import` 导入，指纹一致且无私钥。
+- 为一个地址选择个人密钥、改为“无”；删除含私钥的密钥时须二次确认，删除后该地址显示“无”。
+- 解密：分别用 Thunderbird（默认的签名并加密，含受保护主题与附件）、GnuPG / Enigmail 的 PGP/MIME 与内联 PGP 给自己发信。打开后应显示解密正文、真实主题与“由 … 签名”；保存加密邮件内的附件内容正确；搜索解密正文中的词找不到这封邮件。未导入发件人公钥时显示“尚未导入的密钥”，导入后无需重新打开即更新。删除对应私钥后再打开，显示“你的密钥都无法解密”与收件人密钥 ID，原始邮件仍可读。
+- 只签名：用 Thunderbird 发一封只签名的邮件与一封明文签名的邮件，打开后正文上方显示“由 … 签名”；改动一个字节后重新导入（本地导入 .eml）显示签名不匹配。
+- 解密后的 HTML：Thunderbird 发送带格式、内嵌图片与链接的加密邮件，打开后保留格式与内嵌图片，链接点击需确认；网络图片不加载，翻译按钮不可用。删除私钥后已打开的正文不再可读。
+- 生成：分别生成 ECC 与 RSA 4096 密钥，复制公钥导入 GnuPG 与 Thunderbird，指纹、用户 ID、到期时间一致。更改有效期后重新导入，对方看到新日期；吊销后对方显示已吊销。
+- 备份：保存私钥备份，口令少于 8 位或两次不一致时不能保存；用 `gpg --import`（输入备份口令）与 Thunderbird 导入成功，MailX 自己的保护口令不能打开。
+- 在线查找：查找一个在 keys.openpgp.org 验证过的地址与一个自建 WKD 的地址，来源显示正确；设置账号代理后请求只经代理；断网时提示无法查找。
+- 发送：给使用 Thunderbird 与 GnuPG 的收件人分别发送只签名、只加密、签名并加密的邮件（含中文主题、附件与内嵌图片、Cc 与 Bcc），对方解密、验签通过并看到真实主题；Bcc 收件人能解密而其他收件人看不到其密钥 ID；已发送文件夹中的副本自己能解密。收件人缺公钥时写信窗口提示并阻止发送。定时发送与撤销窗口照常工作。
+- 平台、凭据库后端、发信客户端与导入来源分别记录在 PR 描述中。
 
 ## 14. 写信与发信
 
@@ -436,6 +510,12 @@ Windows 额外通过插件的 WebView2 设置关闭浏览器快捷键、触摸�
 - 归档、撤销、移回收件箱与两个“已归档”入口；Windows / Linux 桌面行为。
 - 多选批量：Shift 连选、全选与会话内 500 封上限、部分失败保持选中与单条提示、混合状态按钮文案、永久删除数量确认、部分处理后的撤销。
 
+### 服务器归档（IMAP 与 Exchange 主邮箱）
+
+- 合成 EWS 响应覆盖同名目录、改名、嵌套、根标识不符、二进制属性缺失或损坏、重复命中、已有角色冲突和属性请求被拒。只有主邮箱邮件根下唯一匹配的普通邮件文件夹获得归档角色。拒绝可选属性时保留原五角色，网络、认证、XML 或分页失败时不发布部分目录。IMAP 目录识别覆盖 `\Archive` 属性及顶层 `Archive / Archives / 归档 / 存档` 名称，且排除嵌套同名目录与 Gmail `\All`。
+- 混合有 / 无服务器归档目录的 Exchange 与 IMAP 账号，验证切换分组、账号、本机与服务器时，搜索、未读、翻页、全选和迟到响应均不串用范围，且列表标题保持“已归档”不切变。后台改名保留缓存，角色消失后回到本机，重新识别后不自动切回。检查本机归档未读数、全部标为已读、撤销与“未读”视图范围不变。
+- 合并前用获授权的真实 Exchange 主邮箱只读核对收件箱的 `0x35FF` 与候选文件夹的 `0x0FFF` 解码后唯一相等，原始父标识与 `msgfolderroot` 返回的文件夹标识完全一致，且与 Outlook 中的归档位置相符。只记录版本和脱敏结论，不记录原始标识或邮件内容。
+
 <a id="mail-move-validation"></a>
 
 ### 移动到文件夹
@@ -445,8 +525,19 @@ Windows 额外通过插件的 WebView2 设置关闭浏览器快捷键、触摸�
 - 至少一个支持 MOVE + UIDPLUS 的服务商与一个国内服务商：移动后在网页版确认邮件在目标文件夹、源中消失，正文与翻译在 MailX 中不需重新下载。
 - 记录服务商是否返回 `COPYUID`；不返回时确认移动仍落到目标且不重复。
 - 撤销窗口内撤销、移动后立刻退出再启动、断网时移动后联网。
-- “已删除”中的移回收件箱；多选跨账号时按钮不可用；Exchange 账号不显示移动入口。
+- “已删除”中的移回收件箱；多选跨账号时按钮不可用；Exchange（EWS）账号与 Microsoft Graph 账号的同账号移动均正常落到目标文件夹并保留本机正文缓存。
 - Gmail：从收件箱移到标签与移入 `[Gmail]/Trash` 的实际效果，按[服务商兼容层](../architecture/provider-compatibility.md)记录差异。
+
+### 文件夹管理、特殊文件夹映射与清空废纸篓 / 垃圾邮件
+
+自动化测试覆盖：RFC 3501 modified UTF-7 编码与往返（含中文、字面 `&`、表情代理对）、IMAP 协议层 `hierarchy_delimiter` / `CREATE` / `[ALREADYEXISTS]` / `RENAME` / `SELECT` / `UID SEARCH ALL` / `UNSELECT`（及无 `UNSELECT` 时回退 `EXAMINE "INBOX"`）/ `DELETE` / `uid_chunks`、EWS SOAP `CreateFolder` / `UpdateFolder` / `DeleteFolder`（`MoveToDeletedItems` 与 `HardDelete`）/ `EmptyFolder` / `MoveItem`（含 `ews_assign` 保留本地 `messages.id` 与正文缓存）/ `ErrorFolderExists` / `ErrorDeleteDistinguishedFolder`、Microsoft Graph `POST /me/mailFolders` / `childFolders` / `PATCH` / `DELETE` / `$batch` 抢救移入废纸篓与分批清空（含 `429`/`503` 重试与逐条回退）、Gmail 兼容层（`[Gmail]` 命名空间保护与删除标签不要求先移入废纸篓）、本机与远端子树就地重命名（保留 `folders.id` 并改写子节点 `remote_name`）、本机文件夹删除策略（移入废纸篓 / 永久删除）与离线清空本机废纸篓、账号特殊文件夹角色手动映射（迁移 `0071`、`detected_role` 回填、覆盖提升与原自动识别降级、跨同步持久、远端删目录级联回退、离线重置与非法目标拒绝）、MCP `mailx_mail_folder_create` 授权范围（含 Microsoft Graph 且不暴露删除/清空）、桌面四处命令白名单一致性以及前端右键菜单（含 `\Noselect` 容器、`[Gmail]` 保护与「设为特殊文件夹」子菜单）、账号设置「特殊文件夹」折叠区、删除策略对话框、清空废纸篓/垃圾邮件入口与“移动到”内建新文件夹。真机检查：
+
+- 标准 IMAP（如 QQ、网易 163、iCloud、Dovecot / Fastmail）、带 `INBOX.` 个人前缀的 IMAP（如 Cyrus / Courier）、Gmail、Exchange EWS 与 Microsoft 365 / Outlook（Graph）账号：创建含中文与 `&` 名称的顶层与嵌套文件夹，验证网页版同步显示且就地重命名后本机已缓存正文、标签与翻译无需重下。
+- 删除含超过 30 天未缓存历史邮件的普通 IMAP / Microsoft Graph 文件夹（选“先移到已删除”）：在网页版核对全部历史邮件均移入废纸篓、无丢失；Gmail 删除用户标签时确认邮件保留在“所有邮件”中，且 `[Gmail]` 节点不提供新建/重命名/删除。
+- 清空废纸篓 / 垃圾邮件：在支持 `UIDPLUS` 的 IMAP、Exchange EWS、Microsoft Graph、本机文件夹与 POP3 本机废纸篓中分别验证永久清空，在无 `UIDPLUS` 的 IMAP 服务器上确认安全拒绝而不发送裸 `EXPUNGE` 或 `CLOSE`。
+- 特殊文件夹映射：在未声明 `SPECIAL-USE` 或使用中文目录名（如「已发送」「垃圾箱」）的自建/国内 IMAP 服务器上，通过 **账号设置 → 特殊文件夹** 或侧栏右键 **设为特殊文件夹** 分别指定并恢复自动识别，确认离线也可生效、重同步后不丢失，且清空废纸篓 / 移动 / 删除行为跟随新映射。
+- 离线状态下本机文件夹新建、嵌套子文件夹、重命名、删除、清空废纸篓以及账号特殊文件夹映射修改均可完成，远端服务器结构变更操作给出明确网络错误提示而不损坏本机缓存。
+- 侧栏文件夹偏好、暂停后台同步与拖拽整理：自动化测试覆盖迁移 `0072_folder_preferences.sql` 与级联清理、置顶 / 取消置顶与简称校验、邮箱分组切换下的槽位保序重排、隐藏父目录不提升子目录且不产生折叠态“幽灵未读”、暂停后台同步跳过常规轮询与回填并在打开目录时经 `request_folder` 触发按需同步（IMAP / EWS / Graph）、本地同级排序与重置、命令面板置顶别名跳转，以及邮件拖放校验（同账号移动、远端拖入本地文件夹安全复制保留原件、跨在线账号禁放）。真机检查：在桌面端三平台分别验证拖拽单封与多选邮件到侧栏 / 置顶 / 本地文件夹、悬停自动展开折叠账号 / 父目录、置顶与同级文件夹拖拽排序、断网状态下修改侧栏偏好及对冷门目录暂停后台同步后点开按需刷新。
 
 ## 16. 搜索与验证码
 
@@ -517,7 +608,7 @@ Windows 额外通过插件的 WebView2 设置关闭浏览器快捷键、触摸�
 
 契约见 [MCP](../contracts/mcp.md)。自动测试覆盖 Unix socket 与 stdio bridge 的端到端握手、工具目录、默认授权、逐字段错误、超时与权限、发现文件生命周期、关闭即断开、废纸篓权限默认关闭与开关前后的一致性（`tools/list` 可见性、调用拒绝、`notifications/tools/list_changed` 推送、关闭总开关后清零），客户端配置（JSON / JSONC、TOML、YAML）的无损读写、冲突修复与路径降级，以及整理工具、发送与附件工具的授权范围、账号隔离、幂等键、撤销与草稿版本绑定；Windows 命名管道与 DACL 代码只在 Windows CI 编译并运行。真实环境检查：
 
-- 各支持的客户端在 macOS、Windows、Linux 上的完整接入：一键写入配置（含 Hermes 在 Unix `~/.hermes/config.yaml` 与 Windows `%LOCALAPPDATA%\hermes\config.yaml` 下的写入、`/reload mcp` 生效与干净移除）、备份与冲突处理、导入后需要用户确认、bridge 连接诊断、应用移动或数据目录迁移后的修复。
+- 各支持的客户端在 macOS、Windows、Linux 上的完整接入：一键写入配置（含 Hermes 在 Unix `~/.hermes/config.yaml` 与 Windows `%LOCALAPPDATA%\hermes\config.yaml` 下的写入、`/reload mcp` 生效与干净移除，Kimi Code 在 `~/.kimi-code/mcp.json` 下的写入、新建会话后生效与干净移除，以及 ZCode 在 `~/.zcode/cli/config.json` 下的写入、已打开任务 `/reload` 生效与干净移除）、备份与冲突处理、导入后需要用户确认、bridge 连接诊断、应用移动或数据目录迁移后的修复。
 - 平台、客户端与服务商组合：逐个记录客户端名称与版本、工具与账号，Linux 单独确认。
 - 工具行为：批量操作时当前邮件视图与未读数、界面与 Agent 交错操作后的撤销、打开既有草稿与关闭窗口、服务商策略停止状态下的工具响应。
 - 服务器移动：以同账号的真实归档文件夹为目标。核对排队时 `pendingChanges` 为 true，写回后在独立客户端核对原文件夹与目标文件夹。再覆盖原位置已变更、服务器拒绝和连接断开，核对结果后再重试。

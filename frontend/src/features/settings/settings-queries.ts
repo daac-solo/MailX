@@ -2,14 +2,15 @@ import { DEFAULT_MAIL_SETTINGS } from '@/features/mail/mail-defaults'
 import { useCallback, useEffect, useRef } from 'react'
 import { useDebouncedCallback } from '@tanstack/react-pacer'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import type { AppSettings, AssistantSettings, EmailSummarySettings, LayoutSettings, SettingsPatch, TranslationSettings } from '@/generated/accounts'
+import type { AppSettings, AssistantSettings, EmailSummarySettings, LayoutSettings, NetworkSettings, SecuritySettings, SettingsPatch, SettingsSnapshot, TranslationSettings } from '@/generated/accounts'
 import { DEFAULT_BADGE, DEFAULT_NOTIFICATIONS } from '@/features/notifications/defaults'
 import { DEFAULT_NOW } from '@/features/now/modules/defaults'
 import { DEFAULT_LAYOUT } from '@/features/shell/layout-defaults'
 import { DEFAULT_APPEARANCE, applyAppearance, cacheAppearance, clearLegacyTheme, legacyTheme } from '@/lib/appearance'
 import type { MailxClient } from '@/lib/mailx-client'
 import { settingsKeys } from '@/lib/query-client'
-import { acceptSettingsSnapshot, beginSettingsEdit, committedSettings, finishSettingsEdit, latestSettingsSnapshot } from '@/lib/settings-cache'
+import { acceptSettingsSnapshot, beginSettingsEdit, committedSettings, finishSettingsEdit, latestSettingsSnapshot, settingsSession } from '@/lib/settings-cache'
+import type { SettingsEdit } from '@/lib/settings-cache'
 import { ensureSettingsWatch, retainSettingsWatch } from '@/i18n/settings-watch'
 import { registerPendingLayoutSave } from './pending-layout-saves'
 
@@ -20,7 +21,9 @@ export function useSettings(client: MailxClient) {
     queryKey: settingsKeys.all,
     queryFn: async () => {
       await ensureSettingsWatch(client, queryClient)
-      return acceptSettingsSnapshot(queryClient, await client.getSettings())
+      // A logout while the read is in flight must not write the previous user's settings back.
+      const session = settingsSession(queryClient)
+      return acceptSettingsSnapshot(queryClient, await client.getSettings(), session)
     },
     staleTime: Infinity,
     structuralSharing: (_previous, incoming) => latestSettingsSnapshot(queryClient) ?? incoming,
@@ -30,36 +33,50 @@ export function useSettings(client: MailxClient) {
 /** Canonical snapshots and pending edits stay separate, including across host events. */
 function useSettingsSection<K extends keyof AppSettings>(client: MailxClient, section: K, defaults: AppSettings[K], optimistic = true) {
   const queryClient = useQueryClient()
-  return useMutation({
+  // The context is always a `SettingsEdit` that quotes the session the write belongs to.
+  return useMutation<SettingsSnapshot, unknown, Partial<AppSettings[K]>, SettingsEdit>({
     scope: { id: `settings-${section}` },
     mutationFn: (change: Partial<AppSettings[K]>) => {
       // Layout is shared by account ordering and independent width writers in
       // multiple windows. Let the core merge only the fields actually edited.
       if (section === 'layout') return client.updateSettings({ layout: change as Partial<LayoutSettings> })
+      if (section === 'profiles') return client.updateSettings({ profiles: change as SettingsPatch['profiles'] })
       const current = committedSettings(queryClient)?.[section]
       return client.updateSettings({ [section]: { ...defaults, ...current, ...change } } as SettingsPatch)
     },
-    onMutate: async (change) => {
+    onMutate: async (change): Promise<SettingsEdit> => {
       await queryClient.cancelQueries({ queryKey: settingsKeys.all })
-      return optimistic ? beginSettingsEdit(queryClient, section, change) : undefined
+      // Captured before the write leaves, so a result that arrives after a logout is dropped.
+      const epoch = settingsSession(queryClient)
+      return optimistic ? beginSettingsEdit(queryClient, section, change) : { epoch }
     },
-    onSuccess: (snapshot, _change, token) => finishSettingsEdit(queryClient, token, snapshot),
-    onError: (_error, _change, token) => finishSettingsEdit(queryClient, token),
+    onSuccess: (snapshot, _change, edit) => finishSettingsEdit(queryClient, edit, snapshot),
+    onError: (_error, _change, edit) => { if (edit) finishSettingsEdit(queryClient, edit) },
   })
 }
 
 export const useUpdateAppearance = (client: MailxClient) => useSettingsSection(client, 'appearance', DEFAULT_APPEARANCE)
-export const useUpdateSecurity = (client: MailxClient) => useSettingsSection(client, 'security', { remoteImages: 'ask', senderAvatars: false })
+export const DEFAULT_SECURITY: SecuritySettings = {
+  remoteImages: 'ask',
+  senderAvatars: false,
+  trustedImageSenders: [],
+  trustedImageDomains: [],
+}
+export const useUpdateSecurity = (client: MailxClient) => useSettingsSection(client, 'security', DEFAULT_SECURITY)
+export const useUpdateSecurityImmediate = (client: MailxClient) => useSettingsSection(client, 'security', DEFAULT_SECURITY, false)
+export const useUpdateProfiles = (client: MailxClient) => useSettingsSection(client, 'profiles', { profiles: [], activeProfileId: null, shortcutSlots: [] }, false)
 export const useUpdateLayout = (client: MailxClient) => useSettingsSection(client, 'layout', DEFAULT_LAYOUT)
 export const useUpdateNotifications = (client: MailxClient) => useSettingsSection(client, 'notifications', DEFAULT_NOTIFICATIONS)
 export const useUpdateBadge = (client: MailxClient) => useSettingsSection(client, 'badge', DEFAULT_BADGE)
 export const useUpdateNow = (client: MailxClient) => useSettingsSection(client, 'now', DEFAULT_NOW)
 export const useUpdateCompose = (client: MailxClient) => useSettingsSection(client, 'compose', { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window' })
 export const DEFAULT_TRANSLATION: TranslationSettings = {
-  provider: 'microsoftFree', microsoftRegion: '', route: { kind: 'direct' }, targetLanguage: 'auto', suggest: true,
-  neverSuggest: [], alwaysTranslate: [], includeQuotes: false, consentedProvider: null, consentedAi: null,
+  provider: 'microsoftFree', microsoftRegion: '', route: { kind: 'inherit' }, targetLanguage: 'auto', suggest: true,
+  neverSuggest: [], alwaysTranslate: [], includeQuotes: false, comparisonLayout: 'inline', comparisonStyle: 'quote', consentedProvider: null, consentedAi: null,
 }
 export const useUpdateTranslation = (client: MailxClient) => useSettingsSection(client, 'translation', DEFAULT_TRANSLATION)
+export const DEFAULT_NETWORK: NetworkSettings = { route: { kind: 'system' } }
+export const useUpdateNetwork = (client: MailxClient) => useSettingsSection(client, 'network', DEFAULT_NETWORK, false)
 export const DEFAULT_EMAIL_SUMMARY: EmailSummarySettings = { auto: false, senders: [], style: 'brief', language: { mode: 'interface' }, collapsed: false }
 export const DEFAULT_ACTION_ITEMS = { autoExtract: false, promptDismissed: false }
 export const DEFAULT_ASSISTANT: AssistantSettings = {
@@ -70,15 +87,16 @@ export const DEFAULT_ASSISTANT: AssistantSettings = {
 /** The core ignores `consented` in a write; consent changes only through the assistant's own commands. */
 export const useUpdateAssistant = (client: MailxClient) => useSettingsSection(client, 'assistant', DEFAULT_ASSISTANT)
 export const useUpdateMailSettings = (client: MailxClient) => useSettingsSection(client, 'mail', DEFAULT_MAIL_SETTINGS, false)
-export const useUpdateGeneral = (client: MailxClient) => useSettingsSection(client, 'general', { language: 'system', autoUpdate: true, closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'now', downloadDirectory: null, askDownloadLocation: true }, false)
+export const useUpdateGeneral = (client: MailxClient) => useSettingsSection(client, 'general', { language: 'system', autoUpdate: true, updateSource: 'github', closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'now', downloadDirectory: null, askDownloadLocation: true }, false)
 
 export function usePickDownloadDirectory(client: MailxClient) {
   const queryClient = useQueryClient()
   return useMutation({
     scope: { id: 'settings-general' },
     mutationFn: () => client.pickDownloadDirectory(),
-    onSuccess: (snapshot) => {
-      if (snapshot) acceptSettingsSnapshot(queryClient, snapshot)
+    onMutate: () => settingsSession(queryClient),
+    onSuccess: (snapshot, _input, session) => {
+      if (snapshot) acceptSettingsSnapshot(queryClient, snapshot, session)
     },
   })
 }
@@ -88,8 +106,9 @@ export function useClearDownloadDirectory(client: MailxClient) {
   return useMutation({
     scope: { id: 'settings-general' },
     mutationFn: () => client.clearDownloadDirectory(),
-    onSuccess: (snapshot) => {
-      acceptSettingsSnapshot(queryClient, snapshot)
+    onMutate: () => settingsSession(queryClient),
+    onSuccess: (snapshot, _input, session) => {
+      acceptSettingsSnapshot(queryClient, snapshot, session)
     },
   })
 }

@@ -54,7 +54,7 @@ function CommandDialog({
       </DialogHeader>
       <DialogContent
         className={cn(
-          "top-[18%] translate-y-0 gap-0 overflow-hidden rounded-xl p-0 sm:max-w-xl",
+          "top-[18%] my-0 gap-0 overflow-hidden rounded-xl p-0 sm:max-w-xl",
           className
         )}
         showCloseButton={false}
@@ -68,8 +68,12 @@ function CommandDialog({
 function CommandInput({
   className,
   tokens,
+  trailing,
   ...props
-}: React.ComponentProps<typeof CommandPrimitive.Input> & { tokens?: React.ReactNode }) {
+}: React.ComponentProps<typeof CommandPrimitive.Input> & {
+  tokens?: React.ReactNode
+  trailing?: React.ReactNode
+}) {
   return (
     <div
       data-slot="command-input-wrapper"
@@ -89,6 +93,7 @@ function CommandInput({
         )}
         {...props}
       />
+      {trailing}
     </div>
   )
 }
@@ -146,7 +151,7 @@ function CommandItem({
     <CommandPrimitive.Item
       data-slot="command-item"
       className={cn(
-        "relative flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-xs outline-hidden select-none data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50 data-[selected=true]:bg-muted data-[selected=true]:text-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+        "relative flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-xs outline-hidden select-none hover:bg-accent hover:text-accent-foreground data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50 data-[selected=true]:bg-accent data-[selected=true]:text-accent-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
         className
       )}
       {...props}

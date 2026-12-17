@@ -4,8 +4,8 @@ use chrono::{DateTime, SecondsFormat, Utc};
 
 use super::{AccountService, validate_email_id, validate_uuid};
 pub(crate) use crate::storage::messages::{
-    BackfillFolderJob, CachedMessage, CodeSource, FolderSyncCursor, NewMailRows, SenderCount,
-    SentRecipient, SyncTarget, TopSender,
+    BackfillFolderJob, CachedMessage, CodeSource, FolderSyncCursor, NewMailRows, OverviewScope,
+    SenderCount, SentRecipient, SyncTarget, TopSender,
 };
 use crate::{
     AppError,
@@ -89,113 +89,164 @@ impl AccountService {
     }
 
     pub fn list_emails(&self, query: &EmailListQuery) -> Result<EmailPage, AppError> {
-        let mut page = self.storage.list_emails(&validate_query(query)?)?;
-        self.enrich_fog_categories(&mut page.items)?;
-        Ok(page)
+        self.storage.list_emails(&validate_query(query)?)
     }
 
     /// Inbox mail received after `since` (RFC 3339, already normalized):
     /// per-account counts and the newest `latest` messages.
     pub(crate) fn overview_new_mail(
         &self,
+        scope: &OverviewScope<'_>,
         since: &str,
         latest: u32,
     ) -> Result<NewMailRows, AppError> {
-        self.storage.overview_new_mail(since, latest)
+        self.storage.overview_new_mail(scope, since, latest)
     }
 
     /// The top senders of inbox mail received after `since`.
     pub(crate) fn overview_new_senders(
         &self,
+        scope: &OverviewScope<'_>,
         since: &str,
         limit: u32,
     ) -> Result<Vec<TopSender>, AppError> {
-        self.storage.overview_new_senders(since, limit)
+        self.storage.overview_new_senders(scope, since, limit)
     }
 
     /// The top senders with at least `min_count` unread inbox messages.
     pub(crate) fn overview_unread_senders(
         &self,
+        scope: &OverviewScope<'_>,
         min_count: u32,
         limit: u32,
     ) -> Result<Vec<TopSender>, AppError> {
-        self.storage.overview_unread_senders(min_count, limit)
+        self.storage
+            .overview_unread_senders(scope, min_count, limit)
     }
 
-    pub(crate) fn overview_starred_unread(&self) -> Result<u32, AppError> {
-        self.storage.overview_starred_unread()
+    pub(crate) fn overview_starred_unread(
+        &self,
+        scope: &OverviewScope<'_>,
+    ) -> Result<u32, AppError> {
+        self.storage.overview_starred_unread(scope)
+    }
+
+    pub(crate) fn overview_priority_unread(
+        &self,
+        scope: &OverviewScope<'_>,
+    ) -> Result<u32, AppError> {
+        self.storage.overview_priority_unread(scope)
+    }
+
+    pub(crate) fn overview_focused_unread(
+        &self,
+        scope: &OverviewScope<'_>,
+        code_cutoff: &str,
+        limit: u32,
+    ) -> Result<Vec<EmailSummary>, AppError> {
+        self.storage
+            .overview_focused_unread(scope, code_cutoff, limit)
+    }
+
+    pub(crate) fn overview_category_unread(
+        &self,
+        scope: &OverviewScope<'_>,
+        code_cutoff: &str,
+    ) -> Result<crate::mail::CategoryUnreadCounts, AppError> {
+        self.storage.overview_category_unread(scope, code_cutoff)
     }
 
     pub(crate) fn overview_code_sources(
         &self,
+        scope: &OverviewScope<'_>,
         after: &str,
         limit: u32,
         max_text_bytes: usize,
     ) -> Result<Vec<CodeSource>, AppError> {
         self.storage
-            .overview_code_sources(after, limit, max_text_bytes)
+            .overview_code_sources(scope, after, limit, max_text_bytes)
     }
 
     pub(crate) fn overview_attachments(
         &self,
+        scope: &OverviewScope<'_>,
         after: &str,
         limit: u32,
     ) -> Result<Vec<(EmailSummary, Vec<String>)>, AppError> {
-        self.storage.overview_attachments(after, limit)
+        self.storage.overview_attachments(scope, after, limit)
     }
 
     /// Inbox mail received per range `[bounds[i], bounds[i + 1])`, archived
     /// mail included.
-    pub(crate) fn overview_received(&self, bounds: &[String]) -> Result<Vec<u32>, AppError> {
-        self.storage.overview_received(bounds)
+    pub(crate) fn overview_received(
+        &self,
+        scope: &OverviewScope<'_>,
+        bounds: &[String],
+    ) -> Result<Vec<u32>, AppError> {
+        self.storage.overview_received(scope, bounds)
     }
 
     pub(crate) fn overview_inbox_unread(
         &self,
+        scope: &OverviewScope<'_>,
         from: &str,
         to: &str,
     ) -> Result<(u32, u32), AppError> {
-        self.storage.overview_inbox_unread(from, to)
+        self.storage.overview_inbox_unread(scope, from, to)
     }
 
-    pub(crate) fn overview_sent(&self, from: &str, to: &str) -> Result<u32, AppError> {
-        self.storage.overview_sent(from, to)
+    pub(crate) fn overview_sent(
+        &self,
+        scope: &OverviewScope<'_>,
+        from: &str,
+        to: &str,
+    ) -> Result<u32, AppError> {
+        self.storage.overview_sent(scope, from, to)
     }
 
     pub(crate) fn overview_history_complete(
         &self,
+        scope: &OverviewScope<'_>,
         window_start_by: &str,
     ) -> Result<bool, AppError> {
-        self.storage.overview_history_complete(window_start_by)
+        self.storage
+            .overview_history_complete(scope, window_start_by)
     }
 
     pub(crate) fn overview_senders(
         &self,
+        scope: &OverviewScope<'_>,
         from: &str,
         to: &str,
     ) -> Result<Vec<SenderCount>, AppError> {
-        self.storage.overview_senders(from, to)
+        self.storage.overview_senders(scope, from, to)
     }
 
     pub(crate) fn overview_sender_name(
         &self,
+        scope: &OverviewScope<'_>,
         address: &str,
         from: &str,
         to: &str,
     ) -> Result<Option<(String, String)>, AppError> {
-        self.storage.overview_sender_name(address, from, to)
+        self.storage.overview_sender_name(scope, address, from, to)
     }
 
     pub(crate) fn overview_sent_recipients(
         &self,
+        scope: &OverviewScope<'_>,
         from: &str,
         to: &str,
     ) -> Result<Vec<SentRecipient>, AppError> {
-        self.storage.overview_sent_recipients(from, to)
+        self.storage.overview_sent_recipients(scope, from, to)
     }
 
-    pub(crate) fn overview_sent_to(&self, candidates: &[String]) -> Result<Vec<String>, AppError> {
-        self.storage.overview_sent_to(candidates)
+    pub(crate) fn overview_sent_to(
+        &self,
+        scope: &OverviewScope<'_>,
+        candidates: &[String],
+    ) -> Result<Vec<String>, AppError> {
+        self.storage.overview_sent_to(scope, candidates)
     }
 
     pub(crate) fn known_correspondents(
@@ -250,12 +301,48 @@ impl AccountService {
         self.storage.conversation_page(email_id, after, limit)
     }
 
+    pub(crate) fn conversation_page_snapshot(
+        &self,
+        email_id: &str,
+        after: Option<(&str, &str)>,
+        limit: u32,
+    ) -> Result<Option<ConversationPage>, AppError> {
+        validate_email_id(email_id)?;
+        self.storage
+            .conversation_page_snapshot(email_id, after, limit)
+    }
+
     pub(crate) fn sync_folders(
         &self,
         account_id: &str,
         source: &str,
     ) -> Result<Vec<(String, String)>, AppError> {
         self.storage.sync_folders(account_id, source)
+    }
+
+    pub(crate) fn sync_folders_with_requested(
+        &self,
+        account_id: &str,
+        source: &str,
+        requested_ids: &std::collections::HashSet<String>,
+    ) -> Result<Vec<(String, String)>, AppError> {
+        self.storage
+            .sync_folders_with_requested(account_id, source, requested_ids)
+    }
+
+    pub(crate) fn on_demand_mirror_folder_account(
+        &self,
+        folder_id: &str,
+    ) -> Result<Option<String>, AppError> {
+        self.storage.on_demand_mirror_folder_account(folder_id)
+    }
+
+    pub(crate) fn on_demand_mirror_folder_ids(
+        &self,
+        account_id: &str,
+        source: &str,
+    ) -> Result<std::collections::HashSet<String>, AppError> {
+        self.storage.on_demand_mirror_folder_ids(account_id, source)
     }
 
     pub(crate) fn folder_role(
@@ -476,6 +563,9 @@ fn validate_query(query: &EmailListQuery) -> Result<ValidatedEmailQuery, AppErro
     if let Some(folder_id) = &query.folder_id {
         validate_uuid(folder_id, "folderId")?;
     }
+    if let Some(tag_id) = &query.tag_id {
+        validate_uuid(tag_id, "tagId")?;
+    }
     if query.keep_ids.len() > MAX_KEEP_IDS {
         return Err(AppError::validation("keepIds"));
     }
@@ -507,6 +597,14 @@ fn validate_query(query: &EmailListQuery) -> Result<ValidatedEmailQuery, AppErro
         .as_deref()
         .map(|value| super::contacts::normalize_sender_address(value, "fromAddress"))
         .transpose()?;
+    query.from_sender_name = super::contacts::normalize_optional_sender_name(
+        query.from_sender_name.as_deref(),
+        "fromSenderName",
+    )?
+    .map(|(_, key)| key);
+    if query.from_sender_name.is_some() && query.from_address.is_none() {
+        return Err(AppError::validation("fromSenderName"));
+    }
     let cursor = query
         .cursor
         .as_ref()
@@ -558,9 +656,68 @@ impl AccountService {
             .set_messages_flags(message_ids, is_read, is_starred)
     }
 
+    pub fn list_mail_tags(&self) -> Result<Vec<crate::mail::MailTag>, AppError> {
+        self.storage.list_mail_tags()
+    }
+
+    pub(crate) fn list_mail_tags_for_accounts(
+        &self,
+        account_ids: Option<&[String]>,
+    ) -> Result<Vec<crate::mail::MailTag>, AppError> {
+        self.storage.list_mail_tags_for_accounts(account_ids)
+    }
+
+    pub(crate) fn find_mail_tag_by_id_or_name(
+        &self,
+        identifier: &str,
+    ) -> Result<Option<crate::mail::MailTag>, AppError> {
+        self.storage.find_mail_tag_by_id_or_name(identifier)
+    }
+
+    pub(crate) fn next_tag_preset_color(&self) -> Result<String, AppError> {
+        self.storage.next_tag_preset_color()
+    }
+
+    pub fn create_mail_tag(
+        &mut self,
+        request: &crate::mail::CreateMailTagRequest,
+    ) -> Result<crate::mail::MailTag, AppError> {
+        self.storage.create_mail_tag(request)
+    }
+
+    pub fn update_mail_tag(
+        &mut self,
+        request: &crate::mail::UpdateMailTagRequest,
+    ) -> Result<crate::mail::MailTag, AppError> {
+        self.storage.update_mail_tag(request)
+    }
+
+    pub fn delete_mail_tag(&mut self, id: &str) -> Result<(), AppError> {
+        self.storage.delete_mail_tag(id)
+    }
+
+    pub fn reorder_mail_tags(
+        &mut self,
+        tag_ids: &[String],
+    ) -> Result<Vec<crate::mail::MailTag>, AppError> {
+        self.storage.reorder_mail_tags(tag_ids)
+    }
+
+    pub(crate) fn set_email_tags(
+        &mut self,
+        request: &crate::mail::SetEmailTagsRequest,
+        partial: bool,
+    ) -> Result<crate::storage::tags::TagMutation, AppError> {
+        for id in &request.email_ids {
+            validate_email_id(id).map_err(|_| AppError::validation("emailIds"))?;
+        }
+        self.storage.set_email_tags(request, partial)
+    }
+
     pub(crate) fn mark_scope_read(
         &mut self,
         scope: &crate::mail::MarkReadScope,
+        account_ids: Option<&[String]>,
     ) -> Result<
         (
             u32,
@@ -569,7 +726,10 @@ impl AccountService {
         ),
         AppError,
     > {
-        self.storage.mark_scope_read(scope)
+        for account_id in account_ids.into_iter().flatten() {
+            validate_uuid(account_id, "accountIds")?;
+        }
+        self.storage.mark_scope_read(scope, account_ids)
     }
 
     pub(crate) fn pending_flag_changes(
@@ -619,40 +779,7 @@ impl AccountService {
         self.storage.mark_folder_flaggable(folder_id)
     }
 
-    fn enrich_fog_categories(&self, items: &mut [EmailSummary]) -> Result<(), AppError> {
-        if items.is_empty() {
-            return Ok(());
-        }
-        let ids: Vec<String> = items
-            .iter()
-            .filter(|e| !e.id.starts_with("local-sent:"))
-            .map(|e| e.id.clone())
-            .collect();
-        let hints = self.storage.classification_hints_for_ids(&ids)?;
-        let senders: Vec<String> = items
-            .iter()
-            .map(|e| e.from.address.to_ascii_lowercase())
-            .collect::<std::collections::HashSet<_>>()
-            .into_iter()
-            .collect();
-        let correspondents: std::collections::HashSet<String> = self
-            .storage
-            .overview_sent_to(&senders)?
-            .into_iter()
-            .collect();
-        let overrides = self.storage.all_sender_fog_overrides()?;
-        let override_map: std::collections::HashMap<&str, crate::mail::fog_category::FogCategory> =
-            overrides.iter().map(|(a, c)| (a.as_str(), *c)).collect();
-        for item in items.iter_mut() {
-            let addr = item.from.address.to_ascii_lowercase();
-            let h = hints.get(&item.id).copied().unwrap_or(0);
-            item.fog_category = Some(crate::mail::fog_category::classify(
-                &addr,
-                h,
-                &|a| correspondents.contains(a),
-                override_map.get(addr.as_str()).copied(),
-            ));
-        }
-        Ok(())
+    pub(crate) fn is_message_sender_blocked(&self, message_id: &str) -> Result<bool, AppError> {
+        self.storage.is_message_sender_blocked(message_id)
     }
 }

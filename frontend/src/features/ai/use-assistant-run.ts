@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { AssistantEvent, ConfirmationRequest, ErrorCode, FinishedReason, PendingConfirmation, RunKind, RunSnapshot, RunState, ToolActivity } from '@/generated/accounts'
 import { MailxClientError, type MailxClient } from '@/lib/mailx-client'
 
@@ -256,7 +256,7 @@ export function useAssistantRun(client: MailxClient, options: { resume?: string;
     apply(event)
   }, [apply, recover])
 
-  useEffect(() => client.onAssistantEvent(receive), [client, receive])
+  useLayoutEffect(() => client.onAssistantEvent(receive), [client, receive])
 
   const cancelId = useCallback((id: string) => { api.cancel(id).catch(() => undefined) }, [api])
 
@@ -307,7 +307,13 @@ export function useAssistantRun(client: MailxClient, options: { resume?: string;
   const cancel = useCallback(() => {
     const id = runId.current
     if (id && runIsActive(live.current.state)) cancelId(id)
-  }, [cancelId])
+    else if (starting.current) {
+      starting.current = false
+      generation.current += 1
+      early.current = []
+      update({ state: 'canceled' }, true)
+    }
+  }, [cancelId, update])
 
   const { resume } = options
   useEffect(() => {

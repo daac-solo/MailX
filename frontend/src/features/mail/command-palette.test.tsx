@@ -30,7 +30,7 @@ describe('command palette', () => {
     const { palette } = await openPalette()
     expect(within(palette).getByText('跳转')).toBeInTheDocument()
     expect(within(palette).getByText('命令')).toBeInTheDocument()
-    expect(within(palette).getByRole('option', { name: '全部收件箱' })).toBeInTheDocument()
+    expect(within(palette).getByRole('option', { name: '收件箱' })).toBeInTheDocument()
     expect(within(palette).getByRole('option', { name: '打开设置' })).toBeInTheDocument()
     await userEvent.keyboard('{Escape}')
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
@@ -60,6 +60,43 @@ describe('command palette', () => {
     expect(screen.getByRole('button', { name: '搜索邮件' })).toHaveTextContent('路线图')
   })
 
+  it('selects an exact localized switch command over mail search and longer profile names', async () => {
+    const client = createMockClient()
+    const [account] = await client.listAccounts()
+    const profiles = ['QA 10', 'QA 1'].map((name, i) => ({
+      id: `qa-${i}`, name, color: '#1d4ed8', accountIds: [account.id], defaultSenderAccountId: null,
+    }))
+    await client.updateSettings({ profiles: { profiles } })
+    const { input, palette } = await openPalette(client)
+    await userEvent.type(input, 'QA 1')
+    expect(within(palette).getByRole('option', { selected: true })).toHaveAccessibleName(/搜索「QA 1」/)
+    await userEvent.clear(input)
+    await userEvent.type(input, '切换到qa 1')
+    expect(within(palette).getByRole('option', { selected: true })).toHaveAccessibleName('切换到QA 1')
+    expect(within(palette).getByRole('option', { name: '切换到QA 10' })).toBeInTheDocument()
+    await userEvent.keyboard('{Enter}')
+    await waitFor(async () => expect((await client.getSettings()).settings.profiles.activeProfileId).toBe(profiles[1].id))
+  })
+
+  it('returns to mail search when an exact switch command is edited into a partial match', async () => {
+    const { input, palette } = await openPalette()
+    await userEvent.type(input, '切换到全部账号')
+    expect(within(palette).getByRole('option', { selected: true })).toHaveAccessibleName('切换到全部账号')
+    await userEvent.keyboard('{Backspace}')
+    expect(within(palette).getByRole('option', { selected: true })).toHaveAccessibleName(/搜索「切换到全部账」/)
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(screen.getByRole('button', { name: '搜索邮件' })).toHaveTextContent('切换到全部账'))
+  })
+
+  it('lets the user search for the literal switch command instead', async () => {
+    const { input, palette } = await openPalette()
+    await userEvent.type(input, '切换到全部账号')
+    await userEvent.keyboard('{ArrowDown}')
+    expect(within(palette).getByRole('option', { selected: true })).toHaveAccessibleName(/搜索「切换到全部账号」/)
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(screen.getByRole('button', { name: '搜索邮件' })).toHaveTextContent('切换到全部账号'))
+  })
+
   it('opens a previewed message with the search applied', async () => {
     const { input } = await openPalette()
     await userEvent.type(input, '路线图')
@@ -73,8 +110,8 @@ describe('command palette', () => {
     const { input, palette } = await openPalette(client)
     await userEvent.type(input, '路线图 最近7天')
     const [combined, literal] = within(palette).getAllByRole('option')
-    expect(combined).toHaveTextContent('在 全部收件箱 中搜索「最近 7 天 · 路线图」')
-    expect(literal).toHaveTextContent('在 全部收件箱 中搜索「路线图 最近7天」')
+    expect(combined).toHaveTextContent('在 收件箱 中搜索「最近 7 天 · 路线图」')
+    expect(literal).toHaveTextContent('在 收件箱 中搜索「路线图 最近7天」')
     const preview = await within(palette).findByRole('option', { name: /第三季度产品路线图评审/ })
     expect(list).toHaveBeenCalledWith(expect.objectContaining({
       text: '路线图', receivedAfter: expect.any(String), receivedBefore: expect.any(String), limit: 8, archive: 'include',
@@ -95,7 +132,7 @@ describe('command palette', () => {
     await userEvent.click(await screen.findByRole('button', { name: '搜索邮件' }))
     const next = await screen.findByRole('combobox')
     await userEvent.type(next, '附件')
-    expect(screen.getAllByRole('option', { name: /在 全部收件箱 中搜索/ })).toHaveLength(1)
+    expect(screen.getAllByRole('option', { name: /在 收件箱 中搜索/ })).toHaveLength(1)
     await userEvent.clear(next)
     await userEvent.type(next, '今天')
     const [structured, literal] = screen.getAllByRole('option')
@@ -168,8 +205,8 @@ describe('command palette', () => {
     const { input, palette } = await openPalette(client)
     await userEvent.type(input, '今天')
     const [date, literal] = within(palette).getAllByRole('option')
-    expect(date).toHaveTextContent('在 全部收件箱 中按日期查找 · 今天')
-    expect(literal).toHaveTextContent('在 全部收件箱 中搜索「今天」')
+    expect(date).toHaveTextContent('在 收件箱 中按日期查找 · 今天')
+    expect(literal).toHaveTextContent('在 收件箱 中搜索「今天」')
     await userEvent.click(literal)
     await waitFor(() => expect(list).toHaveBeenCalledWith(expect.objectContaining({
       text: '今天', receivedAfter: null, receivedBefore: null,
@@ -198,7 +235,7 @@ describe('command palette', () => {
     await userEvent.click(trigger)
     await screen.findByRole('combobox')
     await userEvent.keyboard('{Backspace}{Enter}')
-    await waitFor(() => expect(trigger).toHaveTextContent('在 全部收件箱 中搜索'))
+    await waitFor(() => expect(trigger).toHaveTextContent('在 收件箱 中搜索'))
   })
 
   it('edits an applied date in the calendar, backs out with Escape and applies a rolling preset', async () => {
@@ -224,9 +261,9 @@ describe('command palette', () => {
   it('offers the same views as the top of the sidebar, before the folders', async () => {
     const { palette } = await openPalette()
     const jumps = within(palette).getAllByRole('option').map((option) => option.textContent ?? '')
-    const views = ['此刻', '全部收件箱', '星标', '草稿', '全部已发送', '全部已归档', '全部垃圾邮件', '全部已删除']
+    const views = ['此刻', '收件箱', '未读', '星标', '草稿', '已发送', '已归档', '垃圾邮件', '已删除']
     expect(jumps.filter((label) => views.includes(label))).toEqual(views)
-    expect(jumps.indexOf('全部已删除')).toBeLessThan(jumps.findIndex((label) => label.includes(' · ')))
+    expect(jumps.indexOf('已删除')).toBeLessThan(jumps.findIndex((label) => label.includes(' · ')))
     // A server archive folder keeps its own name, apart from the local archive.
     expect(jumps).toContain('工作邮箱 · 归档')
   })
@@ -280,7 +317,7 @@ describe('command palette', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: '搜索邮件' })).toHaveTextContent('路线图'))
     await userEvent.click(screen.getByRole('button', { name: '搜索邮件' }))
     await userEvent.click(await screen.findByRole('option', { name: /清除搜索/ }))
-    await waitFor(() => expect(screen.getByRole('button', { name: '搜索邮件' })).toHaveTextContent('在 全部收件箱 中搜索'))
+    await waitFor(() => expect(screen.getByRole('button', { name: '搜索邮件' })).toHaveTextContent('在 收件箱 中搜索'))
   })
 
   it('offers 写邮件 as a command and opens a composer for a new draft', async () => {
@@ -311,5 +348,28 @@ describe('command palette', () => {
     await userEvent.type(input, '更新')
     await userEvent.click(await screen.findByRole('option', { name: '检查更新' }))
     await waitFor(() => expect(checkSpy).toHaveBeenCalledOnce())
+  })
+
+  it('highlights matched keywords inside live mail preview rows in the command palette', async () => {
+    const { input, palette } = await openPalette()
+    await userEvent.type(input, '路线图')
+    await waitFor(() => {
+      const marks = [...palette.querySelectorAll('mark')].map((node) => node.textContent)
+      expect(marks).toContain('路线图')
+    })
+  })
+
+  it('jumps to a pinned folder by its custom alias', async () => {
+    const client = createMockClient()
+    const accounts = await client.listAccounts()
+    const folders = await client.listFolders(accounts[0]!.id)
+    const target = folders.find((f) => f.role === 'other' && f.selectable) ?? folders.find((f) => f.selectable)!
+    await client.setFolderPreferences({ folderId: target.id, pinned: true, pinnedAlias: 'VIP简报' })
+
+    const { input, palette } = await openPalette(client)
+    await userEvent.type(input, 'VIP简报')
+    const option = await within(palette).findByRole('option', { name: /已置顶.*VIP简报/ })
+    await userEvent.click(option)
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
   })
 })

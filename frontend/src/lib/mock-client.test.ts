@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { emailQuery } from '@/features/mail/format'
+import { MailxClientError } from './mailx-client'
 import { createMockClient } from './mock-client'
 import type { AssistantEvent, ConnectionInput } from '@/generated/accounts'
 
@@ -149,6 +150,10 @@ describe('mock provider help', () => {
         sina: 'https://help.sina.com.cn/comquestiondetail/view/1566/',
         feishu: 'https://www.feishu.cn/hc/zh-CN/articles/902478147400',
         lark: 'https://www.larksuite.com/hc/en-US/articles/378111206512-log-in-to-lark-mail-through-a-third-party-email-client',
+        aliyun: 'https://help.aliyun.com/zh/document_detail/36576.html',
+        'aliyun-qiye': 'https://help.aliyun.com/zh/document_detail/36576.html',
+        yahoo: 'https://help.yahoo.com/kb/generate-third-party-passwords-sln15241.html',
+        yandex: 'https://yandex.com/support/yandex-360/customers/mail/en/mail-clients/others',
       }
       for (const [providerId, url] of Object.entries(helpUrls)) {
         await client.openProviderHelp(providerId)
@@ -158,7 +163,10 @@ describe('mock provider help', () => {
         'https://example.com', 'constructor', 'netease', '139.com', '139/../', 'icloud.com', 'icloud/../', 'ICLOUD', 'gmail.com', 'GMAIL', 'google', '',
         'SINA', 'sina.com', 'fastmail', 'Fastmail', 'fastmail.com', 'fastmail ',
         'FEISHU', 'feishu/../', 'feishu-intl', 'lark-cn', 'LARK', 'larksuite',
-        helpUrls.sina, helpUrls.feishu, helpUrls.lark,
+        'ALIYUN', 'aliyun.com', 'qiye.aliyun.com', 'aliyun_qiye',
+        'YAHOO', 'yahoo.com', 'yahoo.co.jp', 'ymail.com',
+        'YANDEX', 'yandex.com', 'yandex.ru', 'ya.ru',
+        helpUrls.sina, helpUrls.feishu, helpUrls.lark, helpUrls.aliyun, helpUrls.yahoo, helpUrls.yandex,
       ]) {
         await expect(client.openProviderHelp(providerId)).rejects.toMatchObject({ failure: { code: 'validation', field: 'providerId' } })
       }
@@ -641,17 +649,18 @@ describe('mock browser sign-in', () => {
   })
 
   it.each([
-    ['microsoft-personal', 'lin@outlook.com', 'smtp-mail.outlook.com'],
-    ['microsoft-work', 'lin@contoso.com', 'smtp.office365.com'],
-  ])('fills the same servers as the core registration for %s, never placeholders', async (providerId, address, smtpHost) => {
+    ['microsoft-personal', 'lin@outlook.com'],
+    ['microsoft-work', 'lin@contoso.com'],
+  ])('creates a Microsoft Graph account for %s with no IMAP/SMTP placeholders', async (providerId, address) => {
     const client = createMockClient()
     const { sessionId } = await signIn(client, providerId)
     const account = await client.createOAuthAccount({ sessionId, requestId: crypto.randomUUID(), profile })
     expect(account.emailAddress).toBe(address)
-    if (!('imap' in account)) throw new Error('OAuth IMAP fixture')
-    expect(account.imap).toEqual({ host: 'outlook.office365.com', port: 993, tls: 'implicit', username: address })
-    expect(account.smtp).toEqual({ host: smtpHost, port: 587, tls: 'startTls', username: address })
-    expect(await client.getAccount(account.id)).toMatchObject({ imap: account.imap, smtp: account.smtp })
+    if (!('backend' in account)) throw new Error('expected Graph account')
+    expect(account.backend).toBe('graph')
+    expect('imap' in account).toBe(false)
+    expect('smtp' in account).toBe(false)
+    expect(await client.getAccount(account.id)).toMatchObject({ backend: 'graph', emailAddress: address })
   })
 
   it('asks for the address when the sign-in name is an alias, and accepts any typed address without another browser trip', async () => {
@@ -665,8 +674,8 @@ describe('mock browser sign-in', () => {
     expect(await client.confirmOAuthMailbox({ sessionId, emailAddress: ' real@outlook.com ' })).toEqual({ kind: 'verified', emailAddress: 'real@outlook.com' })
     const account = await client.createOAuthAccount({ sessionId, requestId: crypto.randomUUID(), profile })
     expect(account.emailAddress).toBe('real@outlook.com')
-    if (!('imap' in account)) throw new Error('OAuth IMAP fixture')
-    expect(account.imap.username).toBe('real@outlook.com')
+    if (!('backend' in account)) throw new Error('expected Graph account')
+    expect(account.backend).toBe('graph')
   })
 
   it('keeps refusing addresses that start with refused and ends the session after five tries', async () => {
@@ -751,11 +760,15 @@ describe('mock contact views and sender aggregation', () => {
     expect(grouped).toHaveLength(plain.length - own.length + 1)
     const row = grouped.find((item) => item.senderGroup)!
     expect(row.id).toBe(own[0].id)
-    expect(row.senderGroup).toEqual({ address, total, unread: own.filter((item) => !item.isRead).length })
+    expect(row.senderGroup).toMatchObject({ address, total, unread: own.filter((item) => !item.isRead).length })
     // Counts follow the other filters, and a search or a sender view never groups.
     const unread = (await client.listEmails({ ...inbox, groupSenders: true, unread: true })).items
     const unreadOwn = own.filter((item) => !item.isRead)
-    expect(unread.find((item) => item.senderGroup)?.senderGroup).toEqual(unreadOwn.length ? { address, total: unreadOwn.length, unread: unreadOwn.length } : undefined)
+    if (unreadOwn.length) {
+      expect(unread.find((item) => item.senderGroup)?.senderGroup).toMatchObject({ address, total: unreadOwn.length, unread: unreadOwn.length })
+    } else {
+      expect(unread.find((item) => item.senderGroup)).toBeUndefined()
+    }
     expect((await client.listEmails({ ...inbox, groupSenders: true, fromAddress: address })).items).toHaveLength(total)
     expect((await client.listEmails({ ...inbox, groupSenders: true, text: address })).items.every((item) => item.senderGroup === null)).toBe(true)
     // Group rows are not selectable; the grouped sender's messages are left out.
@@ -769,6 +782,15 @@ describe('mock contact views and sender aggregation', () => {
     expect(await client.listContactAggregations()).toEqual([])
     expect((await client.listEmails({ ...inbox, groupSenders: true })).items).toHaveLength(plain.length)
     await expect(client.setContactAggregation('nope', true)).rejects.toMatchObject({ failure: { code: 'validation', field: 'address' } })
+
+    // Renaming and clearing custom display name on a grouped contact.
+    await client.setContactAggregation(address, true)
+    const renamed = await client.renameContactAggregation(address, '  VIP 发件人  ')
+    expect(renamed.customName).toBe('VIP 发件人')
+    expect(renamed.displayName).toBe('VIP 发件人')
+    const cleared = await client.renameContactAggregation(address, '   ')
+    expect(cleared.customName).toBeUndefined()
+    await client.setContactAggregation(address, false)
   })
 })
 
@@ -935,17 +957,23 @@ describe('mock assistant', () => {
     return events
   }
   const finished = (client: ReturnType<typeof createMockClient>, runId: string) =>
-    vi.waitFor(async () => {
-      const snapshot = await client.assistantSnapshot(runId)
-      expect(['completed', 'failed', 'canceled']).toContain(snapshot.state)
-      return snapshot
-    })
+    vi.waitFor(
+      async () => {
+        const snapshot = await client.assistantSnapshot(runId)
+        expect(['completed', 'failed', 'canceled']).toContain(snapshot.state)
+        return snapshot
+      },
+      { timeout: 5_000 },
+    )
   const asking = (client: ReturnType<typeof createMockClient>, runId: string) =>
-    vi.waitFor(async () => {
-      const snapshot = await client.assistantSnapshot(runId)
-      expect(snapshot.pending).not.toBeNull()
-      return snapshot
-    })
+    vi.waitFor(
+      async () => {
+        const snapshot = await client.assistantSnapshot(runId)
+        expect(snapshot.pending).not.toBeNull()
+        return snapshot
+      },
+      { timeout: 5_000 },
+    )
   const chat = (message: string) => ({ kind: { type: 'chat' as const, message } })
   const now = { kind: { type: 'nowSummary' as const, since: null, fresh: false } }
 
@@ -1202,5 +1230,35 @@ describe('mock source signatures', () => {
     const signature = updated.signatures.find((item) => item.id === id)!
     expect(signature.editorMode).toBe('source')
     expect(signature.bodyHtml).toContain('<td style="color:red">Kept</td>')
+  })
+})
+
+describe('mock client proxy fallback', () => {
+  it('returns no-op subscribers for unimplemented on* properties and rejects other unimplemented methods cleanly', async () => {
+    const client = createMockClient()
+    const dynamic = client as unknown as Record<string, unknown>
+
+    // Resolving a mock client through a Promise must not treat it as a thenable.
+    await expect(Promise.resolve(client)).resolves.toBe(client)
+    expect(dynamic.then).toBeUndefined()
+    expect(dynamic.toJSON).toBeUndefined()
+    expect(dynamic[Symbol.for('mailx.unmocked') as unknown as string]).toBeUndefined()
+    expect(client.toString()).toBe('[object Object]')
+
+    const onFutureEvent = dynamic.onFutureHostEvent as (listener: () => void) => () => void
+    expect(onFutureEvent).toBeTypeOf('function')
+    const unsubscribe = onFutureEvent(() => undefined)
+    expect(unsubscribe).toBeTypeOf('function')
+    expect(() => unsubscribe()).not.toThrow()
+
+    const futureRpc = dynamic.futureUnmockedRpc as () => Promise<unknown>
+    expect(futureRpc).toBeTypeOf('function')
+    const error = await futureRpc().catch((cause: unknown) => cause)
+    expect(error).toBeInstanceOf(MailxClientError)
+    expect((error as MailxClientError).failure).toEqual({
+      code: 'unsupported',
+      message: 'Mock client does not implement futureUnmockedRpc',
+      field: null,
+    })
   })
 })

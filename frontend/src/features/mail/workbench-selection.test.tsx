@@ -145,6 +145,36 @@ describe('selecting messages in the list', () => {
     expect(screen.queryByText('一次最多处理 500 封')).not.toBeInTheDocument()
   })
 
+  it('limits All Unread to the matching selection and restores failed read changes', async () => {
+    const items = Array.from({ length: 500 }, (_, i) => email(String(i), { isRead: false }))
+    const { client, user } = await setup(items.slice(0, 2))
+    client.selectEmails.mockResolvedValue({ items, truncated: true })
+    client.setFlags.mockRejectedValueOnce(new Error('offline'))
+    await user.click(screen.getByRole('button', { name: '未读' }))
+    expect(screen.queryByRole('tab', { name: '未读' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '搜索邮件' }))
+    const input = await screen.findByRole('combobox')
+    await user.type(input, 'report')
+    const scope = {
+      folderId: null, folderRole: null, accountIds: null, unread: true, text: 'report',
+      excludeFolderRoles: ['junk', 'trash', 'drafts', 'sent'], archive: 'exclude', snooze: 'exclude', blocked: 'exclude',
+      focusedInbox: false, groupSenders: false,
+    }
+    await waitFor(() => expect(client.listEmails).toHaveBeenLastCalledWith(expect.objectContaining(scope)))
+    await user.keyboard('{Enter}')
+    await waitFor(() => expect(client.listEmails).toHaveBeenLastCalledWith(expect.objectContaining({ ...scope, limit: 100 })))
+    await user.click(screen.getByRole('button', { name: '选择' }))
+    await user.click(toolbar().getByRole('button', { name: '全选' }))
+    expect(await toolbar().findByText('已选 500 封')).toBeInTheDocument()
+    expect(client.selectEmails).toHaveBeenCalledWith(expect.objectContaining({ ...scope, limit: null, cursor: null }))
+    expect(screen.getByText('一次最多处理 500 封')).toBeInTheDocument()
+    await user.click(toolbar().getByRole('button', { name: '标为已读' }))
+    expect(await screen.findByText('无法更改已读状态', { selector: 'h2' })).toBeInTheDocument()
+    expect(client.setFlags).toHaveBeenCalledWith(items.map(({ id }) => id), 'read', true)
+    expect(client.markScopeRead).not.toHaveBeenCalled()
+    expect(toolbar().getByRole('button', { name: '标为已读' })).toBeEnabled()
+  })
+
   it('offers "mark as read" while any picked message is unread, and changes them in one call', async () => {
     const { client, user } = await setup([email('a', { isRead: false }), email('b')])
     await user.click(screen.getByRole('button', { name: '选择' }))
@@ -215,5 +245,40 @@ describe('selecting messages in the list', () => {
     expect(await screen.findByText('已归档 2 封')).toBeInTheDocument()
     await act(async () => { await user.click(screen.getByRole('button', { name: '撤销' })) })
     await waitFor(() => expect(client.undoArchive).toHaveBeenCalledWith('archive-9'))
+  })
+
+  it('enters selection mode and selects all messages on Ctrl+A directly or while the list right-click menu is open', async () => {
+    const { client, user } = await setup([email('a'), email('b')])
+    client.selectEmails.mockResolvedValue({
+      items: ['a', 'b'].map((id) => ({ id, accountId: account.id, folderId: inbox.id, isRead: true, isStarred: false, archived: false, localOnly: false })),
+      truncated: false,
+    })
+
+    // Right-clicking a list row opens the context menu; pressing Ctrl+A closes it and selects all messages.
+    fireEvent.contextMenu(rows()[0])
+    expect(await screen.findByRole('menu', { name: '邮件菜单' })).toBeInTheDocument()
+    await user.keyboard('{Control>}a{/Control}')
+    expect(await toolbar().findByText('已选 2 封')).toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByRole('menu', { name: '邮件菜单' })).not.toBeInTheDocument())
+
+    // Esc exits selection mode; pressing Ctrl+A again outside selection mode selects all again.
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('toolbar', { name: '所选邮件的操作' })).not.toBeInTheDocument()
+    await user.keyboard('{Control>}a{/Control}')
+    expect(await toolbar().findByText('已选 2 封')).toBeInTheDocument()
+
+    // Ctrl+A inside a text input never steals list selection.
+    await user.keyboard('{Escape}')
+    client.selectEmails.mockClear()
+    const input = document.createElement('input')
+    document.body.appendChild(input)
+    try {
+      input.focus()
+      await user.keyboard('{Control>}a{/Control}')
+      expect(client.selectEmails).not.toHaveBeenCalled()
+      expect(screen.queryByRole('toolbar', { name: '所选邮件的操作' })).not.toBeInTheDocument()
+    } finally {
+      input.remove()
+    }
   })
 })

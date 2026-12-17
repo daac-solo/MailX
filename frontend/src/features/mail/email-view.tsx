@@ -1,4 +1,4 @@
-import { useState, type ReactNode, type Ref } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
 import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -6,8 +6,7 @@ import {
   Clock01Icon,
   MailOpen01Icon,
 } from '@hugeicons/core-free-icons'
-import type { BodyFailureCode, EmailDetail, EmailSummary, MailAddress, WeekStartsOn } from '@/generated/accounts'
-import { cn } from '@/lib/utils'
+import type { Account, EmailDetail, EmailSummary, Folder, MailTag, WeekStartsOn } from '@/generated/accounts'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import {
   AlertDialog,
@@ -22,23 +21,32 @@ import {
 import { ErrorNotice } from '@/components/error-notice'
 import { FailureBoundary } from '@/components/failure-boundary'
 import { reportFailureTo } from '@/lib/report-failure'
-import { ReceivedAs } from './received-as'
 import { Button } from '@/components/ui/button'
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
-import { ScrollArea } from '@/components/ui/scroll-area'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useDelayedFlag } from '@/hooks/use-delayed-flag'
 import type { MailxClient } from '@/lib/mailx-client'
+import { cn } from '@/lib/utils'
 import { AttachmentList } from './attachment-list'
+import { PlainBodySurface } from './body-context-menu'
+import { BodyMenuActionsContext, type BodyMenuActions } from './body-context-menu-context'
 import { BodyDocument, BodySkeleton } from './body-document'
+import { DecryptedBody, OpenPgpNotice } from './openpgp/openpgp-panel'
+import { looksOpenPgp, toOpenPgpAttachmentSummaries, useOpenPgpMessage } from './openpgp/use-openpgp-message'
 import { ImageDetailsSlot } from './image-status'
-import { displayName, formatFullTime, formatScheduledTime } from './format'
-import { LocalOnlyMarker } from './local-only-marker'
-import { SenderAvatar } from './sender-avatar'
+import { formatScheduledTime } from './format'
+import type { AddressActions } from './address-popover'
+import { BlockedBannerSlot } from './blocked-sender-banner'
+import { isSenderBlockedSafe } from './use-sender-rules'
 import { ReaderToolbar } from './reader-toolbar'
-import { SnoozePopover } from './snooze-picker'
+import { SnoozePickerDialog, SnoozePopover } from './snooze-picker'
+import { ReaderTagChips } from './tag-badge'
+import { TagPickerDialog } from './tag-picker'
 import type { MoveMenu } from './email-menu-actions'
+import { canArchive } from './use-archive-email'
+import { canSnoozeEmail } from './use-snooze-email'
 import { useCloseOnEscape } from './use-close-on-escape'
+import { bodyFailureMessage, canRefetchEmailBody } from './use-email-body'
 import { ProviderAuthHelp } from '@/features/accounts/provider-auth-help'
 import { TranslationBar } from './translation/translation-bar'
 import type { EmailTranslation } from './translation/use-email-translation'
@@ -52,6 +60,8 @@ import { usePublishAddon, useAddonSlot, type AddonSlot } from '@/lib/addon-slot'
 import { VerificationCodeBar } from './verification-code-bar'
 import type { VerificationCodes } from './use-verification-codes'
 import type { OpenIntent } from '@/features/outbox/use-compose'
+import { useBodyEnvironment } from './use-body-environment'
+import { CardQuickReplyBar, MessageCardHeader, MessageCardSurface, ReaderStatusBand } from './reader-card-parts'
 
 export function RemoveLocalCopyDialog({ open, onOpenChange, onConfirm }: { open: boolean; onOpenChange: (open: boolean) => void; onConfirm: () => void }) {
   return (
@@ -70,8 +80,9 @@ export function RemoveLocalCopyDialog({ open, onOpenChange, onConfirm }: { open:
   )
 }
 
-type EmailViewProps = {
+export type EmailViewProps = {
   attachmentDisplay?: import('@/generated/accounts').AttachmentDisplay
+  attachmentPosition?: import('@/generated/accounts').AttachmentPosition
   client: MailxClient
   /** Marks the open message read or starred; the list shows it at once. */
   onFlag: (email: EmailSummary, flag: 'read' | 'starred', wanted: boolean) => void
@@ -81,13 +92,30 @@ type EmailViewProps = {
   backButton?: Ref<HTMLButtonElement>
   downloading: boolean
   onDownload: () => void
+  onRefetchBody?: () => void
+  refetchingBody?: boolean
+  bodyReloadVersion?: number
   email: EmailDetail | null
+  /** Cached summary from the message list so Frame 0 renders subject & header without blank flash. */
+  fallbackSummary?: EmailSummary | null
+  /** Accounts & folders for displaying mailbox/folder location inside expanded header details. */
+  accounts?: Account[]
+  folders?: Folder[]
   /** The owning account's saved provider; mail content cannot choose its help link. */
   providerId?: string | null
   loading: boolean
   error: string | null
   /** The reader is folded away: keys must not close a message nobody can see. */
   hidden?: boolean
+  /** Suppresses the internal toolbar when a persistent parent shell renders `ReaderToolbar`. */
+  hideToolbar?: boolean
+  /** Pinned right-hand toolbar controls (e.g., Single / Thread tabs) when toolbar is rendered here. */
+  toolbarPinnedRight?: ReactNode
+  /** External override for dark-mode original-light viewing (managed by Workbench when toolbar is lifted). */
+  forceLight?: boolean
+  onToggleForceLight?: () => void
+  /** External action-items state when the persistent parent shell owns the toolbar & ActionItemsSource. */
+  externalActionItems?: EmailActionItemsState | null
   /** Starts a reply, reply-all or forward of the open message (opens the composer window). */
   /** `intent` carries a Shift-click (open the other way this once). */
   onRespond: (kind: 'reply' | 'replyAll' | 'forward', intent?: OpenIntent) => void
@@ -110,19 +138,27 @@ type EmailViewProps = {
   aiSummary?: EmailSummaryState
   /** Opens the assistant's island about the open message ("继续问" on the summary). */
   onAskAi?: () => void
+  /** Opens the assistant's island prefilled with a selected excerpt from the body. */
+  onAskAiSelection?: (selection: string) => void
+  /** Applies a selected excerpt from the body to the main mail search box. */
+  onSearchSelection?: (query: string) => void
   /** Opens the AI settings, from a summary that cannot run. */
   onOpenAiSettings?: () => void
   verification?: VerificationCodes
-  /** Wraps the reader's content (everything under the toolbar), e.g. with the rest of a conversation. */
+  /** Optional wrapper around the reader's content under the toolbar. */
   frame?: (content: ReactNode) => ReactNode
-  /** Fog design language: simplified reader header. */
-  fogMode?: boolean
-  /** User's own email addresses — used to collapse "To" into "To me" in fog mode. */
-  userAddresses?: ReadonlySet<string>
+  addressActions?: AddressActions
+  onMailto?: (mailtoUrl: string) => void
+  tags?: MailTag[]
+  tagsById?: ReadonlyMap<string, MailTag>
+  tagBusy?: boolean
+  onToggleTag?: (email: EmailSummary, tagId: string, attach: boolean) => Promise<void>
+  onCreateAndApplyTag?: (email: EmailSummary, name: string, color: string) => Promise<void>
+  onSelectTag?: (tagId: string) => void
 }
 
 /** Runs the dates and to-dos hook on its own, so a failure there only takes that add-on away. */
-function ActionItemsSource({ slot, client, email, summaryWorking }: {
+export function ActionItemsSource({ slot, client, email, summaryWorking }: {
   slot: AddonSlot<EmailActionItemsState>; client: MailxClient; email: EmailDetail | null; summaryWorking: boolean
 }) {
   // Its functions only act; the state is in plain fields.
@@ -130,231 +166,629 @@ function ActionItemsSource({ slot, client, email, summaryWorking }: {
   return null
 }
 
-export function EmailView({ attachmentDisplay, email, providerId, loading, error, client, downloading, onDownload, onFlag, onClose, backButton, onRespond, onRemoveLocal, onDelete, onArchive, onSnooze, onUnsnooze, weekStartsOn, moving, hidden = false, frame, translation, verification, aiSummary, onAskAi, onOpenAiSettings, fogMode, userAddresses }: EmailViewProps) {
+export function EmailView({
+  attachmentDisplay,
+  attachmentPosition = 'bottom',
+  email,
+  fallbackSummary = null,
+  accounts,
+  folders,
+  providerId,
+  loading,
+  error,
+  client,
+  downloading,
+  onDownload,
+  onRefetchBody,
+  refetchingBody = false,
+  bodyReloadVersion = 0,
+  onFlag,
+  onClose,
+  backButton,
+  onRespond,
+  onRemoveLocal,
+  onDelete,
+  onArchive,
+  onSnooze,
+  onUnsnooze,
+  weekStartsOn,
+  moving,
+  hidden = false,
+  hideToolbar = false,
+  toolbarPinnedRight,
+  forceLight: externalForceLight,
+  onToggleForceLight,
+  externalActionItems,
+  frame,
+  translation,
+  verification,
+  aiSummary,
+  onAskAi,
+  onAskAiSelection,
+  onSearchSelection,
+  onOpenAiSettings,
+  addressActions,
+  onMailto,
+  tags,
+  tagsById,
+  tagBusy,
+  onToggleTag,
+  onCreateAndApplyTag,
+  onSelectTag,
+}: EmailViewProps) {
   useTranslation()
-  const [confirmingRemove, setConfirmingRemove] = useState(false)
-  const showSkeleton = useDelayedFlag(loading)
-  // Dates and to-dos run in their own component and boundary (see `ActionItemsSource`); the
-  // toolbar, bars, body and dialog read them through `AddonValue`. This component never does.
+  const [confirmingRemoveTarget, setConfirmingRemoveTarget] = useState<EmailSummary | null>(null)
+  const [customSnoozeTarget, setCustomSnoozeTarget] = useState<EmailSummary | null>(null)
+  const [tagDialogTarget, setTagDialogTarget] = useState<EmailSummary | null>(null)
+  const [localLightId, setLocalLightId] = useState<string | null>(null)
+  const showSkeleton = useDelayedFlag(loading && !fallbackSummary)
   const actionSlot = useAddonSlot<EmailActionItemsState>()
-  // A message is open while it is loading, shown, or failed to open. Only with
-  // nothing open does the reader have no actions to offer.
-  const open = Boolean(email) || loading || Boolean(error)
-  useCloseOnEscape(open && !hidden, onClose)
-  const content = loading || showSkeleton ? (
-    showSkeleton ? (
-      <div className="flex flex-col gap-3 p-4" role="status" aria-label={t('mail:loadingMail')}>
-        <Skeleton className="h-6 w-2/3" />
-        <Skeleton className="h-4 w-1/3" />
-        <Skeleton className="h-40 w-full" />
-      </div>
-    ) : <div className="min-h-0 flex-1" />
-  ) : error ? (
-    <Empty>
-      <EmptyHeader>
-        <EmptyTitle>{t('mail:openMailFailed')}</EmptyTitle>
-        <EmptyDescription>{error}</EmptyDescription>
-      </EmptyHeader>
-    </Empty>
-  ) : email ? (
-    <AddonValue slot={actionSlot}>{(actionItems) => (
-      <EmailContent attachmentDisplay={attachmentDisplay} email={email} providerId={providerId} client={client} downloading={downloading} onDownload={onDownload} translation={translation} verification={verification} aiSummary={aiSummary} actionItems={actionItems} onAskAi={onAskAi} onOpenAiSettings={onOpenAiSettings} onSnooze={onSnooze} onUnsnooze={onUnsnooze} weekStartsOn={weekStartsOn} fogMode={fogMode} userAddresses={userAddresses} />
-    )}</AddonValue>
-  ) : (
-    <Empty>
-      <EmptyHeader>
-        <EmptyMedia variant="icon">
-          <HugeiconsIcon icon={MailOpen01Icon} />
-        </EmptyMedia>
-        <EmptyTitle>{t('mail:noMessageSelected')}</EmptyTitle>
-        <EmptyDescription>{t('mail:selectMessageHint')}</EmptyDescription>
-      </EmptyHeader>
-    </Empty>
-  )
+  const { dark: bodyDark } = useBodyEnvironment(client)
+
+  const displaySummary = email?.summary ?? fallbackSummary
+  const open = Boolean(displaySummary) || loading || Boolean(error)
+  useCloseOnEscape(open && !hidden && !hideToolbar, onClose)
+
+  const effectiveForceLight = externalForceLight !== undefined
+    ? externalForceLight
+    : Boolean(displaySummary && localLightId === displaySummary.id)
+
+  const lightPreview = useMemo(() => (
+    bodyDark && email?.body?.hasHtml
+      ? {
+          active: effectiveForceLight,
+          onToggle: onToggleForceLight ?? (() => {
+            if (!displaySummary) return
+            setLocalLightId((curr) => (curr === displaySummary.id ? null : displaySummary.id))
+          }),
+        }
+      : undefined
+  ), [bodyDark, displaySummary, effectiveForceLight, email?.body?.hasHtml, onToggleForceLight])
+
+  const refetchBodyAction = onRefetchBody && displaySummary && !displaySummary.localOnly &&
+    (!accounts || canRefetchEmailBody(displaySummary, accounts, folders ?? []))
+    ? onRefetchBody
+    : undefined
+
+  const bodyMenuActions = useMemo<BodyMenuActions | null>(() => {
+    if (!displaySummary) return null
+    const localOnly = displaySummary.localOnly === true
+    return {
+      summary: displaySummary,
+      onRespond,
+      onFlag,
+      onArchive,
+      canArchive: Boolean(onArchive && !localOnly && (!folders || canArchive(displaySummary, folders))),
+      onSnooze,
+      onUnsnooze,
+      onOpenCustomSnooze: onSnooze ? () => setCustomSnoozeTarget(displaySummary) : undefined,
+      canSnooze: Boolean(onSnooze && !localOnly && (!folders || canSnoozeEmail(displaySummary, folders))),
+      moving,
+      tags,
+      onToggleTag: onToggleTag ? (target, tagId, attach) => { void onToggleTag(target, tagId, attach) } : undefined,
+      onOpenTagPicker: tags && onToggleTag && onCreateAndApplyTag ? () => setTagDialogTarget(displaySummary) : undefined,
+      onDelete,
+      onRemoveLocal: onRemoveLocal ? () => setConfirmingRemoveTarget(displaySummary) : undefined,
+      translation,
+      lightPreview,
+      onRefetchBody: refetchBodyAction,
+      refetchingBody,
+      onSearchSelection,
+      onAskAiSelection,
+    }
+  }, [
+    displaySummary,
+    onRespond,
+    onFlag,
+    onArchive,
+    folders,
+    onSnooze,
+    onUnsnooze,
+    moving,
+    tags,
+    onToggleTag,
+    onCreateAndApplyTag,
+    onDelete,
+    onRemoveLocal,
+    translation,
+    lightPreview,
+    refetchBodyAction,
+    refetchingBody,
+    onSearchSelection,
+    onAskAiSelection,
+  ])
+
+  const renderBody = (actionItems: EmailActionItemsState | null) => {
+    if (error && !email) {
+      return (
+        <Empty>
+          <EmptyHeader>
+            <EmptyTitle>{t('mail:openMailFailed')}</EmptyTitle>
+            <EmptyDescription>{error}</EmptyDescription>
+          </EmptyHeader>
+        </Empty>
+      )
+    }
+    if (displaySummary) {
+      return (
+        <BodyMenuActionsContext.Provider value={bodyMenuActions}>
+          <EmailCardContent
+            attachmentDisplay={attachmentDisplay}
+            attachmentPosition={attachmentPosition}
+            summary={displaySummary}
+            email={email}
+            loading={loading}
+            error={error}
+            accounts={accounts}
+            folders={folders}
+            providerId={providerId}
+            client={client}
+            downloading={downloading}
+            onDownload={onDownload}
+            bodyReloadVersion={bodyReloadVersion}
+            forceLight={effectiveForceLight}
+            translation={translation}
+            verification={verification}
+            aiSummary={aiSummary}
+            actionItems={actionItems}
+            onAskAi={onAskAi}
+            onOpenAiSettings={onOpenAiSettings}
+            onRespond={onRespond}
+            onSnooze={onSnooze}
+            onUnsnooze={onUnsnooze}
+            weekStartsOn={weekStartsOn}
+            addressActions={addressActions}
+            onMailto={onMailto}
+            tagsById={tagsById}
+            tagBusy={tagBusy}
+            onToggleTag={onToggleTag}
+            onSelectTag={onSelectTag}
+          />
+        </BodyMenuActionsContext.Provider>
+      )
+    }
+    if (loading) {
+      return showSkeleton ? (
+        <div className="mx-auto flex w-full max-w-4xl flex-col gap-3 p-4" role="status" aria-label={t('mail:loadingMail')}>
+          <Skeleton className="h-6 w-2/3" />
+          <Skeleton className="h-4 w-1/3" />
+          <Skeleton className="h-40 w-full rounded-xl" />
+        </div>
+      ) : <div className="min-h-0 flex-1" />
+    }
+    return (
+      <Empty>
+        <EmptyHeader>
+          <EmptyMedia variant="icon">
+            <HugeiconsIcon icon={MailOpen01Icon} />
+          </EmptyMedia>
+          <EmptyTitle>{t('mail:noMessageSelected')}</EmptyTitle>
+          <EmptyDescription>{t('mail:selectMessageHint')}</EmptyDescription>
+        </EmptyHeader>
+      </Empty>
+    )
+  }
+
+  const content = externalActionItems !== undefined
+    ? renderBody(externalActionItems)
+    : <AddonValue slot={actionSlot}>{(actionItems) => renderBody(actionItems)}</AddonValue>
+
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <FailureBoundary area="actionItems" onFailure={reportFailureTo(client)} resetKey={email?.summary.id ?? null} fallback={() => <ClearedAddon slot={actionSlot} />}>
-        <ActionItemsSource slot={actionSlot} client={client} email={email} summaryWorking={aiSummary?.phase === 'working'} />
-      </FailureBoundary>
-      {open && <AddonValue slot={actionSlot}>{(actionItems) => (
-        <ReaderToolbar
-          summary={email?.summary ?? null}
-          onFlag={onFlag}
-          onClose={onClose}
-          backButton={backButton}
-          onRespond={onRespond}
-          onRemoveLocal={onRemoveLocal ? () => setConfirmingRemove(true) : undefined}
-          onDelete={onDelete}
-          onArchive={onArchive}
-          onSnooze={onSnooze}
-          onUnsnooze={onUnsnooze}
-          weekStartsOn={weekStartsOn}
-          moving={moving}
-          translation={translation}
-          aiSummary={aiSummary}
-          actionItems={actionItems ?? undefined}
-          report={reportFailureTo(client)}
-          fogMode={fogMode}
-        />
-      )}</AddonValue>}
-      {email?.summary && onRemoveLocal && (
+    <div className="flex h-full min-h-0 flex-col bg-background">
+      {externalActionItems === undefined && (
+        <FailureBoundary area="actionItems" onFailure={reportFailureTo(client)} resetKey={displaySummary?.id ?? null} fallback={() => <ClearedAddon slot={actionSlot} />}>
+          <ActionItemsSource slot={actionSlot} client={client} email={email} summaryWorking={aiSummary?.phase === 'working'} />
+        </FailureBoundary>
+      )}
+      {!hideToolbar && open && (
+        <AddonValue slot={actionSlot}>{(actionItems) => (
+          <ReaderToolbar
+            summary={displaySummary}
+            onFlag={onFlag}
+            onClose={onClose}
+            backButton={backButton}
+            onRespond={onRespond}
+            onRemoveLocal={onRemoveLocal && displaySummary ? () => setConfirmingRemoveTarget(displaySummary) : undefined}
+            onDelete={onDelete}
+            onArchive={onArchive}
+            onSnooze={onSnooze}
+            onUnsnooze={onUnsnooze}
+            weekStartsOn={weekStartsOn}
+            moving={moving}
+            tags={tags}
+            tagBusy={tagBusy}
+            onToggleTag={onToggleTag}
+            onCreateAndApplyTag={onCreateAndApplyTag}
+            translation={translation}
+            aiSummary={aiSummary}
+            actionItems={externalActionItems !== undefined ? (externalActionItems ?? undefined) : (actionItems ?? undefined)}
+            lightPreview={lightPreview}
+            onRefetchBody={refetchBodyAction}
+            refetchingBody={refetchingBody}
+            pinnedRight={toolbarPinnedRight}
+            report={reportFailureTo(client)}
+          />
+        )}</AddonValue>
+      )}
+      {confirmingRemoveTarget && onRemoveLocal && (
         <RemoveLocalCopyDialog
-          open={confirmingRemove}
-          onOpenChange={setConfirmingRemove}
-          onConfirm={() => onRemoveLocal(email.summary)}
+          open
+          onOpenChange={(next) => { if (!next) setConfirmingRemoveTarget(null) }}
+          onConfirm={() => {
+            const target = confirmingRemoveTarget
+            setConfirmingRemoveTarget(null)
+            return onRemoveLocal(target)
+          }}
+        />
+      )}
+      {customSnoozeTarget && onSnooze && (
+        <SnoozePickerDialog
+          open
+          initialMode="custom"
+          currentUntil={customSnoozeTarget.snoozedUntil ?? null}
+          weekStartsOn={weekStartsOn}
+          onOpenChange={(next) => { if (!next) setCustomSnoozeTarget(null) }}
+          onPick={(date) => {
+            const target = customSnoozeTarget
+            setCustomSnoozeTarget(null)
+            onSnooze(target, date)
+          }}
+          onUnsnooze={customSnoozeTarget.snoozedUntil && onUnsnooze ? () => {
+            const target = customSnoozeTarget
+            setCustomSnoozeTarget(null)
+            onUnsnooze(target)
+          } : undefined}
+        />
+      )}
+      {tagDialogTarget && tags && onToggleTag && onCreateAndApplyTag && (
+        <TagPickerDialog
+          open
+          onOpenChange={(next) => { if (!next) setTagDialogTarget(null) }}
+          tags={tags}
+          targets={[tagDialogTarget]}
+          busy={tagBusy}
+          onToggleTag={(tagId, attach) => onToggleTag(tagDialogTarget, tagId, attach)}
+          onCreateAndApply={(name, color) => onCreateAndApplyTag(tagDialogTarget, name, color)}
         />
       )}
       {frame ? frame(content) : content}
-      {email && <AddonValue slot={actionSlot}>{(actionItems) => actionItems && (
-        <FailureBoundary area="actionItems" onFailure={reportFailureTo(client)} resetKey={email.summary.id}>
-        <ActionItemDialog
-          client={client}
-          emailSummary={email.summary}
-          item={actionItems.editingItem}
-          onClose={actionItems.closeDialog}
-          onAdded={(itemId) => { void actionItems.markStatus(itemId, 'added') }}
-        />
-        </FailureBoundary>
-      )}</AddonValue>}
+      {externalActionItems === undefined && email && (
+        <AddonValue slot={actionSlot}>{(actionItems) => actionItems && (
+          <FailureBoundary area="actionItems" onFailure={reportFailureTo(client)} resetKey={email.summary.id}>
+            <ActionItemDialog
+              client={client}
+              emailSummary={email.summary}
+              item={actionItems.editingItem}
+              onClose={actionItems.closeDialog}
+              onAdded={(itemId) => { void actionItems.markStatus(itemId, 'added') }}
+            />
+          </FailureBoundary>
+        )}</AddonValue>
+      )}
     </div>
   )
 }
 
-
-function addressList(addresses: MailAddress[]) {
-  return addresses.map((address) => (address.name ? `${address.name} <${address.address}>` : address.address)).join('，')
+type CardContentProps = Pick<
+  EmailViewProps,
+  | 'attachmentDisplay'
+  | 'attachmentPosition'
+  | 'accounts'
+  | 'folders'
+  | 'client'
+  | 'downloading'
+  | 'onDownload'
+  | 'bodyReloadVersion'
+  | 'providerId'
+  | 'translation'
+  | 'verification'
+  | 'aiSummary'
+  | 'onAskAi'
+  | 'onOpenAiSettings'
+  | 'onRespond'
+  | 'onSnooze'
+  | 'onUnsnooze'
+  | 'weekStartsOn'
+  | 'addressActions'
+  | 'onMailto'
+  | 'tagsById'
+  | 'tagBusy'
+  | 'onToggleTag'
+  | 'onSelectTag'
+> & {
+  summary: EmailSummary
+  email: EmailDetail | null
+  loading: boolean
+  error: string | null
+  forceLight: boolean
+  actionItems: EmailActionItemsState | null
 }
 
-function FogToLine({ to, userAddresses }: { to: MailAddress[]; userAddresses?: ReadonlySet<string> }) {
-  const [expanded, setExpanded] = useState(false)
-  if (to.length === 0) return null
-  const isAllMe = userAddresses && userAddresses.size > 0 && to.every((a) => userAddresses.has(a.address.toLowerCase()))
-  if (isAllMe && !expanded) {
-    return (
-      <button type="button" onClick={() => setExpanded(true)} className="flex items-baseline gap-0.5 text-xs text-muted-foreground hover:text-foreground/70">
-        <span>{t('mail:toMe')}</span>
-        <svg viewBox="0 0 10 6" className="mt-px size-2.5 shrink-0 fill-current"><path d="M1 1l4 4 4-4" stroke="currentColor" strokeWidth="1.2" fill="none" strokeLinecap="round" strokeLinejoin="round" /></svg>
-      </button>
-    )
-  }
-  return <div className="text-xs text-muted-foreground">{t('mail:toLabel')}{addressList(to)}</div>
-}
-
-type ContentProps = Pick<EmailViewProps, 'attachmentDisplay' | 'client' | 'downloading' | 'onDownload' | 'providerId' | 'translation' | 'verification' | 'aiSummary' | 'onAskAi' | 'onOpenAiSettings' | 'onSnooze' | 'onUnsnooze' | 'weekStartsOn' | 'fogMode' | 'userAddresses'> & { email: EmailDetail; actionItems: EmailActionItemsState | null }
-
-function EmailContent({ email, aiSummary, actionItems, onAskAi, onOpenAiSettings, onSnooze, onUnsnooze, weekStartsOn, fogMode, userAddresses, ...props }: ContentProps) {
+function EmailCardContent({
+  summary,
+  email,
+  loading,
+  error,
+  accounts,
+  folders,
+  forceLight,
+  aiSummary,
+  actionItems,
+  onAskAi,
+  onOpenAiSettings,
+  onRespond,
+  onSnooze,
+  onUnsnooze,
+  weekStartsOn,
+  ...props
+}: CardContentProps) {
   useTranslation()
+  const scrollRef = useRef<HTMLDivElement | null>(null)
   const [imageDetailsSlot, setImageDetailsSlot] = useState<HTMLSpanElement | null>(null)
-  const { summary, attachments } = email
   const report = reportFailureTo(props.client)
+  const senderBlocked = isSenderBlockedSafe(summary, props.addressActions)
+  const attachments = email?.attachments ?? []
+  const recipientCount = email ? email.to.length + email.cc.length : summary.to.total
+  // Decrypts in memory when the message is OpenPGP-encrypted; ordinary mail never asks.
+  const openPgp = useOpenPgpMessage(props.client, email)
+  const decrypted = openPgp.data?.status === 'decrypted' ? openPgp.data.message : null
+
+  useLayoutEffect(() => {
+    if (scrollRef.current) scrollRef.current.scrollTop = 0
+  }, [summary.id])
+
   return (
-    <article className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      {summary.snoozedUntil && (
-        <div className="mx-4 mt-1 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-muted/60 px-3 py-2 text-xs text-muted-foreground">
-          <span className="flex items-center gap-1.5 text-foreground">
-            <HugeiconsIcon icon={Clock01Icon} className="size-3.5 text-primary" aria-hidden="true" />
-            <span>{t('mail:snoozedBanner', { time: formatScheduledTime(new Date(summary.snoozedUntil)) })}</span>
-          </span>
-          <div className="flex items-center gap-1">
-            {onSnooze && (
-              <SnoozePopover
-                currentUntil={summary.snoozedUntil}
-                weekStartsOn={weekStartsOn}
-                onPick={(date) => onSnooze(summary, date)}
-                onUnsnooze={onUnsnooze ? () => onUnsnooze(summary) : undefined}
-                trigger={(
-                  <Button type="button" variant="ghost" size="xs">
-                    {t('mail:snoozeChange')}
-                  </Button>
-                )}
-              />
-            )}
-            {onUnsnooze && (
-              <Button type="button" variant="ghost" size="xs" onClick={() => onUnsnooze(summary)}>
-                {t('mail:unsnooze')}
-              </Button>
-            )}
-          </div>
-        </div>
-      )}
-      <ScrollArea className="max-h-[35%] shrink-0">
-        <header className="flex flex-col gap-4 p-4">
-          {!fogMode && <h2 className="display-serif text-2xl leading-tight" title={props.translation?.subject ? summary.subject : undefined}>{props.translation?.subject ?? (summary.subject || t('mail:noSubject'))}</h2>}
-          <div className="flex items-start gap-3 text-sm">
-            <SenderAvatar sender={summary.from} accountId={summary.accountId} size="lg" />
-            <div className="grid min-w-0 flex-1 gap-0.5">
-              <div className={cn('flex min-w-0 items-baseline font-medium', !fogMode && '[&>span]:truncate')} title={summary.from.address}>
-                <span className={cn('shrink-0', fogMode ? 'break-all' : 'max-w-full')}>{displayName(summary.from)}</span>
-                {summary.from.name && <span className={cn('ml-1 font-normal text-muted-foreground', fogMode ? 'break-all text-xs' : 'min-w-0')}>&lt;{summary.from.address}&gt;</span>}
-              </div>
-              {fogMode ? (
-                <FogToLine to={email.to} userAddresses={userAddresses} />
-              ) : (
-                <>
-                  {email.to.length > 0 && <div className="truncate text-xs text-muted-foreground">{t('mail:toLabel')}{addressList(email.to)}</div>}
-                  {email.cc.length > 0 && <div className="truncate text-xs text-muted-foreground">{t('mail:ccLabel')}{addressList(email.cc)}</div>}
-                </>
+    <div ref={scrollRef} className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 pt-1 pb-6">
+      <div className="mx-auto flex w-full max-w-4xl flex-col gap-3">
+        <BlockedBannerSlot summary={summary} actions={props.addressActions} report={report} className="mx-0" />
+        {error && <ErrorNotice message={error} />}
+        {summary.snoozedUntil && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-muted/60 px-3 py-2 text-xs text-muted-foreground">
+            <span className="flex items-center gap-1.5 text-foreground">
+              <HugeiconsIcon icon={Clock01Icon} className="size-3.5 text-primary" aria-hidden="true" />
+              <span>{t('mail:snoozedBanner', { time: formatScheduledTime(new Date(summary.snoozedUntil)) })}</span>
+            </span>
+            <div className="flex items-center gap-1">
+              {onSnooze && (
+                <SnoozePopover
+                  currentUntil={summary.snoozedUntil}
+                  weekStartsOn={weekStartsOn}
+                  onPick={(date) => onSnooze(summary, date)}
+                  onUnsnooze={onUnsnooze ? () => onUnsnooze(summary) : undefined}
+                  trigger={(
+                    <Button type="button" variant="ghost" size="xs">
+                      {t('mail:snoozeChange')}
+                    </Button>
+                  )}
+                />
               )}
-              <ReceivedAs email={email} client={props.client} />
+              {onUnsnooze && (
+                <Button type="button" variant="ghost" size="xs" onClick={() => onUnsnooze(summary)}>
+                  {t('mail:unsnooze')}
+                </Button>
+              )}
             </div>
-            {summary.localOnly && <LocalOnlyMarker />}
-            <span ref={setImageDetailsSlot} className="shrink-0 empty:hidden" />
-            <time dateTime={summary.receivedAt} className="shrink-0 text-xs text-muted-foreground">
-              {formatFullTime(summary.receivedAt)}
-            </time>
           </div>
-        </header>
-      </ScrollArea>
-        <div className="flex min-h-0 flex-1 flex-col gap-2 p-4 text-sm">
-          {!fogMode && aiSummary && <FailureBoundary area="summary" onFailure={report} resetKey={summary.id}><SummaryCard summary={aiSummary} client={props.client} onAsk={onAskAi} onOpenSettings={onOpenAiSettings ?? (() => undefined)} /></FailureBoundary>}
-          {!fogMode && actionItems && <FailureBoundary area="actionItems" onFailure={report} resetKey={summary.id}>
-            <ActionItemsPromptBanner state={actionItems} />
-            <ActionItemsBar state={actionItems} client={props.client} suppressGlow={aiSummary?.phase === 'working'} onOpenSettings={onOpenAiSettings ?? (() => undefined)} />
-          </FailureBoundary>}
-          <FailureBoundary area="verificationCode" onFailure={report} resetKey={summary.id}><VerificationCodeBar emailId={summary.id} verification={summary.localOnly ? undefined : props.verification} /></FailureBoundary>
-          <ImageDetailsSlot.Provider value={imageDetailsSlot}><Body email={email} actionItems={actionItems} fogMode={fogMode} {...props} /></ImageDetailsSlot.Provider>
+        )}
+
+        {/* Unified top subject & tag chips — wraps naturally without clipping. */}
+        <div className="flex flex-col gap-2 px-1">
+          <h2
+            className="text-base leading-snug font-semibold break-words select-text"
+            title={decrypted?.subject || props.translation?.subject ? summary.subject : undefined}
+          >
+            {decrypted?.subject ?? props.translation?.subject ?? (summary.subject || t('mail:noSubject'))}
+          </h2>
+          <FailureBoundary area="readingPane" onFailure={report} resetKey={summary.id}>
+            <ReaderTagChips
+              tagIds={summary.tagIds}
+              tagsById={props.tagsById}
+              busy={props.tagBusy}
+              onSelectTag={props.onSelectTag}
+              onRemoveTag={props.onToggleTag ? (tagId) => { void props.onToggleTag?.(summary, tagId, false) } : undefined}
+            />
+          </FailureBoundary>
         </div>
-        {attachments.some((attachment) => !attachment.isInline) && <AttachmentList key={summary.id} mode={props.attachmentDisplay} client={props.client} emailId={summary.id} attachments={attachments} />}
-    </article>
+
+        {/* Unified single-message card inside the single outer scroll stream. */}
+        <article data-message-id={summary.id}>
+          <MessageCardSurface>
+            <MessageCardHeader
+              summary={summary}
+              email={email}
+              client={props.client}
+              report={report}
+              timeFormat="full"
+              showInlineStar
+              accounts={accounts}
+              folders={folders}
+              addressActions={props.addressActions}
+              onMailto={props.onMailto}
+              setImageDetailsSlot={setImageDetailsSlot}
+              attachmentsOverride={decrypted ? toOpenPgpAttachmentSummaries(decrypted) : undefined}
+              saveOneAttachment={decrypted ? (attachment, options) => props.client.saveOpenPgpAttachment(summary.id, Number(attachment.id), options) : undefined}
+              hideAttachmentButton={props.attachmentPosition === 'top'}
+            />
+
+            {props.attachmentPosition === 'top' && !decrypted && attachments.some((attachment) => !attachment.isInline) && (
+              <AttachmentList key={summary.id} mode={props.attachmentDisplay} position="top" client={props.client} emailId={summary.id} attachments={attachments} />
+            )}
+
+            <div className="flex flex-col gap-2 pb-1 text-sm">
+              {aiSummary && (
+                <div className="px-4 empty:hidden">
+                  <FailureBoundary area="summary" onFailure={report} resetKey={summary.id}>
+                    <SummaryCard summary={aiSummary} client={props.client} onAsk={onAskAi} onOpenSettings={onOpenAiSettings ?? (() => undefined)} />
+                  </FailureBoundary>
+                </div>
+              )}
+
+              <ReaderStatusBand>
+                {actionItems && (
+                  <FailureBoundary area="actionItems" onFailure={report} resetKey={summary.id}>
+                    <ActionItemsPromptBanner state={actionItems} embedded />
+                    <ActionItemsBar state={actionItems} client={props.client} suppressGlow={aiSummary?.phase === 'working'} embedded onOpenSettings={onOpenAiSettings ?? (() => undefined)} />
+                  </FailureBoundary>
+                )}
+                <FailureBoundary area="verificationCode" onFailure={report} resetKey={summary.id}>
+                  <VerificationCodeBar emailId={summary.id} verification={summary.localOnly ? undefined : props.verification} embedded />
+                </FailureBoundary>
+                {props.translation?.available && (
+                  <FailureBoundary area="translation" onFailure={report} resetKey={summary.id}>
+                    <TranslationBar translation={props.translation} embedded />
+                  </FailureBoundary>
+                )}
+              </ReaderStatusBand>
+
+              <ImageDetailsSlot.Provider value={imageDetailsSlot}>
+                {!email && loading ? (
+                  <div className="min-h-[140px] px-4 py-2">
+                    <BodySkeleton />
+                  </div>
+                ) : email ? (() => {
+                  const body = (
+                    <Body
+                      email={email}
+                      providerId={props.providerId}
+                      client={props.client}
+                      downloading={props.downloading}
+                      onDownload={props.onDownload}
+                      reloadVersion={props.bodyReloadVersion}
+                      translation={props.translation}
+                      actionItems={actionItems}
+                      senderBlocked={senderBlocked}
+                      forceLight={forceLight}
+                      onMailto={props.onMailto}
+                    />
+                  )
+                  // A failing panel falls back to the original, still-encrypted body.
+                  if (decrypted) {
+                    return (
+                      <FailureBoundary area="openPgp" onFailure={report} resetKey={summary.id} fallback={() => body}>
+                        <DecryptedBody client={props.client} emailId={summary.id} sender={summary.from.address} message={decrypted} attachmentDisplay={props.attachmentDisplay} attachmentPosition={props.attachmentPosition} forceLight={forceLight} />
+                      </FailureBoundary>
+                    )
+                  }
+                  return (
+                    <>
+                      <div className="px-4 empty:hidden">
+                        <FailureBoundary area="openPgp" onFailure={report} resetKey={summary.id}>
+                          <OpenPgpNotice query={openPgp} kind={looksOpenPgp(email)} sender={summary.from.address} />
+                        </FailureBoundary>
+                      </div>
+                      {body}
+                    </>
+                  )
+                })() : null}
+              </ImageDetailsSlot.Provider>
+            </div>
+
+            {props.attachmentPosition !== 'top' && !decrypted && attachments.some((attachment) => !attachment.isInline) && (
+              <AttachmentList key={summary.id} mode={props.attachmentDisplay} position="bottom" client={props.client} emailId={summary.id} attachments={attachments} />
+            )}
+
+            <CardQuickReplyBar
+              variant="pills"
+              recipientCount={recipientCount}
+              onRespond={onRespond}
+            />
+          </MessageCardSurface>
+        </article>
+      </div>
+    </div>
   )
 }
 
-const BODY_FAILURE: Record<BodyFailureCode, string> = {
-  get tooLarge() { return t('mail:messageTooLarge') },
-  get corrupt() { return t('mail:bodyCorrupt') },
-  get stale() { return t('mail:messageMovedOrDeleted') },
-  get network() { return t('mail:mailConnectionFailed') },
-  get authentication() { return t('mail:mailAuthenticationFailed') },
-  get providerPolicy() { return t('mail:mailProviderPolicyFailed') },
-  get protocol() { return t('mail:mailDownloadFailed') },
-  get storage() { return t('mail:bodyStorageFailed') },
-}
-
-function Body({ email, providerId, client, downloading, onDownload, translation, actionItems, fogMode }: ContentProps) {
+function Body({
+  email,
+  providerId,
+  client,
+  downloading,
+  onDownload,
+  reloadVersion = 0,
+  translation,
+  actionItems,
+  senderBlocked = false,
+  forceLight = false,
+  onMailto,
+}: {
+  email: EmailDetail
+  providerId?: string | null
+  client: MailxClient
+  downloading: boolean
+  onDownload: () => void
+  reloadVersion?: number
+  translation?: EmailTranslation
+  actionItems: EmailActionItemsState | null
+  senderBlocked?: boolean
+  forceLight?: boolean
+  onMailto?: (mailtoUrl: string) => void
+}) {
   useTranslation()
   const { body, summary, bodyFailure } = email
   const canRetry = summary.offlineState !== 'bodyUnavailable'
-  if (downloading || (canRetry && !body && (summary.bodyState === 'missing' || summary.bodyState === 'fetching'))) return <BodySkeleton />
-  if (!body) return (
-    <ErrorNotice layout="centered" message={bodyFailure ? BODY_FAILURE[bodyFailure] : t('mail:bodyFetchFailed')}
-      actionLabel={canRetry ? t('mail:retry') : undefined} onAction={canRetry ? onDownload : undefined}>
-      {bodyFailure === 'providerPolicy' && <FailureBoundary area="providerHelp" onFailure={reportFailureTo(client)}><ProviderAuthHelp className="max-w-sm shrink-0 items-center" client={client} providerId={providerId ?? null} reason="providerPolicy" /></FailureBoundary>}
-    </ErrorNotice>
+  const waitingDownload = !body && (downloading || (canRetry && (summary.bodyState === 'missing' || summary.bodyState === 'fetching')))
+  const downloadSkeletonShown = useDelayedFlag(waitingDownload, 150, 0)
+  const [skeletonHandoffId, setSkeletonHandoffId] = useState<string | null>(null)
+  if (downloadSkeletonShown && skeletonHandoffId !== summary.id) {
+    setSkeletonHandoffId(summary.id)
+  } else if (!waitingDownload && !downloadSkeletonShown && skeletonHandoffId !== null && skeletonHandoffId !== summary.id) {
+    setSkeletonHandoffId(null)
+  }
+  if (waitingDownload) {
+    return <div className="min-h-[140px] px-4 py-2"><BodySkeleton /></div>
+  }
+  if (!body) {
+    return (
+      <div className="px-4 py-4">
+        <ErrorNotice
+          layout="centered"
+          message={bodyFailure ? bodyFailureMessage(bodyFailure) : t('mail:bodyFetchFailed')}
+          actionLabel={canRetry ? t('mail:retry') : undefined}
+          onAction={canRetry ? onDownload : undefined}
+        >
+          {bodyFailure === 'providerPolicy' && (
+            <FailureBoundary area="providerHelp" onFailure={reportFailureTo(client)}>
+              <ProviderAuthHelp className="max-w-sm shrink-0 items-center" client={client} providerId={providerId ?? null} reason="providerPolicy" />
+            </FailureBoundary>
+          )}
+        </ErrorNotice>
+      </div>
+    )
+  }
+  return (
+    <div className="flex flex-col gap-2">
+      {body.truncated && <div className="px-4"><Alert><AlertDescription>{t('mail:bodyTruncated')}</AlertDescription></Alert></div>}
+      {body.hasHtml ? (
+        <BodyDocument
+          client={client}
+          emailId={summary.id}
+          senderAddress={summary.from.address}
+          hasRemoteImages={body.remoteImagesBlocked > 0}
+          sparseText={!body.text?.trim()}
+          reloadVersion={reloadVersion}
+          forceBlockRemoteImages={senderBlocked}
+          forceLight={forceLight}
+          autoHeight
+          immediateSkeleton={skeletonHandoffId === summary.id}
+          onDocumentActions={actionItems?.setL1Items}
+          onActionItemClick={actionItems?.openItem}
+          onMailto={onMailto}
+          translated={translation?.available && translation.status?.translation ? {
+            target: translation.status.targetLanguage,
+            version: translation.generation,
+            showing: translation.translationVisible,
+            comparing: translation.comparing,
+            comparisonLayout: translation.comparisonLayout,
+            comparisonStyle: translation.comparisonStyle,
+            onFailed: translation.failBody,
+          } : null}
+        />
+      ) : (
+        <PlainBodySurface client={client} resetKey={summary.id} className={cn('px-4 py-2 leading-relaxed whitespace-pre-wrap break-words', body.text && 'select-text')}>
+          {body.text || t('mail:bodyEmpty')}
+        </PlainBodySurface>
+      )}
+    </div>
   )
-  return <div className="flex min-h-0 flex-1 flex-col gap-3">
-    {body.truncated && <Alert><AlertDescription>{t('mail:bodyTruncated')}</AlertDescription></Alert>}
-    {body.hasHtml
-      ? <BodyDocument client={client} emailId={summary.id} hasRemoteImages={fogMode ? false : body.remoteImagesBlocked > 0}
-        onDocumentActions={actionItems?.setL1Items} onActionItemClick={actionItems?.openItem}
-        banner={!fogMode && translation?.available ? <FailureBoundary area="translation" onFailure={reportFailureTo(client)} resetKey={summary.id}><TranslationBar translation={translation} /></FailureBoundary> : undefined}
-        translated={translation?.available && translation.status?.translation ? {
-          target: translation.status.targetLanguage, version: translation.generation, showing: translation.translationVisible, onFailed: translation.failBody,
-        } : null} />
-      : <PlainText text={body.text} />}
-  </div>
-}
-
-function PlainText({ text }: { text: string | null }) {
-  useTranslation()
-  return <ScrollArea className="h-full min-h-0 flex-1"><div className="whitespace-pre-wrap break-words">{text || t('mail:bodyEmpty')}</div></ScrollArea>
 }

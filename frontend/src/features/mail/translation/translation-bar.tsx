@@ -6,6 +6,7 @@ import { errorText } from '@/i18n/errors'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Spinner } from '@/components/ui/spinner'
+import { cn } from '@/lib/utils'
 import { clientFailureCode } from '@/lib/mailx-client'
 import { languageName, TRANSLATION_PROVIDER_NAMES } from './languages'
 import { DetectedLanguageItems } from './translation-toolbar'
@@ -19,18 +20,18 @@ const KEYLESS_FAILURES: string[] = ['translationUnavailable', 'translationRateLi
  * progress, what is showing, or why it failed. It has the same height and look
  * as the remote-images notice, so nothing moves when its content changes.
  */
-export function TranslationBar({ translation }: { translation: EmailTranslation }) {
+export function TranslationBar({ translation, embedded = false }: { translation: EmailTranslation; embedded?: boolean }) {
   useTranslation()
   const { status, phase, error } = translation
   const translated = status?.translation ?? null
   const target = translation.target ? languageName(translation.target) : ''
   const shell = (children: React.ReactNode) => (
-    <div role="status" aria-label={t('mail:translationBarLabel')} className="flex h-9 w-full shrink-0 items-center gap-3 rounded-md bg-muted px-3 text-xs">
+    <div role="status" aria-label={t('mail:translationBarLabel')} className={cn('flex h-9 w-full shrink-0 items-center gap-3 bg-muted px-3 text-xs', !embedded && 'rounded-md')}>
       {children}
     </div>
   )
-  const text = (value: string, extra?: React.ReactNode) => (
-    <span className="min-w-0 flex-1 truncate" title={value}>{value}{extra}</span>
+  const text = (value: string, extra?: React.ReactNode, selectable = false) => (
+    <span className={cn('min-w-0 flex-1 truncate', selectable && 'select-text')} title={value}>{value}{extra}</span>
   )
   const close = (onClick: () => void) => (
     <Button size="icon-sm" variant="ghost" className="size-6 shrink-0" aria-label={t('mail:translationDismiss')} onClick={onClick}>×</Button>
@@ -50,7 +51,7 @@ export function TranslationBar({ translation }: { translation: EmailTranslation 
     // A model that is gone or a request it refuses is fixed the same way, in the translation settings.
     const channelFailed = translation.keyless && code !== null && KEYLESS_FAILURES.includes(code)
     return shell(<>
-      {text(message)}
+      {text(message, undefined, true)}
       {code === 'translationNotConfigured'
         ? <Button size="sm" variant="outline" className={action} onClick={translation.openSettings}>{t('mail:translationOpenSettings')}</Button>
         : <Button size="sm" variant="outline" className={action} onClick={() => translation.translate(translation.target ?? undefined)}>{t('mail:retry')}</Button>}
@@ -67,6 +68,7 @@ export function TranslationBar({ translation }: { translation: EmailTranslation 
         {from}
         <span className="text-muted-foreground"> · {service}{partial && ` · ${partial}`}</span>
       </span>
+      <Button size="sm" variant={translation.comparing ? 'default' : 'outline'} className={action} aria-pressed={translation.comparing} onClick={translation.toggleComparison}>{t('mail:translationCompareOriginal')}</Button>
       <Button size="sm" variant="outline" className={action} onClick={translation.showOriginal}>{t('mail:translationShowOriginal')}</Button>
     </>)
   }

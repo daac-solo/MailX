@@ -52,7 +52,7 @@ async function openMenu(subject: string) {
 async function enterContact(subject = '主题 a1') {
   const menu = await openMenu(subject)
   await userEvent.click(within(menu).getByRole('menuitem', { name: '查看此联系人的邮件' }))
-  await screen.findByRole('button', { name: '返回全部收件箱' })
+  await screen.findByRole('button', { name: '返回收件箱' })
   await waitFor(() => expect(rows()).toHaveLength(2))
 }
 
@@ -65,7 +65,7 @@ describe('the contact view', () => {
     expect(rows().map((row) => row.textContent)).toEqual([expect.stringContaining('主题 a1'), expect.stringContaining('主题 a2')])
     expect(screen.getByRole('heading', { level: 1, name: 'Alice' })).toBeInTheDocument()
     expect(screen.getByText('alice@example.com')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '返回全部收件箱' })).toHaveTextContent('全部收件箱')
+    expect(screen.getByRole('button', { name: '返回收件箱' })).toHaveTextContent('')
     expect(screen.getByRole('tab', { name: '未读' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '选择' })).toBeInTheDocument()
     const query = client.listEmails.mock.calls.at(-1)![0]
@@ -104,7 +104,7 @@ describe('the contact view', () => {
     })
     const menu = await openMenu('主题 a1')
     await userEvent.click(within(menu).getByRole('menuitem', { name: '查看此联系人的邮件' }))
-    await screen.findByRole('button', { name: '返回全部收件箱' })
+    await screen.findByRole('button', { name: '返回收件箱' })
     expect(screen.queryByText('主题 b1')).not.toBeInTheDocument()
     expect(screen.queryByText('主题 a1')).not.toBeInTheDocument()
     await act(async () => release())
@@ -114,14 +114,14 @@ describe('the contact view', () => {
   it('goes back with the button, Escape and the mouse back button', async () => {
     await setup()
     for (const back of [
-      () => userEvent.click(screen.getByRole('button', { name: '返回全部收件箱' })),
+      () => userEvent.click(screen.getByRole('button', { name: '返回收件箱' })),
       () => userEvent.keyboard('{Escape}'),
       () => { fireEvent.mouseUp(document.body, { button: 3 }) },
     ]) {
       await enterContact()
       await back()
       await waitFor(() => expect(rows()).toHaveLength(4))
-      expect(screen.getByRole('heading', { level: 1, name: '全部收件箱' })).toBeInTheDocument()
+      expect(screen.getByRole('heading', { level: 1, name: '收件箱' })).toBeInTheDocument()
     }
   })
 
@@ -131,15 +131,15 @@ describe('the contact view', () => {
     await userEvent.click(screen.getByRole('button', { name: '选择' }))
     await userEvent.keyboard('{Escape}')
     expect(screen.queryByRole('toolbar', { name: '所选邮件的操作' })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '返回全部收件箱' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '返回收件箱' })).toBeInTheDocument()
 
     await userEvent.click(rowFor('主题 a1'))
     await screen.findByRole('heading', { level: 2, name: '主题 a1' })
     await userEvent.keyboard('{Escape}')
     await waitFor(() => expect(screen.queryByRole('heading', { level: 2, name: '主题 a1' })).not.toBeInTheDocument())
-    expect(screen.getByRole('button', { name: '返回全部收件箱' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '返回收件箱' })).toBeInTheDocument()
     await userEvent.keyboard('{Escape}')
-    await waitFor(() => expect(screen.queryByRole('button', { name: '返回全部收件箱' })).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByRole('button', { name: '返回收件箱' })).not.toBeInTheDocument())
   })
 
   it('does not close the open message by entering or leaving', async () => {
@@ -148,7 +148,7 @@ describe('the contact view', () => {
     await screen.findByRole('heading', { level: 2, name: '主题 b1' })
     await enterContact()
     expect(screen.getByRole('heading', { level: 2, name: '主题 b1' })).toBeInTheDocument()
-    await userEvent.click(screen.getByRole('button', { name: '返回全部收件箱' }))
+    await userEvent.click(screen.getByRole('button', { name: '返回收件箱' }))
     await waitFor(() => expect(rows()).toHaveLength(4))
     expect(screen.getByRole('heading', { level: 2, name: '主题 b1' })).toBeInTheDocument()
   })
@@ -157,7 +157,7 @@ describe('the contact view', () => {
     await setup()
     await enterContact()
     await userEvent.click(within(screen.getByRole('navigation', { name: '邮箱导航' })).getByRole('button', { name: '收件箱' }))
-    await waitFor(() => expect(screen.queryByRole('button', { name: '返回全部收件箱' })).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByRole('button', { name: '返回收件箱' })).not.toBeInTheDocument())
     await waitFor(() => expect(rows()).toHaveLength(4))
   })
 
@@ -170,7 +170,7 @@ describe('the contact view', () => {
     fireEvent.scroll(viewport)
     await enterContact()
     scrollTo.mockClear()
-    await userEvent.click(screen.getByRole('button', { name: '返回全部收件箱' }))
+    await userEvent.click(screen.getByRole('button', { name: '返回收件箱' }))
     await waitFor(() => expect(rows()).toHaveLength(4))
     await waitFor(() => expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ top: 240 })))
     delete (Element.prototype as { scrollTo?: unknown }).scrollTo
@@ -184,8 +184,8 @@ describe('the slide between a list and a contact', () => {
     await setup()
     expect(pane().className).not.toContain('animate-in')
     await enterContact()
-    expect(pane()).toHaveClass('animate-in', 'fade-in-0', 'duration-[var(--motion-normal)]', 'slide-in-from-right-6')
-    await userEvent.click(screen.getByRole('button', { name: '返回全部收件箱' }))
+    expect(pane()).toHaveClass('animate-in', 'fade-in-0', 'duration-200', 'slide-in-from-right-6')
+    await userEvent.click(screen.getByRole('button', { name: '返回收件箱' }))
     await waitFor(() => expect(rows()).toHaveLength(4))
     expect(pane()).toHaveClass('animate-in', 'slide-in-from-left-6')
   })
@@ -241,6 +241,70 @@ describe('grouping a contact from the menu', () => {
     const menu = await openMenu('主题 b1')
     await userEvent.click(within(menu).getByRole('menuitem', { name: '聚合此联系人的邮件' }))
     expect((await screen.findAllByText('无法聚合此联系人的邮件')).length).toBeGreaterThan(0)
+  })
+
+  it('prompts for scope on shared notification addresses and supports sender-only vs whole-address with custom name and undo', async () => {
+    const client = testClient([account])
+    client.listFolders.mockResolvedValue([inbox])
+    client.listSyncStates.mockResolvedValue([exampleSyncState({ folders: [exampleFolderSyncState(inbox.id)] })])
+    const ghAlice = { name: 'Alice', address: 'notifications@github.com' }
+    const ghBob = { name: 'Bob', address: 'notifications@github.com' }
+    client.listEmails.mockResolvedValue(page([
+      email('g1', ghAlice, { subject: 'PR review from Alice' }),
+      email('g2', ghBob, { subject: 'Issue comment from Bob' }),
+    ]))
+    client.inspectContactAggregation.mockResolvedValue({
+      address: 'notifications@github.com',
+      distinctSenderNames: ['Bob', 'Alice'],
+      distinctSenderCount: 2,
+      isSharedAddress: true,
+      existingSubRuleCount: 1,
+      hasAddressRule: false,
+    })
+    render(<>{withTitleBar(<Workbench client={client} />)}<Toaster /></>)
+    await screen.findByRole('list', { name: '邮件列表' })
+    await waitFor(() => expect(rows()).toHaveLength(2))
+
+    // 1. Default choice groups only Alice (address + senderName).
+    const menu1 = await openMenu('PR review from Alice')
+    await userEvent.click(within(menu1).getByRole('menuitem', { name: '聚合此联系人的邮件' }))
+    const dialog1 = await screen.findByRole('dialog', { name: '选择聚合范围' })
+    expect(within(dialog1).getByRole('radio', { name: /仅聚合「Alice」/ })).toHaveAttribute('aria-checked', 'true')
+    await userEvent.click(within(dialog1).getByRole('button', { name: '确认聚合' }))
+    await waitFor(() =>
+      expect(client.setContactAggregation).toHaveBeenCalledWith('notifications@github.com', true, { senderName: 'Alice' }),
+    )
+
+    // 2. Switching to whole-address with custom name replaces existing sub-rules and undo restores them.
+    client.setContactAggregation.mockResolvedValueOnce([
+      { address: 'notifications@github.com', senderName: 'Alice', customName: 'Alice GH' },
+    ])
+    const menu2 = await openMenu('Issue comment from Bob')
+    await userEvent.click(within(menu2).getByRole('menuitem', { name: '聚合此联系人的邮件' }))
+    const dialog2 = await screen.findByRole('dialog', { name: '选择聚合范围' })
+    await userEvent.click(within(dialog2).getByRole('radio', { name: /聚合 notifications@github\.com 的全部邮件/ }))
+    await userEvent.type(within(dialog2).getByLabelText('聚合显示名称（可选）'), 'GitHub')
+    await userEvent.click(within(dialog2).getByRole('button', { name: '确认聚合' }))
+    await waitFor(() =>
+      expect(client.setContactAggregation).toHaveBeenLastCalledWith('notifications@github.com', true, { customName: 'GitHub' }),
+    )
+    const githubNotice = (await screen.findByText('已聚合 GitHub 的邮件')).closest('[data-slot="toast"]') as HTMLElement
+    await userEvent.click(within(githubNotice).getByRole('button', { name: '撤销' }))
+    await waitFor(() =>
+      expect(client.setContactAggregation).toHaveBeenLastCalledWith('notifications@github.com', true, {
+        senderName: 'Alice',
+        customName: 'Alice GH',
+      }),
+    )
+
+    // 3. Viewing contact mail on an ungrouped shared-address email scopes to that senderName.
+    const menu3 = await openMenu('PR review from Alice')
+    await userEvent.click(within(menu3).getByRole('menuitem', { name: '查看此联系人的邮件' }))
+    await screen.findByRole('button', { name: '返回收件箱' })
+    expect(client.listEmails.mock.calls.at(-1)![0]).toMatchObject({
+      fromAddress: 'notifications@github.com',
+      fromSenderName: 'Alice',
+    })
   })
 })
 

@@ -16,10 +16,11 @@ use crate::{
     AppError,
     accounts::{
         AccountService,
-        messages::{TopSender, normalized_time},
+        messages::{OverviewScope, TopSender, normalized_time},
+        validate_uuid,
     },
     mail::{
-        BodyState, EmailSummary, MailAddress,
+        BodyState, CategoryUnreadCounts, EmailSummary, MailAddress,
         verification_code::{self, Detection},
     },
 };
@@ -42,6 +43,8 @@ pub const OVERVIEW_ATTACHMENTS: u32 = 5;
 pub const OVERVIEW_SENDERS: u32 = 5;
 /// Fewest unread messages that make a sender worth listing in `unreadSenders`.
 pub const OVERVIEW_UNREAD_SENDER_MIN: u32 = 3;
+/// Most unread main-list messages returned in `focusedUnread`.
+pub const OVERVIEW_FOCUSED_UNREAD: u32 = 6;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -57,6 +60,10 @@ pub struct MailOverviewQuery {
     #[serde(default)]
     #[ts(optional)]
     pub day_starts: Option<Vec<String>>,
+    /// Omitted or null includes all accounts. An empty selection includes none.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub account_ids: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
@@ -65,6 +72,18 @@ pub struct MailOverview {
     pub new_mail: NewMailOverview,
     /// Starred unread messages, in the Starred view's scope.
     pub starred_unread: u32,
+    /// Unread inbox messages from priority senders.
+    #[serde(default)]
+    #[ts(as = "Option<u32>", optional)]
+    pub priority_unread: u32,
+    /// Up to six newest unread inbox messages belonging to the Focused Inbox main list.
+    #[serde(default)]
+    #[ts(as = "Option<Vec<EmailSummary>>", optional)]
+    pub focused_unread: Vec<EmailSummary>,
+    /// Unread counts of folded non-main-list inbox messages (`notifications`, `newsletters`).
+    #[serde(default)]
+    #[ts(as = "Option<CategoryUnreadCounts>", optional)]
+    pub category_unread: CategoryUnreadCounts,
     /// Senders with at least three unread messages in the unified inbox
     /// (locally archived mail left out), most unread first, then the most
     /// recent; at most five.
@@ -195,7 +214,8 @@ impl MailxCore {
         addresses: &[String],
     ) -> Result<Vec<String>, AppError> {
         let lowered: Vec<String> = addresses.iter().map(|a| a.to_lowercase()).collect();
-        self.accounts()?.known_correspondents(account_id, &lowered)
+        self.read_accounts()?
+            .known_correspondents(account_id, &lowered)
     }
 
     /// The Now page's local statistics. Read-only, bounded and cheap enough
@@ -203,11 +223,18 @@ impl MailxCore {
     pub fn mail_overview(&self, query: &MailOverviewQuery) -> Result<MailOverview, AppError> {
         let now = Utc::now();
         let (since, day_starts) = validate(query, now)?;
+        if let Some(ids) = &query.account_ids {
+            for id in ids {
+                validate_uuid(id, "accountIds")?;
+            }
+        }
+        let scope = OverviewScope::new(query.account_ids.as_deref())?;
         overview_at(
-            &*self.accounts()?,
+            &*self.read_accounts()?,
             since.as_deref(),
             day_starts.as_deref(),
             now,
+            &scope,
         )
     }
 }
@@ -239,11 +266,12 @@ pub(crate) fn overview_at(
     since: Option<&str>,
     day_starts: Option<&[String]>,
     now: DateTime<Utc>,
+    scope: &OverviewScope<'_>,
 ) -> Result<MailOverview, AppError> {
     let new_mail = match since {
         None => NewMailOverview::default(),
         Some(since) => {
-            let (counts, latest) = service.overview_new_mail(since, OVERVIEW_LATEST)?;
+            let (counts, latest) = service.overview_new_mail(scope, since, OVERVIEW_LATEST)?;
             NewMailOverview {
                 total: counts
                     .iter()
@@ -254,7 +282,7 @@ pub(crate) fn overview_at(
                     .collect(),
                 latest,
                 senders: service
-                    .overview_new_senders(since, OVERVIEW_SENDERS)?
+                    .overview_new_senders(scope, since, OVERVIEW_SENDERS)?
                     .into_iter()
                     .map(Into::into)
                     .collect(),
@@ -263,6 +291,7 @@ pub(crate) fn overview_at(
     };
     let code_since = timestamp(now - Duration::minutes(OVERVIEW_CODE_MINUTES));
     let sources = service.overview_code_sources(
+        scope,
         &code_since,
         CODE_CANDIDATES,
         verification_code::MAX_TEXT_BYTES,
@@ -308,15 +337,22 @@ pub(crate) fn overview_at(
     }
     let attachment_since = timestamp(now - Duration::days(OVERVIEW_ATTACHMENT_DAYS));
     let recent_attachments = service
-        .overview_attachments(&attachment_since, OVERVIEW_ATTACHMENTS)?
+        .overview_attachments(scope, &attachment_since, OVERVIEW_ATTACHMENTS)?
         .into_iter()
         .map(|(email, file_names)| RecentAttachment { email, file_names })
         .collect();
     Ok(MailOverview {
         new_mail,
-        starred_unread: service.overview_starred_unread()?,
+        starred_unread: service.overview_starred_unread(scope)?,
+        priority_unread: service.overview_priority_unread(scope)?,
+        focused_unread: service.overview_focused_unread(
+            scope,
+            &code_since,
+            OVERVIEW_FOCUSED_UNREAD,
+        )?,
+        category_unread: service.overview_category_unread(scope, &code_since)?,
         unread_senders: service
-            .overview_unread_senders(OVERVIEW_UNREAD_SENDER_MIN, OVERVIEW_SENDERS)?
+            .overview_unread_senders(scope, OVERVIEW_UNREAD_SENDER_MIN, OVERVIEW_SENDERS)?
             .into_iter()
             .map(Into::into)
             .collect(),
@@ -324,7 +360,7 @@ pub(crate) fn overview_at(
         code_candidates,
         recent_attachments,
         activity: day_starts
-            .map(|starts| activity::activity_at(service, starts, now))
+            .map(|starts| activity::activity_at(service, starts, now, scope))
             .transpose()?,
         generated_at: timestamp(now),
     })

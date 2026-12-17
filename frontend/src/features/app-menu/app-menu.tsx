@@ -1,6 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { isTauri } from '@tauri-apps/api/core'
 import { ArrowDown01Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import {
@@ -9,6 +8,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import type { WindowChrome, WindowHost } from '@/features/window-chrome/window-host'
 import { windowRole } from '@/lib/composer-window'
+import { onDesktopShell } from '@/lib/host'
 import { cachedAppearance } from '@/lib/appearance'
 import { toast } from '@/components/ui/toast'
 import { errorText } from '@/i18n/errors'
@@ -18,7 +18,8 @@ import {
   listenToMenuEvent, updateNativeMenu, type MenuWindow,
 } from './desktop'
 import { canEdit, editContext, runEdit } from './edit'
-import { accelerators, definitions, editCommands, themes, type CommandId, type GroupId, type MenuGroup, type MenuItem } from './model'
+import { accelerators, definitions, editCommands, isProfileCommand, themes, type BuiltInCommandId, type GroupId, type MenuGroup, type MenuItem } from './model'
+import { profileMenuBlocked } from './profile-commands'
 
 const mainCommands: ReadonlySet<string> = new Set([
   'about', 'update', 'settings', 'accounts', 'quit', 'compose', ...themes, 'guide', 'shortcuts',
@@ -45,9 +46,9 @@ function previewMainWindow(): Window | null {
 }
 
 export function AppMenu({ host, chrome }: { host: WindowHost | null; chrome: WindowChrome | null }) {
-  const { t } = useTranslation('appMenu')
+  const { t } = useTranslation(['appMenu', 'profiles'])
   const commands = useAppMenuState()
-  const desktop = chrome !== null && isTauri()
+  const desktop = chrome !== null && onDesktopShell()
   const composer = windowRole().kind === 'composer'
   const opener = composer && !desktop ? previewMainWindow() : null
   const mac = chrome?.platform === 'macos'
@@ -59,17 +60,34 @@ export function AppMenu({ host, chrome }: { host: WindowHost | null; chrome: Win
   const [subscribed, setSubscribed] = useState(false)
   const [open, setOpen] = useState(false)
   const [modalOpen, setModalOpen] = useState(false)
+  const [profilesBlocked, setProfilesBlocked] = useState(false)
   const [edit, setEdit] = useState(() => ({ ...editContext(null), inMailList: false }))
   const restoreTo = useRef<Element | null>(null)
   const selectedEdit = useRef(false)
 
   useEffect(() => {
-    const update = () => setModalOpen(document.querySelector(blockedSelector) !== null)
+    const tracksProfiles = nativeMac && !composer
+    const updateProfiles = () => setProfilesBlocked(profileMenuBlocked())
+    const update = () => {
+      setModalOpen(document.querySelector(blockedSelector) !== null)
+      if (tracksProfiles) updateProfiles()
+    }
+    const updateAfterFocusLeaves = () => queueMicrotask(updateProfiles)
     const observer = new MutationObserver(update)
-    observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['inert', 'aria-modal', 'data-open'] })
+    observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['inert', 'aria-modal', 'aria-expanded', 'data-open', 'contenteditable'] })
+    if (tracksProfiles) {
+      document.addEventListener('focusin', updateProfiles)
+      document.addEventListener('focusout', updateAfterFocusLeaves)
+    }
     update()
-    return () => observer.disconnect()
-  }, [])
+    return () => {
+      observer.disconnect()
+      if (tracksProfiles) {
+        document.removeEventListener('focusin', updateProfiles)
+        document.removeEventListener('focusout', updateAfterFocusLeaves)
+      }
+    }
+  }, [composer, nativeMac])
 
   useEffect(() => {
     if (!desktop || !chrome?.platform) return
@@ -108,7 +126,7 @@ export function AppMenu({ host, chrome }: { host: WindowHost | null; chrome: Win
     }
   }, [chrome?.platform, mac, open])
 
-  function makeItem(id: CommandId): MenuItem {
+  function makeItem(id: BuiltInCommandId): MenuItem {
     const command = commands[id]
     const delegated = composer && (desktop || opener !== null) && mainCommands.has(id)
     const windowAction = chrome !== null && ['close', 'minimize', 'maximize', 'toggleFullscreen'].includes(id)
@@ -159,6 +177,20 @@ export function AppMenu({ host, chrome }: { host: WindowHost | null; chrome: Win
     appGroup?.items.splice(-1, 0, ...macItems.slice(0, 4).map((id) => ({ id, label: t(id), enabled: true })))
     groups.find(({ id }) => id === 'window')?.items.push({ id: 'bringAllToFront', label: t('bringAllToFront'), enabled: true })
   }
+  if (nativeMac && !composer) {
+    const profiles = Object.keys(commands).filter(isProfileCommand).map((id): MenuItem => ({
+      id,
+      label: commands[id]?.label ?? '',
+      enabled: commands[id]?.enabled !== false && !modalOpen && !profilesBlocked,
+      checked: commands[id]?.checked,
+      accelerator: commands[id]?.accelerator,
+    }))
+    if (profiles.length > 0) {
+      groups.find(({ id }) => id === 'view')?.items.push({
+        id: 'profiles', label: t('profiles:title'), enabled: profiles.some((item) => item.enabled), items: profiles,
+      })
+    }
+  }
   const nativeModel = JSON.stringify(groups)
 
   useEffect(() => {
@@ -167,6 +199,10 @@ export function AppMenu({ host, chrome }: { host: WindowHost | null; chrome: Win
   }, [desktop, mac, subscribed, nativeModel])
 
   function execute(id: string) {
+    if (isProfileCommand(id)) {
+      if (nativeMac && !composer && !profileMenuBlocked()) invokeAppMenuCommand(id)
+      return
+    }
     if (!commandIds.has(id) && !id.startsWith('window:')) return
     if (commandBlocked(id, document.querySelector(blockedSelector) !== null)) return
     if (editIds.has(id)) {
@@ -186,7 +222,7 @@ export function AppMenu({ host, chrome }: { host: WindowHost | null; chrome: Win
       if (desktop) void focusMenuWindow(id === 'mainWindow' ? 'main' : id.slice('window:'.length)).catch((error: unknown) => toast.error(errorText(error)))
       return
     }
-    const command = id as CommandId
+    const command = id as BuiltInCommandId
     if (commands[command]) {
       invokeAppMenuCommand(command)
       return
@@ -205,12 +241,12 @@ export function AppMenu({ host, chrome }: { host: WindowHost | null; chrome: Win
   }
 
   const executeRef = useRef(execute)
-  useEffect(() => { executeRef.current = execute })
+  useLayoutEffect(() => { executeRef.current = execute })
   useEffect(() => {
     if (!desktop || !mac) return
     return listenToMenuEvent<string>('mailx://app-menu-action', (id) => executeRef.current(id), () => setSubscribed(true))
   }, [desktop, mac])
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (desktop || composer) return
     const onPreviewAction = (event: Event) => {
       const id: unknown = (event as CustomEvent<unknown>).detail
@@ -219,7 +255,7 @@ export function AppMenu({ host, chrome }: { host: WindowHost | null; chrome: Win
     window.addEventListener(previewAction, onPreviewAction)
     return () => window.removeEventListener(previewAction, onPreviewAction)
   }, [desktop, composer])
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!settingsShortcut) return
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.repeat || event.altKey || event.shiftKey || event.key !== ',') return

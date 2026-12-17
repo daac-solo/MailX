@@ -1,9 +1,10 @@
 import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
-import { useEffect, useId } from 'react'
+import { useEffectEvent, useId, useLayoutEffect } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Cancel01Icon, Search01Icon } from '@hugeicons/core-free-icons'
 import { Button } from '@/components/ui/button'
+import { isMac } from '@/lib/host'
 import { cn } from '@/lib/utils'
 import { dateSearchLabel, type MailSearchQuery } from './date-search'
 
@@ -12,31 +13,36 @@ type MailSearchProps = {
   value: MailSearchQuery
   /** What is searched, e.g. "工作邮箱 · 收件箱". */
   scope: string
+  /** Label shown in the pill when searching across all mail, e.g. "全部邮件" or "工作组 · 全部邮件". */
+  allScope?: string
   onOpen: () => void
   onClear: () => void
 }
 
-const SHORTCUT = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? '') ? '⌘K' : 'Ctrl K'
+const SHORTCUT = isMac ? '⌘K' : 'Ctrl K'
 
 /** The title-bar search entry: it opens the command palette and shows the applied search. */
-export function MailSearch({ value, scope, onOpen, onClear }: MailSearchProps) {
+export function MailSearch({ value, scope, allScope, onOpen, onClear }: MailSearchProps) {
   const { i18n } = useTranslation()
   const descriptionId = useId()
   const dateLabel = value.date ? dateSearchLabel(value.date, i18n.resolvedLanguage ?? 'zh-CN') : ''
   const active = Boolean(dateLabel || value.text)
-  useEffect(() => {
+  const isAllScope = active && value.scope === 'all'
+  const globalLabel = isAllScope ? (allScope || t('mail:allMail')) : ''
+  const handleOpen = useEffectEvent(onOpen)
+  useLayoutEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.key === 'k' || event.key === 'f') && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey) {
         event.preventDefault()
-        onOpen()
+        handleOpen()
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [onOpen])
+  }, [])
 
   return (
-    <div className="relative w-full max-w-md">
+    <div className="@container relative w-full max-w-md">
       <button
         type="button"
         aria-label={t('mail:searchMail')}
@@ -45,16 +51,17 @@ export function MailSearch({ value, scope, onOpen, onClear }: MailSearchProps) {
         aria-haspopup="dialog"
         onClick={onOpen}
         className={cn(
-          'flex h-7 w-full items-center gap-2 rounded-md border border-input bg-background/60 pr-7 pl-2 text-left text-xs outline-hidden transition-colors hover:bg-background focus-visible:ring-2 focus-visible:ring-ring',
+          'flex h-7 w-full items-center gap-2 overflow-hidden rounded-md border border-input bg-background/60 pr-7 pl-2 text-left text-xs outline-hidden transition-colors hover:bg-background focus-visible:ring-2 focus-visible:ring-ring',
           active ? 'text-foreground' : 'text-muted-foreground',
         )}
       >
         <HugeiconsIcon icon={Search01Icon} className="size-3.5 shrink-0" />
-        {dateLabel && <span className="max-w-[60%] shrink-0 truncate rounded-full bg-muted px-2 text-muted-foreground">{dateLabel}</span>}
+        {globalLabel && <span className="max-w-[35%] shrink-0 truncate rounded-full bg-muted px-2 text-muted-foreground">{globalLabel}</span>}
+        {dateLabel && <span className={cn('shrink-0 truncate rounded-full bg-muted px-2 text-muted-foreground', globalLabel ? 'max-w-[35%]' : 'max-w-[60%]')}>{dateLabel}</span>}
         <span className="min-w-0 flex-1 truncate">{active ? value.text : t('mail:searchIn', { scope })}</span>
-        {!active && <kbd className="shrink-0 font-sans text-[0.65rem] text-muted-foreground/70">{SHORTCUT}</kbd>}
+        {!active && <kbd className="hidden shrink-0 font-sans text-[0.65rem] text-muted-foreground/70 @[220px]:inline">{SHORTCUT}</kbd>}
       </button>
-      {active && <span id={descriptionId} className="sr-only">{[dateLabel, value.text].filter(Boolean).join(' · ')}</span>}
+      {active && <span id={descriptionId} className="sr-only">{[globalLabel, dateLabel, value.text].filter(Boolean).join(' · ')}</span>}
       {active && (
         <Button
           variant="ghost"

@@ -26,6 +26,7 @@ import { toast } from '@/components/ui/toast'
 import { formatFullTime } from '@/features/mail/format'
 import { clientFailureCode, type MailxClient } from '@/lib/mailx-client'
 import { composeKeys } from '@/lib/query-client'
+import { cn } from '@/lib/utils'
 import { copyErrorText, copyStatusText, errorSummary, recipientsPreview, STATE_LABELS } from './outbox-text'
 import { DraftBodyPreview } from './draft-body-preview'
 import { DraftAttachmentList } from './draft-attachment-list'
@@ -77,12 +78,14 @@ type DraftDetailProps = {
   accounts: Account[]
   /** `intent` carries a Shift-click (open the other way this once). */
   onEdit: (draftId: string, intent?: OpenIntent) => void
+  /** Opens a composer when a verified `mailto:` link in the draft preview is activated. */
+  onMailto?: (mailtoUrl: string, accountId: string) => void
   /** The draft is gone (deleted here or sent elsewhere). */
   onGone: () => void
 }
 
 /** A saved draft: what it says so far, "继续编辑" (opens the composer) and 删除. */
-export function DraftDetail({ client, draftId, accounts, onEdit, onGone }: DraftDetailProps) {
+export function DraftDetail({ client, draftId, accounts, onEdit, onMailto, onGone }: DraftDetailProps) {
   useTranslation('composer')
   const queryClient = useQueryClient()
   const [confirming, setConfirming] = useState(false)
@@ -111,7 +114,7 @@ export function DraftDetail({ client, draftId, accounts, onEdit, onGone }: Draft
   if (draft.isError) {
     return clientFailureCode(draft.error) === 'notFound'
       ? <Placeholder icon={File01Icon} title={t('composer:draft.gone')} description={t('composer:draft.goneDescription')} />
-      : <CenteredPane><Empty><EmptyHeader><EmptyTitle>{t('composer:draft.openFailed')}</EmptyTitle><EmptyDescription>{errorText(draft.error)}</EmptyDescription></EmptyHeader></Empty></CenteredPane>
+      : <CenteredPane><Empty><EmptyHeader><EmptyTitle>{t('composer:draft.openFailed')}</EmptyTitle><EmptyDescription className="select-text">{errorText(draft.error)}</EmptyDescription></EmptyHeader></Empty></CenteredPane>
   }
   const data = draft.data
   const account = accounts.find((row) => row.id === data?.accountId)
@@ -130,8 +133,8 @@ export function DraftDetail({ client, draftId, accounts, onEdit, onGone }: Draft
         <article className="flex min-h-0 flex-1 animate-in flex-col overflow-hidden duration-150 fade-in-0">
           <ScrollArea className="max-h-[35%] shrink-0">
             <header className="flex flex-col gap-4 p-4">
-              <h2 className="text-lg font-semibold">{data.subject || t('composer:list.noSubject')}</h2>
-              <div className="grid gap-0.5 break-words text-xs text-muted-foreground">
+              <h2 className={cn('text-lg font-semibold', data.subject && 'select-text')}>{data.subject || t('composer:list.noSubject')}</h2>
+              <div className="grid gap-0.5 break-words text-xs text-muted-foreground select-text">
                 {account && <div>{t('composer:detail.from')}{account.senderName ? `${account.senderName} <${account.emailAddress}>` : account.emailAddress}</div>}
                 <div>{t('composer:detail.to')}{data.to.length ? addressText(data.to) : t('composer:detail.none')}</div>
                 {data.cc.length > 0 && <div>{t('composer:detail.cc')}{addressText(data.cc)}</div>}
@@ -142,7 +145,7 @@ export function DraftDetail({ client, draftId, accounts, onEdit, onGone }: Draft
           </ScrollArea>
           <div className="flex min-h-0 flex-1 flex-col p-4 text-sm">
             {data.bodyText.trim() || /<img\b/i.test(data.bodyHtml)
-              ? <DraftBodyPreview client={client} draft={data} onRefresh={() => { void draft.refetch() }} />
+              ? <DraftBodyPreview client={client} draft={data} onRefresh={() => { void draft.refetch() }} onMailto={onMailto ? (url) => onMailto(url, data.accountId) : undefined} />
               : <p className="text-muted-foreground">{t('composer:detail.emptyBody')}</p>}
           </div>
           <DraftAttachmentList attachments={data.attachments} />
@@ -174,10 +177,12 @@ type OutboxDetailProps = {
   onEdit: (draftId: string, intent?: OpenIntent) => void
   /** Only the main window supplies this action. */
   onRetryCopy?: (id: string) => Promise<OutboxItem>
+  /** Routes `mailto:` links clicked in outbox draft previews to the in-app composer. */
+  onMailto?: (mailtoUrl: string, accountId: string) => void
 }
 
 /** One unfinished send: status, who and what, why it stopped, and what can be done now. */
-export function OutboxDetail({ client, item, accounts, onEdit, onRetryCopy }: OutboxDetailProps) {
+export function OutboxDetail({ client, item, accounts, onEdit, onRetryCopy, onMailto }: OutboxDetailProps) {
   useTranslation('composer')
   const queryClient = useQueryClient()
   const [confirmResend, setConfirmResend] = useState(false)
@@ -242,8 +247,8 @@ export function OutboxDetail({ client, item, accounts, onEdit, onRetryCopy }: Ou
 
   const headerAndStatus = (
     <div className="flex flex-col gap-4 p-4">
-      <h2 className="text-lg font-semibold">{item.subject || t('composer:list.noSubject')}</h2>
-      <div className="grid gap-0.5 text-xs text-muted-foreground">
+      <h2 className={cn('text-lg font-semibold', item.subject && 'select-text')}>{item.subject || t('composer:list.noSubject')}</h2>
+      <div className="grid gap-0.5 text-xs text-muted-foreground select-text">
         <div>{t('composer:detail.status')}<span className="font-medium text-foreground">{statusLabel}</span></div>
         {account && <div>{t('composer:detail.sendingAccount')}{account.displayName}（{account.emailAddress}）</div>}
         <div>{t('composer:detail.to')}{recipientsPreview(item) || t('composer:detail.none')}</div>
@@ -269,7 +274,7 @@ export function OutboxDetail({ client, item, accounts, onEdit, onRetryCopy }: Ou
                 ? t('composer:detail.scheduledTitle')
                 : t('composer:detail.waiting')}
           </AlertTitle>
-          <AlertDescription>
+          <AlertDescription className="select-text">
             {item.nextAttemptAt
               ? t('composer:detail.nextAttempt', { previous: error ? t('composer:detail.previousAttempt', { reason: errorSummary(error) }) : '', date: formatFullTime(item.nextAttemptAt) })
               : isScheduled
@@ -365,7 +370,7 @@ export function OutboxDetail({ client, item, accounts, onEdit, onRetryCopy }: Ou
           <>
             <div className="flex min-h-0 flex-1 flex-col p-4 pt-0 text-sm">
               {previewDraft.bodyText.trim() || /<img\b/i.test(previewDraft.bodyHtml)
-                ? <DraftBodyPreview client={client} draft={previewDraft} onRefresh={() => { void draft.refetch() }} />
+                ? <DraftBodyPreview client={client} draft={previewDraft} onRefresh={() => { void draft.refetch() }} onMailto={onMailto ? (url) => onMailto(url, previewDraft.accountId) : undefined} />
                 : <p className="text-muted-foreground">{t('composer:detail.emptyBody')}</p>}
             </div>
             <DraftAttachmentList attachments={previewDraft.attachments} />

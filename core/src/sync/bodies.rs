@@ -2,8 +2,9 @@
 //! All short database operations acquire service before flights. Cancellation
 //! removes the flight under those same locks, including for queued blocking work.
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex, Weak},
+    time::{Duration, Instant},
 };
 
 use tokio::{
@@ -15,28 +16,82 @@ use uuid::Uuid;
 
 use crate::{
     AppError, ErrorCode,
-    accounts::{AccountService, sync_plan::PlanError},
+    accounts::{AccountService, backend::MailBackend, sync_plan::PlanError},
+    diagnostics::{
+        BodyFetchMode, BodyFetchOutcome, DiagnosticBackend, DiagnosticEvent, DiagnosticSink,
+    },
+    events::{BodyDownloadProgress, CoreEvent, Events},
     imap::{self, ImapError},
     mail::{
-        BodyFailureCode, EmailDetail,
+        BodyFailureCode, BodyState, EmailDetail, EmailListQuery, FolderRole,
         render::{self, MAX_MESSAGE_BYTES, SANITIZER_VERSION},
     },
     storage::bodies::{BlobStore, BodyIdentity, CachedBody},
+    sync::diagnostics::account_alias,
 };
 
 type Outcome = Result<(), AppError>;
-type Waiter = watch::Receiver<Option<Outcome>>;
+type Waiter = watch::Receiver<Option<FlightOutcome>>;
+const PREFETCH_INBOX_LIMIT: u32 = 20;
+const PREFETCH_MAX_BYTES: usize = 1024 * 1024;
+const PREFETCH_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const PREFETCH_FETCH_TIMEOUT: Duration = Duration::from_secs(10);
+const PREFETCH_NOTIFY_BATCH: usize = 4;
+const PREFETCH_SKIPPED_CAP: usize = 256;
+const MAX_BODY_FETCH_ATTEMPTS: u32 = 3;
+const LOCAL_REBUILD_CONCURRENCY: usize = 4;
+const BODY_SESSION_IDLE_TTL: Duration = Duration::from_secs(30);
+#[cfg(not(test))]
+const PREFETCH_PACE: Duration = Duration::from_millis(250);
+#[cfg(test)]
+const PREFETCH_PACE: Duration = Duration::ZERO;
+
+#[derive(Clone)]
+enum FlightOutcome {
+    Ready,
+    /// A download failed and wrote `body_state = 'failed'` to SQLite.
+    RecordedFailure,
+    /// A forced reload failed while preserving an already-cached ready body.
+    PreservedFailure(BodyFailureCode),
+    /// Speculative prefetch skipped this message for a message-specific reason
+    /// (e.g. actual size above cap, stale UID, or malformed MIME).
+    PrefetchSkipped,
+    /// Speculative prefetch stopped the account pass for a transport/account error.
+    PrefetchAborted,
+    Err(AppError),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReadMode {
+    Foreground,
+    Full,
+    ForceReload,
+    CachedOnly,
+    Prefetch,
+    Neighbor,
+}
+
+enum PrefetchTarget {
+    Inbox,
+    Neighbors(String),
+}
 
 #[derive(Clone)]
 struct Token {
     id: Uuid,
     identity: BodyIdentity,
+    prefetch: bool,
+    warm_only: bool,
+    force_reload: bool,
+    force_full: bool,
+    preserve_ready_cache: bool,
 }
 
 struct Flight {
     token: Token,
     cached: bool,
-    result: watch::Sender<Option<Outcome>>,
+    interruptible: bool,
+    result: watch::Sender<Option<FlightOutcome>>,
     abort: AbortHandle,
 }
 
@@ -44,19 +99,254 @@ struct Flight {
 struct Flights {
     messages: HashMap<String, Flight>,
     accounts: HashMap<String, Arc<Semaphore>>,
+    idle_sessions: HashMap<String, IdleBodySession>,
+    prefetch_enabled: bool,
+    prefetch_settings_revision: u64,
+    prefetch_accounts: HashMap<String, (Uuid, AbortHandle)>,
+    prefetch_skipped: HashMap<String, HashSet<String>>,
+}
+
+struct IdleBodySession {
+    mailbox_source_id: String,
+    account_revision: u32,
+    selected: Option<(String, u32)>,
+    last_used: Instant,
+    session: imap::Session,
+}
+
+impl IdleBodySession {
+    fn matches_account(&self, identity: &BodyIdentity) -> bool {
+        self.mailbox_source_id == identity.mailbox_source_id
+            && self.account_revision == identity.account_revision
+            && self.last_used.elapsed() < BODY_SESSION_IDLE_TTL
+    }
+
+    fn selected_matches(&self, identity: &BodyIdentity) -> bool {
+        self.matches_account(identity)
+            && self.selected.as_ref().is_some_and(|(folder, validity)| {
+                folder == &identity.remote_name && *validity == identity.uid_validity
+            })
+            && self.session.is_body_reusable()
+    }
 }
 
 struct Shared {
     service: Weak<Mutex<AccountService>>,
     flights: Mutex<Flights>,
+    rebuild_gate: Arc<Semaphore>,
+    diagnostics: Option<DiagnosticSink>,
+    events: Option<Events>,
     #[cfg(test)]
     connector: Mutex<Option<TestConnector>>,
+    #[cfg(test)]
+    ews_fetcher: Mutex<Option<TestEwsFetcher>>,
+}
+
+struct ProgressReporter {
+    events: Option<Events>,
+    email_id: String,
+    last_emit: Option<Instant>,
+    last_downloaded: u64,
+    last_percent: u8,
+    emitted_any: bool,
+}
+
+impl ProgressReporter {
+    fn new(shared: &Shared, token: &Token) -> Self {
+        Self {
+            events: (!token.prefetch).then(|| shared.events.clone()).flatten(),
+            email_id: token.identity.message_id.clone(),
+            last_emit: None,
+            last_downloaded: 0,
+            last_percent: 0,
+            emitted_any: false,
+        }
+    }
+
+    fn reset_attempt(&mut self) {
+        self.last_emit = None;
+        self.last_downloaded = 0;
+        self.last_percent = 0;
+    }
+
+    fn report(&mut self, downloaded_bytes: u64, total_bytes: Option<u64>) {
+        let Some(events) = &self.events else {
+            return;
+        };
+        if downloaded_bytes == 0 {
+            return;
+        }
+        if downloaded_bytes < self.last_downloaded {
+            self.last_emit = None;
+            self.last_percent = 0;
+        }
+        self.last_downloaded = downloaded_bytes;
+        let percent = total_bytes
+            .filter(|total| *total > 0)
+            .map(|total| ((downloaded_bytes.saturating_mul(100)) / total).min(99) as u8);
+        let now = Instant::now();
+        let should_emit = match self.last_emit {
+            None => {
+                #[cfg(test)]
+                {
+                    total_bytes.is_none_or(|total| total >= 16 * 1024)
+                }
+                #[cfg(not(test))]
+                {
+                    total_bytes.is_none_or(|total| total >= 32 * 1024)
+                }
+            }
+            Some(previous) => {
+                #[cfg(test)]
+                {
+                    let _ = previous;
+                    percent.is_some_and(|p| p >= self.last_percent.saturating_add(5))
+                }
+                #[cfg(not(test))]
+                {
+                    let elapsed = now.duration_since(previous);
+                    elapsed >= Duration::from_millis(80)
+                        || (percent.is_some_and(|p| p > self.last_percent)
+                            && elapsed >= Duration::from_millis(40))
+                }
+            }
+        };
+        if !should_emit {
+            return;
+        }
+        self.last_emit = Some(now);
+        if let Some(p) = percent {
+            self.last_percent = p;
+        }
+        self.emitted_any = true;
+        events.emit(&CoreEvent::BodyDownloadProgress(BodyDownloadProgress {
+            email_id: self.email_id.clone(),
+            downloaded_bytes,
+            total_bytes,
+            done: false,
+        }));
+    }
+
+    fn finish(&mut self, final_bytes: u64, force_emit: bool) {
+        let Some(events) = &self.events else {
+            return;
+        };
+        if !force_emit && !self.emitted_any {
+            return;
+        }
+        self.emitted_any = false;
+        events.emit(&CoreEvent::BodyDownloadProgress(BodyDownloadProgress {
+            email_id: self.email_id.clone(),
+            downloaded_bytes: final_bytes,
+            total_bytes: Some(final_bytes),
+            done: true,
+        }));
+    }
+}
+
+impl imap::BodyProgress for ProgressReporter {
+    fn on_progress(&mut self, downloaded_bytes: u64, total_bytes: Option<u64>) {
+        self.report(downloaded_bytes, total_bytes);
+    }
+}
+
+impl Drop for ProgressReporter {
+    fn drop(&mut self) {
+        if self.emitted_any
+            && let Some(events) = &self.events
+        {
+            events.emit(&CoreEvent::BodyDownloadProgress(BodyDownloadProgress {
+                email_id: self.email_id.clone(),
+                downloaded_bytes: 0,
+                total_bytes: None,
+                done: true,
+            }));
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct BodyMetrics {
+    account: u64,
+    backend: DiagnosticBackend,
+    mode: BodyFetchMode,
+    started: Instant,
+    queue_wait: Duration,
+    connect: Duration,
+    transfer: Duration,
+    process: Duration,
+    bytes_received: u64,
+    session_reused: bool,
+    attempts: u32,
+}
+
+impl BodyMetrics {
+    fn new(
+        account_id: &str,
+        backend: DiagnosticBackend,
+        mode: BodyFetchMode,
+        started: Instant,
+    ) -> Self {
+        Self {
+            account: account_alias(account_id),
+            backend,
+            mode,
+            started,
+            queue_wait: Duration::ZERO,
+            connect: Duration::ZERO,
+            transfer: Duration::ZERO,
+            process: Duration::ZERO,
+            bytes_received: 0,
+            session_reused: false,
+            attempts: 0,
+        }
+    }
+
+    fn emit(&self, shared: &Shared, outcome: BodyFetchOutcome, failure: Option<BodyFailureCode>) {
+        let Some(sink) = &shared.diagnostics else {
+            return;
+        };
+        sink(DiagnosticEvent::BodyFetch {
+            account: self.account,
+            backend: self.backend,
+            mode: self.mode,
+            outcome,
+            elapsed_ms: elapsed_ms(self.started.elapsed()),
+            queue_wait_ms: elapsed_ms(self.queue_wait),
+            connect_ms: elapsed_ms(self.connect),
+            transfer_ms: elapsed_ms(self.transfer),
+            process_ms: elapsed_ms(self.process),
+            bytes_received: self.bytes_received,
+            session_reused: self.session_reused,
+            attempts: self.attempts,
+            failure,
+        });
+    }
+}
+
+fn elapsed_ms(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
+fn diagnostic_backend(service: &AccountService, account_id: &str) -> DiagnosticBackend {
+    match service.account_backend(account_id) {
+        Ok(MailBackend::Ews) => DiagnosticBackend::Exchange,
+        Ok(MailBackend::Pop3) => DiagnosticBackend::Pop3,
+        Ok(MailBackend::Graph) => DiagnosticBackend::Graph,
+        _ => DiagnosticBackend::Imap,
+    }
 }
 
 #[cfg(test)]
 type TestConnector = tokio::sync::mpsc::UnboundedSender<
     tokio::sync::oneshot::Sender<Result<imap::Session, ImapError>>,
 >;
+
+#[cfg(test)]
+type TestEwsFetcher = tokio::sync::mpsc::UnboundedSender<(
+    usize,
+    tokio::sync::oneshot::Sender<Result<Option<Vec<u8>>, ImapError>>,
+)>;
 
 /// Why a blocking body download produced no detail. Server text never
 /// travels with it; a failed download itself is recorded on the message.
@@ -87,29 +377,140 @@ impl BodyManager {
         *self.shared.connector.lock().unwrap() = Some(connector);
     }
 
-    pub(crate) fn new(service: &Arc<Mutex<AccountService>>, runtime: Handle) -> Self {
+    #[cfg(test)]
+    pub(crate) fn set_test_ews_fetcher(&self, fetcher: TestEwsFetcher) {
+        *self.shared.ews_fetcher.lock().unwrap() = Some(fetcher);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn rebuild_gate(&self) -> Arc<Semaphore> {
+        self.shared.rebuild_gate.clone()
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(crate) fn clear_sessions_for_bench(&self) {
+        if let Ok(mut flights) = self.shared.flights.lock() {
+            flights.idle_sessions.clear();
+        }
+    }
+
+    pub(crate) fn new(
+        service: &Arc<Mutex<AccountService>>,
+        runtime: Handle,
+        diagnostics: Option<DiagnosticSink>,
+    ) -> Self {
         Self {
             shared: Arc::new(Shared {
                 service: Arc::downgrade(service),
                 flights: Mutex::new(Flights::default()),
+                rebuild_gate: Arc::new(Semaphore::new(LOCAL_REBUILD_CONCURRENCY)),
+                diagnostics,
+                events: None,
                 #[cfg(test)]
                 connector: Mutex::new(None),
+                #[cfg(test)]
+                ews_fetcher: Mutex::new(None),
             }),
             runtime,
         }
     }
 
+    pub(crate) fn with_events(mut self, events: Events) -> Self {
+        if let Some(shared) = Arc::get_mut(&mut self.shared) {
+            shared.events = Some(events);
+        }
+        self
+    }
+
     pub(crate) async fn fetch(&self, id: String) -> Result<EmailDetail, AppError> {
-        self.ensure(id.clone(), false).await?;
+        self.fetch_with_mode(id, ReadMode::Foreground).await
+    }
+
+    pub(crate) async fn fetch_full(&self, id: String) -> Result<EmailDetail, AppError> {
+        self.fetch_with_mode(id, ReadMode::Full).await
+    }
+
+    async fn fetch_with_mode(&self, id: String, mode: ReadMode) -> Result<EmailDetail, AppError> {
+        let started = Instant::now();
+        loop {
+            let (waiter, joined) = self
+                .register(id.clone(), mode, started)
+                .await?
+                .ok_or_else(stale)?;
+            match wait_for_body(waiter).await {
+                FlightOutcome::Ready if joined && mode == ReadMode::Full => continue,
+                FlightOutcome::Ready => break,
+                FlightOutcome::RecordedFailure | FlightOutcome::PreservedFailure(_)
+                    if mode == ReadMode::Full =>
+                {
+                    return Err(AppError::new(ErrorCode::BodyFetchFailed));
+                }
+                FlightOutcome::RecordedFailure | FlightOutcome::PreservedFailure(_) => break,
+                FlightOutcome::PrefetchSkipped | FlightOutcome::PrefetchAborted if joined => {
+                    continue;
+                }
+                FlightOutcome::Err(error) => return Err(error),
+                _ => return Err(internal()),
+            }
+        }
         // Upgrade before handing off, so a closing core counts this reference.
         let service = self.shared.service.upgrade().ok_or_else(internal)?;
         self.runtime
             .spawn_blocking(move || {
-                let read = crate::accounts::lock_service(&service).prepare_email_read(&id)?;
-                Ok(read.finish())
+                let service = crate::accounts::lock_service(&service);
+                if mode == ReadMode::Full {
+                    let identity = service.body_identity(&id)?;
+                    let ready_full = service
+                        .body_cache(&identity)?
+                        .is_some_and(|cached| !cached.is_partial);
+                    if !ready_full {
+                        return Err(AppError::new(ErrorCode::BodyFetchFailed));
+                    }
+                }
+                let read = service.prepare_email_read(&id)?;
+                let detail = read.finish();
+                if mode == ReadMode::Full
+                    && detail.summary.body_state != crate::mail::BodyState::Ready
+                {
+                    return Err(AppError::new(ErrorCode::BodyFetchFailed));
+                }
+                Ok(detail)
             })
             .await
             .map_err(|_| internal())?
+    }
+
+    /// Re-fetches a remote-linked message body from the server even when a
+    /// local cached body is already `ready`. Existing ready caches remain
+    /// untouched in SQLite on failure, and the transient failure code is
+    /// returned on the resulting DTO only.
+    pub(crate) async fn refetch(&self, id: String) -> Result<EmailDetail, AppError> {
+        let started = Instant::now();
+        let (waiter, _) = self
+            .register(id.clone(), ReadMode::ForceReload, started)
+            .await?
+            .ok_or_else(stale)?;
+        let preserved_failure = match wait_for_body(waiter).await {
+            FlightOutcome::Ready | FlightOutcome::RecordedFailure => None,
+            FlightOutcome::PreservedFailure(code) => Some(code),
+            FlightOutcome::Err(error) => return Err(error),
+            FlightOutcome::PrefetchSkipped | FlightOutcome::PrefetchAborted => {
+                return Err(internal());
+            }
+        };
+        let service = self.shared.service.upgrade().ok_or_else(internal)?;
+        let mut detail = self
+            .runtime
+            .spawn_blocking(move || {
+                let read = crate::accounts::lock_service(&service).prepare_email_read(&id)?;
+                Ok::<_, AppError>(read.finish())
+            })
+            .await
+            .map_err(|_| internal())??;
+        if let Some(code) = preserved_failure {
+            detail.body_failure = Some(code);
+        }
+        Ok(detail)
     }
 
     /// Download from a thread that may block (`spawn_blocking`, a host
@@ -141,29 +542,279 @@ impl BodyManager {
         }
     }
 
+    pub(crate) fn fetch_full_blocking(
+        self: &Arc<Self>,
+        id: String,
+        timeout: std::time::Duration,
+    ) -> Result<EmailDetail, BlockingFetchError> {
+        if Handle::try_current().is_ok_and(|handle| {
+            handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::CurrentThread
+        }) {
+            return Err(BlockingFetchError::Unavailable);
+        }
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let manager = self.clone();
+        self.runtime.spawn(async move {
+            let result = tokio::time::timeout(timeout, manager.fetch_full(id)).await;
+            let _ = sender.send(result);
+        });
+        match receiver.recv() {
+            Ok(Ok(result)) => result.map_err(BlockingFetchError::App),
+            Ok(Err(_)) => Err(BlockingFetchError::Timeout),
+            Err(_) => Err(BlockingFetchError::Unavailable),
+        }
+    }
+
     /// Protocol reads can rebuild an older sanitizer result but never start a
     /// missing message's network download merely because a URL was requested.
     pub(crate) async fn refresh(&self, id: String) -> Outcome {
-        self.ensure(id, true).await
+        let started = Instant::now();
+        let (waiter, _) = self
+            .register(id, ReadMode::CachedOnly, started)
+            .await?
+            .ok_or_else(stale)?;
+        match wait_for_body(waiter).await {
+            FlightOutcome::Ready
+            | FlightOutcome::RecordedFailure
+            | FlightOutcome::PreservedFailure(_) => Ok(()),
+            FlightOutcome::Err(error) => Err(error),
+            FlightOutcome::PrefetchSkipped | FlightOutcome::PrefetchAborted => Err(stale()),
+        }
     }
 
-    async fn ensure(&self, id: String, cached_only: bool) -> Outcome {
+    async fn register(
+        &self,
+        id: String,
+        mode: ReadMode,
+        started: Instant,
+    ) -> Result<Option<(Waiter, bool)>, AppError> {
         let shared = self.shared.clone();
         let runtime = self.runtime.clone();
-        let mut waiter = self
-            .runtime
-            .spawn_blocking(move || register(shared, runtime, &id, cached_only))
+        self.runtime
+            .spawn_blocking(move || register(shared, runtime, &id, mode, started))
             .await
-            .map_err(|_| internal())??;
-        loop {
-            let result = waiter.borrow_and_update().clone();
-            if let Some(result) = result {
-                result?;
-                break;
-            }
-            waiter.changed().await.map_err(|_| internal())?;
+            .map_err(|_| internal())?
+    }
+
+    pub(crate) fn set_prefetch_enabled(
+        &self,
+        enabled: bool,
+        revision: u64,
+    ) -> Result<bool, AppError> {
+        let service = self.shared.service.upgrade().ok_or_else(internal)?;
+        let mut service = crate::accounts::lock_service(&service);
+        let mut flights = self.shared.flights.lock().map_err(|_| internal())?;
+        if revision < flights.prefetch_settings_revision {
+            return Ok(false);
         }
-        Ok(())
+        flights.prefetch_settings_revision = revision;
+        let changed = flights.prefetch_enabled != enabled;
+        flights.prefetch_enabled = enabled;
+        if !enabled {
+            for (_, (_, abort)) in flights.prefetch_accounts.drain() {
+                abort.abort();
+            }
+            flights.prefetch_skipped.clear();
+            let ids: Vec<_> = flights
+                .messages
+                .iter()
+                .filter(|(_, flight)| flight.interruptible)
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in ids {
+                interrupt_prefetch(&mut service, &mut flights, &id)?;
+            }
+        }
+        Ok(changed)
+    }
+
+    pub(crate) fn prefetch_inbox(
+        self: &Arc<Self>,
+        account_id: String,
+        on_cached: impl FnMut(Vec<String>) + Send + 'static,
+    ) {
+        self.start_prefetch(account_id, PrefetchTarget::Inbox, on_cached);
+    }
+
+    pub(crate) fn prefetch_neighbors(
+        self: &Arc<Self>,
+        id: String,
+        on_cached: impl FnMut(Vec<String>) + Send + 'static,
+    ) {
+        if !self
+            .shared
+            .flights
+            .lock()
+            .is_ok_and(|flights| flights.prefetch_enabled && !flights.idle_sessions.is_empty())
+        {
+            return;
+        }
+        let manager = self.clone();
+        self.runtime.spawn_blocking(move || {
+            let Some(service) = manager.shared.service.upgrade() else {
+                return;
+            };
+            let Ok(identity) = crate::accounts::lock_service(&service).body_identity(&id) else {
+                return;
+            };
+            if manager.shared.flights.lock().is_ok_and(|flights| {
+                flights
+                    .idle_sessions
+                    .get(&identity.account_id)
+                    .is_some_and(|idle| idle.selected_matches(&identity))
+            }) {
+                manager.start_prefetch(
+                    identity.account_id,
+                    PrefetchTarget::Neighbors(id),
+                    on_cached,
+                );
+            }
+        });
+    }
+
+    fn start_prefetch(
+        self: &Arc<Self>,
+        account_id: String,
+        target: PrefetchTarget,
+        mut on_cached: impl FnMut(Vec<String>) + Send + 'static,
+    ) {
+        let Ok(mut flights) = self.shared.flights.lock() else {
+            return;
+        };
+        if !flights.prefetch_enabled || flights.prefetch_accounts.contains_key(&account_id) {
+            return;
+        }
+        let run_id = Uuid::new_v4();
+        let manager = self.clone();
+        let account = account_id.clone();
+        let job = self.runtime.spawn(async move {
+            struct Guard {
+                shared: Arc<Shared>,
+                account_id: String,
+                run_id: Uuid,
+            }
+            impl Drop for Guard {
+                fn drop(&mut self) {
+                    if let Ok(mut flights) = self.shared.flights.lock()
+                        && flights
+                            .prefetch_accounts
+                            .get(&self.account_id)
+                            .is_some_and(|(id, _)| *id == self.run_id)
+                    {
+                        flights.prefetch_accounts.remove(&self.account_id);
+                    }
+                }
+            }
+            let _guard = Guard {
+                shared: manager.shared.clone(),
+                account_id: account.clone(),
+                run_id,
+            };
+            manager
+                .prefetch_recent(&account, target, &mut on_cached)
+                .await;
+        });
+        flights
+            .prefetch_accounts
+            .insert(account_id, (run_id, job.abort_handle()));
+    }
+
+    fn is_prefetch_skipped(&self, account_id: &str, message_id: &str) -> bool {
+        self.shared
+            .flights
+            .lock()
+            .ok()
+            .and_then(|flights| {
+                flights
+                    .prefetch_skipped
+                    .get(account_id)
+                    .map(|set| set.contains(message_id))
+            })
+            .unwrap_or(false)
+    }
+
+    async fn prefetch_recent(
+        &self,
+        account_id: &str,
+        target: PrefetchTarget,
+        on_cached: &mut (impl FnMut(Vec<String>) + Send),
+    ) {
+        let Some(service) = self.shared.service.upgrade() else {
+            return;
+        };
+        let account = account_id.to_owned();
+        let mode = match target {
+            PrefetchTarget::Inbox => ReadMode::Prefetch,
+            PrefetchTarget::Neighbors(_) => ReadMode::Neighbor,
+        };
+        let candidates = self
+            .runtime
+            .spawn_blocking(move || {
+                let service = crate::accounts::lock_service(&service);
+                if let PrefetchTarget::Neighbors(id) = target {
+                    return service.body_prefetch_neighbors(&id);
+                }
+                let info = service.get(&account)?;
+                if !info
+                    .connection
+                    .backend()
+                    .capabilities()
+                    .supports_on_demand_body
+                {
+                    return Ok(Vec::new());
+                }
+                let recent = service.list_emails(&EmailListQuery {
+                    account_ids: Some(vec![account]),
+                    folder_role: Some(FolderRole::Inbox),
+                    limit: Some(PREFETCH_INBOX_LIMIT),
+                    ..EmailListQuery::default()
+                })?;
+                Ok::<_, AppError>(
+                    recent
+                        .items
+                        .into_iter()
+                        .filter(|row| row.body_state == BodyState::Missing)
+                        .map(|row| row.id)
+                        .collect(),
+                )
+            })
+            .await;
+        let Ok(Ok(candidates)) = candidates else {
+            return;
+        };
+        let mut pending_notify = Vec::new();
+        let mut attempted_any = false;
+        for id in candidates {
+            if self.is_prefetch_skipped(account_id, &id) {
+                continue;
+            }
+            if attempted_any && !PREFETCH_PACE.is_zero() {
+                tokio::time::sleep(PREFETCH_PACE).await;
+            }
+            match self.register(id.clone(), mode, Instant::now()).await {
+                Ok(Some((waiter, _))) => {
+                    attempted_any = true;
+                    match wait_for_body(waiter).await {
+                        FlightOutcome::Ready => {
+                            pending_notify.push(id);
+                            if pending_notify.len() >= PREFETCH_NOTIFY_BATCH {
+                                on_cached(std::mem::take(&mut pending_notify));
+                            }
+                        }
+                        FlightOutcome::PrefetchSkipped => continue,
+                        FlightOutcome::PrefetchAborted
+                        | FlightOutcome::RecordedFailure
+                        | FlightOutcome::PreservedFailure(_)
+                        | FlightOutcome::Err(_) => break,
+                    }
+                }
+                Ok(None) => continue,
+                Err(_) => break,
+            }
+        }
+        if !pending_notify.is_empty() {
+            on_cached(pending_notify);
+        }
     }
 
     /// Caller holds service after a successful account update. No new flight or
@@ -175,6 +826,11 @@ impl BodyManager {
         service: &mut AccountService,
     ) -> Result<(), AppError> {
         let mut flights = self.shared.flights.lock().map_err(|_| internal())?;
+        if let Some((_, abort)) = flights.prefetch_accounts.remove(account_id) {
+            abort.abort();
+        }
+        flights.idle_sessions.remove(account_id);
+        flights.prefetch_skipped.remove(account_id);
         let ids: Vec<_> = flights
             .messages
             .iter()
@@ -201,7 +857,7 @@ impl BodyManager {
             }
             flight
                 .result
-                .send_replace(Some(Err(AppError::new(ErrorCode::Conflict))));
+                .send_replace(Some(FlightOutcome::Err(AppError::new(ErrorCode::Conflict))));
         }
         failure.map_or(Ok(()), Err)
     }
@@ -214,12 +870,19 @@ impl BodyManager {
             .flights
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        if let Some((_, abort)) = flights.prefetch_accounts.remove(account_id) {
+            abort.abort();
+        }
+        flights.idle_sessions.remove(account_id);
+        flights.prefetch_skipped.remove(account_id);
         flights.messages.retain(|_, flight| {
             if flight.token.identity.account_id != account_id {
                 return true;
             }
             flight.abort.abort();
-            flight.result.send_replace(Some(Err(stale())));
+            flight
+                .result
+                .send_replace(Some(FlightOutcome::Err(stale())));
             false
         });
     }
@@ -231,9 +894,18 @@ impl BodyManager {
     pub(crate) fn shutdown(&self) -> Vec<AbortHandle> {
         let mut stopped = Vec::new();
         if let Ok(mut flights) = self.shared.flights.lock() {
+            flights.prefetch_enabled = false;
+            flights.idle_sessions.clear();
+            flights.prefetch_skipped.clear();
+            for (_, (_, abort)) in flights.prefetch_accounts.drain() {
+                abort.abort();
+                stopped.push(abort);
+            }
             for (_, flight) in flights.messages.drain() {
                 flight.abort.abort();
-                flight.result.send_replace(Some(Err(internal())));
+                flight
+                    .result
+                    .send_replace(Some(FlightOutcome::Err(internal())));
                 stopped.push(flight.abort);
             }
         }
@@ -251,78 +923,274 @@ fn register(
     shared: Arc<Shared>,
     runtime: Handle,
     id: &str,
-    cached_only: bool,
-) -> Result<Waiter, AppError> {
+    mode: ReadMode,
+    started: Instant,
+) -> Result<Option<(Waiter, bool)>, AppError> {
     let service_arc = shared.service.upgrade().ok_or_else(internal)?;
     let mut service = crate::accounts::lock_service(&service_arc);
     let identity = service.body_identity(id)?;
+    let backend = diagnostic_backend(&service, &identity.account_id);
+    let diagnostic_mode = match mode {
+        ReadMode::Foreground | ReadMode::Full | ReadMode::ForceReload => BodyFetchMode::Foreground,
+        ReadMode::CachedOnly => BodyFetchMode::Refresh,
+        ReadMode::Prefetch | ReadMode::Neighbor => BodyFetchMode::Prefetch,
+    };
     let mut flights = shared.flights.lock().map_err(|_| internal())?;
-    if let Some(flight) = flights.messages.get(id)
+    let prefetch = matches!(mode, ReadMode::Prefetch | ReadMode::Neighbor);
+    let warm_only = mode == ReadMode::Neighbor;
+    let force_reload = mode == ReadMode::ForceReload;
+    let force_full = matches!(mode, ReadMode::Full | ReadMode::ForceReload);
+    if prefetch {
+        if !flights.prefetch_enabled
+            || flights.messages.values().any(|flight| {
+                !flight.cached && flight.token.identity.account_id == identity.account_id
+            })
+        {
+            return Err(AppError::new(ErrorCode::Conflict));
+        }
+        if warm_only
+            && !flights
+                .idle_sessions
+                .get(&identity.account_id)
+                .is_some_and(|idle| idle.selected_matches(&identity))
+        {
+            return Ok(None);
+        }
+        if flights
+            .prefetch_skipped
+            .get(&identity.account_id)
+            .is_some_and(|skipped| skipped.contains(id))
+            || identity
+                .size
+                .is_none_or(|size| size > PREFETCH_MAX_BYTES as u64)
+            || !service
+                .get(&identity.account_id)?
+                .connection
+                .backend()
+                .capabilities()
+                .supports_on_demand_body
+        {
+            return Ok(None);
+        }
+    } else if mode != ReadMode::CachedOnly
+        && let Some(skipped) = flights.prefetch_skipped.get_mut(&identity.account_id)
+    {
+        skipped.remove(id);
+    }
+    if let Some(flight) = flights.messages.get_mut(id)
         && flight.token.identity.same_message(&identity)
     {
-        if cached_only && !flight.cached {
-            return Err(stale());
+        if mode == ReadMode::CachedOnly {
+            if flight.token.preserve_ready_cache {
+                let (tx, rx) = watch::channel(Some(FlightOutcome::Ready));
+                drop(tx);
+                return Ok(Some((rx, false)));
+            }
+            if !flight.cached {
+                return Err(stale());
+            }
+            flight.interruptible = false;
+            return Ok(Some((flight.result.subscribe(), flight.token.prefetch)));
         }
-        return Ok(flight.result.subscribe());
+        let can_join = if force_reload {
+            flight.token.force_reload
+                || (flight.token.force_full && !flight.token.prefetch && !flight.cached)
+        } else {
+            true
+        };
+        if can_join {
+            flight.interruptible = false;
+            return Ok(Some((
+                flight.result.subscribe(),
+                flight.token.prefetch || (mode == ReadMode::Full && !flight.token.force_full),
+            )));
+        }
     }
     if let Some(flight) = flights.messages.remove(id) {
         flight.abort.abort();
-        flight.result.send_replace(Some(Err(stale())));
+        flight
+            .result
+            .send_replace(Some(FlightOutcome::Err(stale())));
         service.body_reset(&identity)?;
     }
     let cached = service.body_cache(&identity)?;
-    if cached_only && cached.is_none() {
+    if mode == ReadMode::CachedOnly && cached.is_none() {
         return Err(stale());
     }
-    if cached
-        .as_ref()
-        .is_some_and(|body| body.sanitizer_version == SANITIZER_VERSION)
-    {
-        let (tx, rx) = watch::channel(Some(Ok(())));
-        drop(tx);
-        return Ok(rx);
+    if prefetch && cached.is_some() {
+        return Ok(None);
     }
-    if cached.is_none() && !service.body_can_fetch_remote(&identity)? {
-        // Permanent/stale failures (`tooLarge`, `corrupt`, `stale`), non-linked
-        // messages (`detached`, `local_only`), and backends without on-demand
-        // body downloads never trigger a network retry.
-        let (tx, rx) = watch::channel(Some(Ok(())));
-        drop(tx);
-        return Ok(rx);
-    }
-    if cached.is_some() && !service.body_rebuild(&identity)? {
-        return Err(stale());
-    }
-    if cached.is_none() && !service.body_begin(&identity)? {
-        // Only a previous cancelled/panicked flight can leave fetching without
-        // a registered worker. Repair it under both locks before restarting.
-        service.body_reset(&identity)?;
-        if !service.body_begin(&identity)? {
-            return Err(stale());
+    let (run_cached, preserve_ready_cache) = if force_reload {
+        if !service.body_can_refetch_remote(&identity)? {
+            let on_demand = service
+                .get(&identity.account_id)?
+                .connection
+                .backend()
+                .capabilities()
+                .supports_on_demand_body;
+            let outcome = if cached.is_some() && on_demand {
+                FlightOutcome::PreservedFailure(BodyFailureCode::Stale)
+            } else {
+                FlightOutcome::Ready
+            };
+            let (tx, rx) = watch::channel(Some(outcome));
+            drop(tx);
+            let metrics = BodyMetrics::new(&identity.account_id, backend, diagnostic_mode, started);
+            drop(flights);
+            drop(service);
+            metrics.emit(&shared, BodyFetchOutcome::Skipped, None);
+            return Ok(Some((rx, false)));
         }
-    }
+        if let Some(other_id) = flights
+            .messages
+            .iter()
+            .find(|(_, flight)| {
+                flight.interruptible && flight.token.identity.account_id == identity.account_id
+            })
+            .map(|(id, _)| id.clone())
+        {
+            interrupt_prefetch(&mut service, &mut flights, &other_id)?;
+        }
+        if cached.is_some() {
+            // Keep `messages.body_state = 'ready'` untouched until a fresh MIME
+            // payload has been downloaded, parsed, and written to BlobStore.
+            (None, true)
+        } else {
+            if !service.body_begin_force(&identity)? {
+                service.body_reset(&identity)?;
+                if !service.body_begin_force(&identity)? {
+                    return Err(stale());
+                }
+            }
+            (None, false)
+        }
+    } else {
+        let upgrading_partial =
+            mode == ReadMode::Full && cached.as_ref().is_some_and(|body| body.is_partial);
+        if mode == ReadMode::Full
+            && (cached.is_none() || upgrading_partial)
+            && !service.body_can_fetch_remote(&identity)?
+        {
+            if cached.is_none()
+                && service
+                    .email_summary(id)
+                    .ok()
+                    .is_some_and(|summary| summary.body_state == BodyState::Failed)
+            {
+                return Err(AppError::new(ErrorCode::BodyFetchFailed));
+            }
+            return Err(AppError::new(ErrorCode::BodyNotCached));
+        }
+        if cached
+            .as_ref()
+            .is_some_and(|body| body.sanitizer_version == SANITIZER_VERSION && !upgrading_partial)
+        {
+            let (tx, rx) = watch::channel(Some(FlightOutcome::Ready));
+            drop(tx);
+            if mode == ReadMode::Foreground {
+                let metrics =
+                    BodyMetrics::new(&identity.account_id, backend, diagnostic_mode, started);
+                drop(flights);
+                drop(service);
+                metrics.emit(&shared, BodyFetchOutcome::CacheHit, None);
+            }
+            return Ok(Some((rx, false)));
+        }
+        if cached.is_none() && !service.body_can_fetch_remote(&identity)? {
+            // Permanent/stale failures (`tooLarge`, `corrupt`, `stale`), non-linked
+            // messages (`detached`, `local_only`), and backends without on-demand
+            // body downloads never trigger a network retry.
+            let (tx, rx) = watch::channel(Some(FlightOutcome::Ready));
+            drop(tx);
+            if mode == ReadMode::Foreground {
+                let metrics =
+                    BodyMetrics::new(&identity.account_id, backend, diagnostic_mode, started);
+                drop(flights);
+                drop(service);
+                metrics.emit(&shared, BodyFetchOutcome::Skipped, None);
+            }
+            return if prefetch {
+                Ok(None)
+            } else {
+                Ok(Some((rx, false)))
+            };
+        }
+        if !prefetch
+            && (cached.is_none() || upgrading_partial)
+            && let Some(other_id) = flights
+                .messages
+                .iter()
+                .find(|(_, flight)| {
+                    flight.interruptible && flight.token.identity.account_id == identity.account_id
+                })
+                .map(|(id, _)| id.clone())
+        {
+            interrupt_prefetch(&mut service, &mut flights, &other_id)?;
+        }
+        if upgrading_partial {
+            // Reuse #546's `preserve_ready_cache` discipline so a failed full
+            // upgrade leaves the readable partial cache untouched in SQLite.
+            (None, true)
+        } else {
+            if cached.is_some() && !service.body_rebuild(&identity)? {
+                return Err(stale());
+            }
+            if cached.is_none() && !service.body_begin(&identity)? {
+                // Only a previous cancelled/panicked flight can leave fetching without
+                // a registered worker. Repair it under both locks before restarting.
+                service.body_reset(&identity)?;
+                if !service.body_begin(&identity)? {
+                    return Err(stale());
+                }
+            }
+            (cached, false)
+        }
+    };
     let blobs = service.body_blobs();
-    let gate = flights
-        .accounts
-        .entry(identity.account_id.clone())
-        .or_insert_with(|| Arc::new(Semaphore::new(1)))
-        .clone();
+    let gate = if run_cached.is_some() {
+        shared.rebuild_gate.clone()
+    } else {
+        flights
+            .accounts
+            .entry(identity.account_id.clone())
+            .or_insert_with(|| Arc::new(Semaphore::new(1)))
+            .clone()
+    };
     let token = Token {
         id: Uuid::new_v4(),
         identity,
+        prefetch,
+        warm_only,
+        force_reload,
+        force_full,
+        preserve_ready_cache,
     };
     let (result, waiter) = watch::channel(None);
     let work_token = token.clone();
     let work_shared = shared.clone();
-    let is_cached = cached.is_some();
+    let is_cached = run_cached.is_some();
+    let mut metrics = BodyMetrics::new(
+        &token.identity.account_id,
+        backend,
+        diagnostic_mode,
+        started,
+    );
     let job = runtime.spawn(async move {
         let completion = Completion {
             shared: work_shared.clone(),
             token: work_token.clone(),
         };
-        let outcome = match run(work_shared.clone(), work_token.clone(), gate, blobs, cached).await
+        let outcome = match run(
+            work_shared.clone(),
+            work_token.clone(),
+            gate,
+            blobs,
+            run_cached,
+            &mut metrics,
+        )
+        .await
         {
-            Err(error)
+            FlightOutcome::Err(error)
                 if matches!(
                     error.code,
                     ErrorCode::StorageUnavailable
@@ -334,8 +1202,8 @@ fn register(
                 // If even this write fails, propagate the storage error rather
                 // than pretending that the failed state was persisted.
                 match fail(&work_shared, &work_token, BodyFailureCode::Storage).await {
-                    Ok(()) => Ok(()),
-                    Err(_) => Err(error),
+                    FlightOutcome::Err(_) => FlightOutcome::Err(error),
+                    recorded => recorded,
                 }
             }
             outcome => outcome,
@@ -348,11 +1216,35 @@ fn register(
         Flight {
             token,
             cached: is_cached,
+            interruptible: prefetch,
             result,
             abort: job.abort_handle(),
         },
     );
-    Ok(waiter)
+    Ok(Some((waiter, prefetch)))
+}
+
+async fn wait_for_body(mut waiter: Waiter) -> FlightOutcome {
+    loop {
+        let result = waiter.borrow_and_update().clone();
+        if let Some(result) = result {
+            return result;
+        }
+        if waiter.changed().await.is_err() {
+            return FlightOutcome::Err(internal());
+        }
+    }
+}
+
+fn interrupt_prefetch(service: &mut AccountService, flights: &mut Flights, id: &str) -> Outcome {
+    if let Some(flight) = flights.messages.remove(id) {
+        flight.abort.abort();
+        flight
+            .result
+            .send_replace(Some(FlightOutcome::Err(AppError::new(ErrorCode::Conflict))));
+        service.body_reset(&flight.token.identity)?;
+    }
+    Ok(())
 }
 
 async fn store<T: Send + 'static>(
@@ -381,8 +1273,44 @@ async fn store<T: Send + 'static>(
     .map_err(|_| internal())?
 }
 
-async fn fail(shared: &Arc<Shared>, token: &Token, code: BodyFailureCode) -> Outcome {
-    store(shared, token, move |service, identity| {
+fn is_per_message_prefetch_failure(code: BodyFailureCode) -> bool {
+    matches!(
+        code,
+        BodyFailureCode::TooLarge
+            | BodyFailureCode::Stale
+            | BodyFailureCode::Protocol
+            | BodyFailureCode::Corrupt
+    )
+}
+
+async fn fail(shared: &Arc<Shared>, token: &Token, code: BodyFailureCode) -> FlightOutcome {
+    if token.prefetch {
+        if let Err(error) = store(shared, token, move |service, identity| {
+            service.body_prefetch_failed(identity, code)
+        })
+        .await
+        {
+            return FlightOutcome::Err(error);
+        }
+        if is_per_message_prefetch_failure(code) {
+            if let Ok(mut flights) = shared.flights.lock() {
+                let skipped = flights
+                    .prefetch_skipped
+                    .entry(token.identity.account_id.clone())
+                    .or_default();
+                if skipped.len() >= PREFETCH_SKIPPED_CAP {
+                    skipped.clear();
+                }
+                skipped.insert(token.identity.message_id.clone());
+            }
+            return FlightOutcome::PrefetchSkipped;
+        }
+        return FlightOutcome::PrefetchAborted;
+    }
+    if token.preserve_ready_cache {
+        return FlightOutcome::PreservedFailure(code);
+    }
+    match store(shared, token, move |service, identity| {
         if service.body_fail(identity, code)? {
             Ok(())
         } else {
@@ -390,6 +1318,26 @@ async fn fail(shared: &Arc<Shared>, token: &Token, code: BodyFailureCode) -> Out
         }
     })
     .await
+    {
+        Ok(()) => FlightOutcome::RecordedFailure,
+        Err(error) => FlightOutcome::Err(error),
+    }
+}
+
+async fn fail_and_emit(
+    shared: &Arc<Shared>,
+    token: &Token,
+    code: BodyFailureCode,
+    metrics: &BodyMetrics,
+) -> FlightOutcome {
+    let result = fail(shared, token, code).await;
+    let outcome = if code == BodyFailureCode::Stale {
+        BodyFetchOutcome::Stale
+    } else {
+        BodyFetchOutcome::Failed
+    };
+    metrics.emit(shared, outcome, Some(code));
+    result
 }
 
 async fn run(
@@ -398,13 +1346,22 @@ async fn run(
     gate: Arc<Semaphore>,
     blobs: BlobStore,
     cached: Option<CachedBody>,
-) -> Outcome {
-    let _permit = gate.acquire_owned().await.map_err(|_| internal())?;
-    store(&shared, &token, |_, _| Ok(())).await?;
+    metrics: &mut BodyMetrics,
+) -> FlightOutcome {
+    let queue_started = Instant::now();
+    let Ok(_permit) = gate.acquire_owned().await else {
+        return FlightOutcome::Err(internal());
+    };
+    metrics.queue_wait = queue_started.elapsed();
+    if let Err(error) = store(&shared, &token, |_, _| Ok(())).await {
+        return FlightOutcome::Err(error);
+    }
     if let Some(cached) = cached {
+        let process_started = Instant::now();
         let message_id = token.identity.message_id.clone();
         let authoritative = cached.authoritative;
-        let updated = tokio::task::spawn_blocking(move || {
+        let is_partial = cached.is_partial;
+        let Ok(updated) = tokio::task::spawn_blocking(move || {
             let raw = blobs.read(&cached.raw).map_err(|_| {
                 if authoritative {
                     BodyFailureCode::Corrupt
@@ -412,7 +1369,7 @@ async fn run(
                     BodyFailureCode::Storage
                 }
             })?;
-            let rendered = render::render(&raw, &message_id).map_err(|_| {
+            let rendered = render::render_stored(&raw, &message_id, is_partial).map_err(|_| {
                 if authoritative {
                     BodyFailureCode::Corrupt
                 } else {
@@ -422,85 +1379,500 @@ async fn run(
             Ok::<_, BodyFailureCode>((cached.raw, rendered))
         })
         .await
-        .map_err(|_| internal())?;
+        else {
+            return FlightOutcome::Err(internal());
+        };
         let updated = match updated {
             Ok(updated) => updated,
-            Err(code) => return fail(&shared, &token, code).await,
+            Err(code) => {
+                metrics.process = process_started.elapsed();
+                return fail_and_emit(&shared, &token, code, metrics).await;
+            }
         };
-        return store(&shared, &token, move |service, identity| {
-            if service.body_commit(identity, &updated.0, &updated.1)? {
+        let committed = store(&shared, &token, move |service, identity| {
+            if service.body_commit_download(identity, &updated.0, &updated.1, is_partial)? {
                 Ok(())
             } else {
                 Err(stale())
             }
         })
         .await;
+        metrics.process = process_started.elapsed();
+        return match committed {
+            Ok(()) => {
+                metrics.emit(&shared, BodyFetchOutcome::Rebuilt, None);
+                FlightOutcome::Ready
+            }
+            Err(error) if error.code == ErrorCode::NotFound => {
+                metrics.emit(
+                    &shared,
+                    BodyFetchOutcome::Stale,
+                    Some(BodyFailureCode::Stale),
+                );
+                FlightOutcome::Err(error)
+            }
+            Err(error) => FlightOutcome::Err(error),
+        };
     }
     if token
         .identity
         .size
         .is_some_and(|size| size > MAX_MESSAGE_BYTES as u64)
     {
-        return fail(&shared, &token, BodyFailureCode::TooLarge).await;
+        return fail_and_emit(&shared, &token, BodyFailureCode::TooLarge, metrics).await;
     }
-    let ews = store(&shared, &token, |service, identity| {
-        Ok(service.ews_read_plan(identity))
+    enum DirectReadPlan {
+        Ews(
+            crate::accounts::sync_plan::EwsPlan,
+            crate::storage::ews::EwsItem,
+        ),
+        Graph(
+            crate::accounts::sync_plan::GraphPlan,
+            crate::storage::graph::GraphItemRecord,
+        ),
+        Imap,
+    }
+    let direct = match store(&shared, &token, |service, identity| {
+        if let Some((plan, item)) = match service.ews_read_plan(identity) {
+            Ok(found) => found,
+            Err(error) => return Ok(Err(error)),
+        } {
+            return Ok(Ok(DirectReadPlan::Ews(plan, item)));
+        }
+        if let Some((plan, item)) = match service.graph_read_plan(identity) {
+            Ok(found) => found,
+            Err(error) => return Ok(Err(error)),
+        } {
+            return Ok(Ok(DirectReadPlan::Graph(plan, item)));
+        }
+        Ok(Ok(DirectReadPlan::Imap))
     })
-    .await?;
-    let fetched = match ews {
-        Ok(Some((plan, item))) => super::ews::fetch_mime(&plan, &item, MAX_MESSAGE_BYTES).await,
-        Err(error) => return fail(&shared, &token, plan_failure(error)).await,
-        Ok(None) => {
-            let plan = store(&shared, &token, |service, identity| {
+    .await
+    {
+        Ok(direct) => direct,
+        Err(error) => return FlightOutcome::Err(error),
+    };
+    let mut progress = ProgressReporter::new(&shared, &token);
+    let fetched = match direct {
+        Ok(DirectReadPlan::Ews(plan, item)) => {
+            let limit = if token.prefetch {
+                PREFETCH_MAX_BYTES
+            } else {
+                MAX_MESSAGE_BYTES
+            };
+            let timeouts = token
+                .prefetch
+                .then_some((PREFETCH_CONNECT_TIMEOUT, PREFETCH_FETCH_TIMEOUT));
+            let mut result = Err(ImapError::Protocol("body fetch did not run".into()));
+            let attempts = if token.prefetch {
+                1
+            } else {
+                MAX_BODY_FETCH_ATTEMPTS
+            };
+            for attempt in 1..=attempts {
+                metrics.attempts = attempt;
+                let transfer_started = Instant::now();
+                result = fetch_ews(&shared, &plan, &item, limit, timeouts).await;
+                metrics.transfer += transfer_started.elapsed();
+                if result.is_ok() || attempt == attempts || !result.as_ref().is_err_and(retryable) {
+                    break;
+                }
+                retry_pause(attempt, token.id).await;
+                if let Err(error) = store(&shared, &token, |_, _| Ok(())).await {
+                    return FlightOutcome::Err(error);
+                }
+            }
+            result.map(|raw| raw.map(complete_body))
+        }
+        Ok(DirectReadPlan::Graph(plan, item)) => {
+            let limit = if token.prefetch {
+                PREFETCH_MAX_BYTES
+            } else {
+                MAX_MESSAGE_BYTES
+            };
+            let timeouts = token
+                .prefetch
+                .then_some((PREFETCH_CONNECT_TIMEOUT, PREFETCH_FETCH_TIMEOUT));
+            let mut result = Err(ImapError::Protocol("body fetch did not run".into()));
+            let attempts = if token.prefetch {
+                1
+            } else {
+                MAX_BODY_FETCH_ATTEMPTS
+            };
+            for attempt in 1..=attempts {
+                metrics.attempts = attempt;
+                let transfer_started = Instant::now();
+                result = super::graph::fetch_mime_bounded(&plan, &item, limit, timeouts).await;
+                metrics.transfer += transfer_started.elapsed();
+                if result.is_ok() || attempt == attempts || !result.as_ref().is_err_and(retryable) {
+                    break;
+                }
+                retry_pause(attempt, token.id).await;
+                if let Err(error) = store(&shared, &token, |_, _| Ok(())).await {
+                    return FlightOutcome::Err(error);
+                }
+            }
+            result.map(|raw| raw.map(complete_body))
+        }
+        Err(error) => {
+            return fail_and_emit(&shared, &token, plan_failure(error), metrics).await;
+        }
+        Ok(DirectReadPlan::Imap) => {
+            let plan = match store(&shared, &token, |service, identity| {
                 Ok(service.sync_plan(&identity.account_id))
             })
-            .await?;
+            .await
+            {
+                Ok(plan) => plan,
+                Err(error) => return FlightOutcome::Err(error),
+            };
             let plan = match plan {
                 Ok(plan) => plan,
-                Err(error) => return fail(&shared, &token, plan_failure(error)).await,
-            };
-            async {
-                let mut session = connect(&shared, &plan).await?;
-                let mailbox = session.examine(&token.identity.remote_name).await?;
-                if mailbox.uid_validity != token.identity.uid_validity {
-                    return Ok(None);
+                Err(error) => {
+                    return fail_and_emit(&shared, &token, plan_failure(error), metrics).await;
                 }
-                session
-                    .fetch_message(token.identity.uid, token.identity.size)
-                    .await
+            };
+            match fetch_imap_body(&shared, &token, &plan, metrics, &mut progress).await {
+                Ok(fetched) => fetched,
+                Err(error) => return FlightOutcome::Err(error),
             }
-            .await
         }
     };
-    let raw = match fetched {
+    let body = match fetched {
         Ok(Some(raw)) => raw,
-        Ok(None) => return fail(&shared, &token, BodyFailureCode::Stale).await,
-        Err(error) => return fail(&shared, &token, imap_failure(error)).await,
+        Ok(None) => return fail_and_emit(&shared, &token, BodyFailureCode::Stale, metrics).await,
+        Err(error) => {
+            return fail_and_emit(&shared, &token, imap_failure(error), metrics).await;
+        }
     };
+    metrics.bytes_received = body.bytes_received;
+    let is_partial = body.is_partial;
+    let raw = body.raw;
+    let process_started = Instant::now();
     let message_id = token.identity.message_id.clone();
-    let prepared = tokio::task::spawn_blocking(move || {
-        let rendered = render::render(&raw, &message_id).map_err(|error| match error {
-            render::RenderError::TooLarge => BodyFailureCode::TooLarge,
-            _ => BodyFailureCode::Protocol,
-        })?;
+    let Ok(prepared) = tokio::task::spawn_blocking(move || {
+        let rendered =
+            render::render_stored(&raw, &message_id, is_partial).map_err(|error| match error {
+                render::RenderError::TooLarge => BodyFailureCode::TooLarge,
+                _ => BodyFailureCode::Protocol,
+            })?;
         let blob = blobs.put(&raw).map_err(|_| BodyFailureCode::Storage)?;
         Ok::<_, BodyFailureCode>((blob, rendered))
     })
     .await
-    .map_err(|_| internal())?;
+    else {
+        return FlightOutcome::Err(internal());
+    };
     match prepared {
-        Ok((blob, rendered)) => {
-            store(&shared, &token, move |service, identity| {
-                if service.body_commit(identity, &blob, &rendered)? {
-                    Ok(())
-                } else {
-                    Err(stale())
-                }
-            })
-            .await
+        Ok((blob, rendered)) => match store(&shared, &token, move |service, identity| {
+            if service.body_commit_download(identity, &blob, &rendered, is_partial)? {
+                Ok(())
+            } else {
+                Err(stale())
+            }
+        })
+        .await
+        {
+            Ok(()) => {
+                metrics.process = process_started.elapsed();
+                progress.finish(
+                    body.bytes_received,
+                    token.preserve_ready_cache && !is_partial,
+                );
+                metrics.emit(
+                    &shared,
+                    if is_partial {
+                        BodyFetchOutcome::PartialDownloaded
+                    } else {
+                        BodyFetchOutcome::Downloaded
+                    },
+                    None,
+                );
+                FlightOutcome::Ready
+            }
+            Err(error) if error.code == ErrorCode::NotFound => {
+                metrics.process = process_started.elapsed();
+                metrics.emit(
+                    &shared,
+                    BodyFetchOutcome::Stale,
+                    Some(BodyFailureCode::Stale),
+                );
+                FlightOutcome::Err(error)
+            }
+            Err(error) => FlightOutcome::Err(error),
+        },
+        Err(code) => {
+            metrics.process = process_started.elapsed();
+            fail_and_emit(&shared, &token, code, metrics).await
         }
-        Err(code) => fail(&shared, &token, code).await,
     }
+}
+
+fn complete_body(raw: Vec<u8>) -> imap::FetchedBody {
+    imap::FetchedBody {
+        bytes_received: raw.len() as u64,
+        raw,
+        is_partial: false,
+    }
+}
+
+async fn fetch_imap_body(
+    shared: &Arc<Shared>,
+    token: &Token,
+    plan: &crate::accounts::sync_plan::SyncPlan,
+    metrics: &mut BodyMetrics,
+    progress: &mut ProgressReporter,
+) -> Result<Result<Option<imap::FetchedBody>, ImapError>, AppError> {
+    let identity = &token.identity;
+    let mut force_full = token.force_full;
+    let idle = {
+        let mut flights = shared.flights.lock().map_err(|_| internal())?;
+        if token.warm_only
+            && !flights
+                .idle_sessions
+                .get(&identity.account_id)
+                .is_some_and(|idle| idle.selected_matches(identity))
+        {
+            return Ok(Err(ImapError::Timeout));
+        }
+        flights
+            .idle_sessions
+            .remove(&identity.account_id)
+            .filter(|idle| idle.matches_account(identity) && idle.session.is_body_reusable())
+    };
+    let limit = if token.prefetch {
+        PREFETCH_MAX_BYTES
+    } else {
+        MAX_MESSAGE_BYTES
+    };
+    if let Some(mut idle) = idle {
+        metrics.attempts += 1;
+        progress.reset_attempt();
+        match fetch_selected(&mut idle, token, force_full, limit, metrics, progress).await {
+            Ok(body) => {
+                metrics.session_reused = true;
+                if idle.session.is_body_reusable() {
+                    cache_idle_session(shared, token, idle);
+                }
+                return Ok(Ok(body));
+            }
+            Err(imap::ContentFetchError::FallbackFreshSession) => {
+                if token.warm_only {
+                    return Ok(Err(ImapError::Timeout));
+                }
+                // Never reuse or run BODY.PEEK[] fallback on an un-drained socket.
+                force_full = true;
+            }
+            Err(imap::ContentFetchError::Imap(error)) => {
+                if token.warm_only || !retryable(&error) {
+                    return Ok(Err(error));
+                }
+                // A peer may close an idle session without notice. Try a fresh
+                // connection immediately, preserving the bounded foreground budget.
+            }
+        }
+    }
+    if token.warm_only {
+        return Ok(Err(ImapError::Timeout));
+    }
+    let max_attempts = if token.prefetch {
+        1
+    } else {
+        MAX_BODY_FETCH_ATTEMPTS
+    };
+    let mut attempt = 1u32;
+    let mut fallback_reconnected = force_full != token.force_full;
+    loop {
+        store(shared, token, |_, _| Ok(())).await?;
+        metrics.attempts += 1;
+        progress.reset_attempt();
+        let started = Instant::now();
+        let connected = if token.prefetch {
+            tokio::time::timeout(PREFETCH_CONNECT_TIMEOUT, connect(shared, plan))
+                .await
+                .unwrap_or(Err(ImapError::Timeout))
+        } else {
+            connect(shared, plan).await
+        };
+        metrics.connect += started.elapsed();
+        let error = match connected {
+            Ok(session) => {
+                let mut idle = IdleBodySession {
+                    mailbox_source_id: identity.mailbox_source_id.clone(),
+                    account_revision: identity.account_revision,
+                    selected: None,
+                    last_used: Instant::now(),
+                    session,
+                };
+                match fetch_selected(&mut idle, token, force_full, limit, metrics, progress).await {
+                    Ok(body) => {
+                        if idle.session.is_body_reusable() {
+                            cache_idle_session(shared, token, idle);
+                        }
+                        return Ok(Ok(body));
+                    }
+                    Err(imap::ContentFetchError::FallbackFreshSession) => {
+                        if !force_full && !fallback_reconnected {
+                            force_full = true;
+                            fallback_reconnected = true;
+                            continue;
+                        }
+                        ImapError::Protocol("partial body fallback failed".into())
+                    }
+                    Err(imap::ContentFetchError::Imap(error)) => error,
+                }
+            }
+            Err(error) => error,
+        };
+        if attempt >= max_attempts || !retryable(&error) {
+            return Ok(Err(error));
+        }
+        retry_pause(attempt, token.id).await;
+        attempt += 1;
+    }
+}
+
+async fn fetch_selected(
+    idle: &mut IdleBodySession,
+    token: &Token,
+    force_full: bool,
+    limit: usize,
+    metrics: &mut BodyMetrics,
+    progress: &mut ProgressReporter,
+) -> Result<Option<imap::FetchedBody>, imap::ContentFetchError> {
+    let identity = &token.identity;
+    let mut phase_started = Instant::now();
+    let mut in_transfer = false;
+    let fetch = async {
+        if !idle.selected.as_ref().is_some_and(|(name, validity)| {
+            name == &identity.remote_name && *validity == identity.uid_validity
+        }) {
+            let mailbox = idle.session.examine(&identity.remote_name).await;
+            metrics.connect += phase_started.elapsed();
+            let validity = mailbox.map_err(imap::ContentFetchError::Imap)?.uid_validity;
+            idle.selected = Some((identity.remote_name.clone(), validity));
+            if validity != identity.uid_validity {
+                return Ok(None);
+            }
+            phase_started = Instant::now();
+        }
+        in_transfer = true;
+        let result = if token.prefetch {
+            idle.session
+                .fetch_message_limited_reusing(identity.uid, identity.size, limit)
+                .await
+                .map_err(imap::ContentFetchError::Imap)
+                .map(|raw| raw.map(complete_body))
+        } else {
+            let has_events = progress.events.is_some();
+            let sink = has_events.then_some(progress as imap::BodyProgressSink<'_>);
+            idle.session
+                .fetch_message_content_reusing_with_progress(
+                    identity.uid,
+                    identity.size,
+                    identity.has_attachment,
+                    force_full,
+                    sink,
+                )
+                .await
+        };
+        metrics.transfer += phase_started.elapsed();
+        in_transfer = false;
+        result
+    };
+    if token.prefetch {
+        match tokio::time::timeout(PREFETCH_FETCH_TIMEOUT, fetch).await {
+            Ok(result) => result,
+            Err(_) => {
+                if in_transfer {
+                    metrics.transfer += phase_started.elapsed();
+                } else {
+                    metrics.connect += phase_started.elapsed();
+                }
+                Err(imap::ContentFetchError::Imap(ImapError::Timeout))
+            }
+        }
+    } else {
+        fetch.await
+    }
+}
+
+fn cache_idle_session(shared: &Arc<Shared>, token: &Token, mut idle: IdleBodySession) {
+    let Ok(mut flights) = shared.flights.lock() else {
+        return;
+    };
+    if flights
+        .messages
+        .get(&token.identity.message_id)
+        .is_none_or(|flight| flight.token.id != token.id)
+    {
+        return;
+    }
+    idle.last_used = Instant::now();
+    let idle_since = idle.last_used;
+    let account = token.identity.account_id.clone();
+    flights.idle_sessions.insert(account.clone(), idle);
+    let shared = Arc::downgrade(shared);
+    tokio::spawn(async move {
+        tokio::time::sleep(BODY_SESSION_IDLE_TTL).await;
+        if let Some(shared) = shared.upgrade()
+            && let Ok(mut flights) = shared.flights.lock()
+            && flights
+                .idle_sessions
+                .get(&account)
+                .is_some_and(|idle| idle.last_used == idle_since)
+        {
+            flights.idle_sessions.remove(&account);
+        }
+    });
+}
+
+async fn fetch_ews(
+    shared: &Shared,
+    plan: &crate::accounts::sync_plan::EwsPlan,
+    item: &crate::storage::ews::EwsItem,
+    limit: usize,
+    timeouts: Option<(Duration, Duration)>,
+) -> Result<Option<Vec<u8>>, ImapError> {
+    #[cfg(test)]
+    {
+        let fetcher = shared.ews_fetcher.lock().ok().and_then(|slot| slot.clone());
+        if let Some(fetcher) = fetcher {
+            let (sender, receiver) = tokio::sync::oneshot::channel();
+            fetcher
+                .send((limit, sender))
+                .map_err(|_| ImapError::Protocol("test ews fetcher stopped".into()))?;
+            let result = match timeouts {
+                Some((_, fetch_timeout)) => tokio::time::timeout(fetch_timeout, receiver)
+                    .await
+                    .map_err(|_| ImapError::Timeout)?,
+                None => receiver.await,
+            };
+            return result.map_err(|_| ImapError::Protocol("test ews fetcher stopped".into()))?;
+        }
+    }
+    let _ = shared;
+    super::ews::fetch_mime_bounded(plan, item, limit, timeouts).await
+}
+
+fn retryable(error: &ImapError) -> bool {
+    match error {
+        ImapError::Timeout | ImapError::OAuthRejected | ImapError::Protocol(_) => true,
+        ImapError::Net(error) => {
+            !matches!(error, crate::net::NetError::Certificate(_)) && !error.is_tls_incompatible()
+        }
+        _ => false,
+    }
+}
+
+async fn retry_pause(attempt: u32, token_id: Uuid) {
+    let index = attempt.saturating_sub(1) as usize;
+    let seed = (token_id.as_u128() as u64).wrapping_add(u64::from(attempt) * 31);
+    #[cfg(test)]
+    let delay_ms = [10_u64, 25].get(index).copied().unwrap_or(25) + (seed % 5);
+    #[cfg(not(test))]
+    let delay_ms = [80_u64, 200].get(index).copied().unwrap_or(200) + (seed % 40);
+    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
 }
 
 async fn connect(
@@ -524,7 +1896,7 @@ async fn connect(
     imap::open_body_session(&plan.route, &plan.login).await
 }
 
-fn complete(shared: &Shared, token: &Token, result: Outcome) {
+fn complete(shared: &Shared, token: &Token, result: FlightOutcome) {
     if let Ok(mut flights) = shared.flights.lock()
         && flights
             .messages
@@ -545,7 +1917,7 @@ struct Completion {
 
 impl Drop for Completion {
     fn drop(&mut self) {
-        complete(&self.shared, &self.token, Err(internal()));
+        complete(&self.shared, &self.token, FlightOutcome::Err(internal()));
     }
 }
 

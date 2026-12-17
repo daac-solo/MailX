@@ -215,6 +215,79 @@ frontend/src/features/startup/
 
 `0058_message_snoozes.sql` 新建 `message_snoozes(account_id, mailbox_source_id, archive_key, snoozed_at, snoozed_until, awakened_at, reminder_dismissed)` 及部分索引 `message_snoozes_due(snoozed_until)`（仅 `snoozed_until IS NOT NULL` 的行）。键与 `message_archives` 对齐，按账号、邮箱来源和 `Message-ID`（无头时按本地 id）标识收件箱邮件，跨 `UIDVALIDITY` 重置保留，账号删除时级联清理。活跃延后期间 `snoozed_until` 非空；到期唤醒后置空 `snoozed_until`、写入 `awakened_at` 并保持 `reminder_dismissed = 0`，以便邮件回到收件箱“今天”顶部并显示待处理提醒，打开或操作后置 `reminder_dismissed = 1` 且保留 `awakened_at`。不改已有表与数据；旧版应用按前向迁移规则拒绝打开更高版本数据库。
 
+### POP3 连接、服务器副本策略与身份账本
+
+`0059_pop3.sql` 新增两张侧表，不重建 `accounts` 与 `messages`：
+
+- `pop3_connections` 保存 POP3 收信端点（`host`、`port`、`tls`、`username`、`trusted_certificate`）与 `auth_profile_id`，并保存服务器副本策略：`leave_on_server_policy`（`keepForever` / `deleteAfterFetch` / `deleteAfterDays`，默认 `keepForever`）、`leave_on_server_days`（只在 `deleteAfterDays` 时存在，1–3650，其他策略必须为空）、`delete_on_server_when_deleted_locally`（默认 0），以及 `CAPA` 探测结果 `supports_uidl` / `supports_top`（可空，`NULL` 表示尚未探测）。`account_id` 为主键并随账号级联删除；`(account_id, auth_profile_id)` 复合外键指向 `auth_profiles`，可延迟到事务提交时校验。`trusted_certificate` 与 `0043` / `0044` 同规则（64 位小写十六进制，仅 `tls <> 'none'` 可填）。可选 SMTP 服务器仍写入 `mail_connections(protocol = 'smtp')`；`accounts.mail_backend` 保留其历史 CHECK，新后端在 `accounts.protocol_kind` 记 `pop3`，旧列写 `'imapSmtp'` 占位。已有账号不受影响；旧版应用读不了 POP3 账号，并按前向迁移规则拒绝打开更高版本数据库。
+- `pop3_uidl_state` 每个服务器邮件身份一行：`uidl`（`UIDL` 值或 `seqfp:` 指纹）、`uidl_kind`、尺寸、`Message-ID` 头、可空的本地 `message_id`（本地邮件最终删除时置空）、状态机（`seen` / `fetched` / `body_skipped` / `delete_pending` / `delete_issued` / `deleted` / `gone`）、首次与最近见到的时间、`fetched_at`、`deleted_locally_at`、`server_delete_after`、`delete_issued_at`、`server_deleted_at` 与 `last_error`；`UNIQUE(account_id, mailbox_source_id, uidl)`，并建两个部分索引（待删账本、按本地邮件反查）。迁移只建表与索引，不写入任何行；移除账号或切换收件来源时级联或显式清理。
+
+### 首次同步历史已读选项
+
+`0060_pop3_first_sync.sql` 为 `pop3_connections` 增加 `mark_history_read_on_first_sync INTEGER NOT NULL DEFAULT 0 CHECK (… IN (0, 1))` 与可空的 `initial_sync_completed_at TEXT`。前者是一次性的首轮历史已读选项，属于用户设置，随连接一起保存；后者记录首次完整同步完成的时刻，只有同步轮次写入，连接保存与输入校验都会丢弃客户端提交的值，无该值表示首轮尚未完成。判定只读 `initial_sync_completed_at`，选项关闭时首轮同样会写入该时刻，因此之后再打开选项不会影响已经到达的邮件；切换到另一个收件服务器等于新的邮箱来源，该时刻随旧来源一起清空。迁移会给已有 UIDL 记录（即已经完成过同步）的账号补写该时刻，避免升级后才打开选项时把整箱旧邮件一次性标为已读；没有任何同步记录的账号保持未完成。旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
+### 全局发件人规则（仅本机）
+
+`0061_sender_rules.sql` 新建 `sender_rules(address, is_priority, is_blocked, updated_at)` STRICT 表（主键为按 ASCII 小写规范化的精确邮箱地址 `address`）与两个部分索引 `idx_sender_rules_priority`、`idx_sender_rules_blocked`。表级 `CHECK` 约束保证 `is_priority` 与 `is_blocked` 均只取 `0 / 1` 且不能同时为 `1`（互斥）。当某地址的两项标记均关闭时删除对应行。规则跨账号生效且仅影响本机阅读、未读角标、通知与检索行为，不改服务器文件夹或邮件状态，也不改动已有表与数据；旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
+### 本地智能邮件分类与发件人主列表选项
+
+`0062_mail_categories.sql` 为 `sender_rules` 增加可空的 `category_override`（`personal` / `notifications` / `newsletters`）与默认 0 的 `show_in_main_list`，并建立覆盖两者的部分索引 `sender_rules_categories`；同时为 `messages` 增加默认 `'personal'` 的 `detected_category`、默认 0 的 `is_code_candidate` 及按账号/文件夹/分类排序的索引 `messages_detected_category`。迁移会直接在 SQLite 内对既有已缓存邮件主题与发件人模式回填 `is_code_candidate` 与 `detected_category`，无需联网重抓邮件头；旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
+### 本地邮件标签（仅本机）
+
+`0063_mail_tags.sql` 新建 `mail_tags(id, name, color, sort_order, created_at, updated_at)` 与 `message_tags(account_id, mailbox_source_id, archive_key, tag_id, created_at)`（`WITHOUT ROWID`）两张 STRICT 表，以及 `mail_tags_order`、`message_tags_by_tag` 两个索引。标签名称唯一性在核心事务中按 Unicode 小写不区分大小写校验，颜色限定 `#rrggbb`；删除标签或移除账号时通过外键 `ON DELETE CASCADE` 自动清理关联行，绝不删除邮件。绑定键 `(account_id, mailbox_source_id, archive_key)` 与 `message_archives` / `message_snoozes` 保持一致（有 `Message-ID` 时使用 `m:<message_id_header>`，无头普通邮件使用 `i:<message_id>`，无头本机已发送副本使用 `o:<outbox_id>`），使标签跨文件夹移动、本机归档、`UIDVALIDITY` 重置持续保留；`reconcile_sent_copies` 核对服务商重写 `Message-ID` 的已发送副本时会自动把旧键标签迁移到新键。迁移不改已有表与数据；旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
+### 快速退订信头（`List-Unsubscribe`）
+
+`0064_list_unsubscribe.sql` 为 `messages` 表增加可空列 `list_unsubscribe TEXT`，保存经过有界校验规范化的 RFC 2369 `List-Unsubscribe` 退订目标（仅保留合法 `http(s)://` 与 `mailto:`）。新同步的邮件头、已下载正文与导入邮件直接写入该列；迁移前已缓存正文但该列为空的旧邮件会在 `get_email` 读取时按需从本机原始 MIME 头部前缀（最多 64 KiB）惰性提取并回填，失败时静默降级为无退订入口，不影响邮件阅读。旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
+### 端到端加密配置同步与本地备份元数据
+
+`0065_e2ee_sync.sql` 新建五张 `STRICT` 侧表及两个索引（`e2ee_sync_records_dirty`、`e2ee_sync_records_kind`），不改已有业务表与数据：
+
+- `e2ee_sync_state`（`singleton = 1` 单行表）：保存本机同步 `device_id`、`vault_id`、远端后端与选项 `config_json`、本机 HLC 水位 `last_hlc`、已同步水位 `last_synced_hlc`、远端 `ETag` 与最近同步状态统计。未启用同步时不写入任何行。
+- `e2ee_sync_records`：按 `record_key`（`<kind>:<record_id>`）记录可同步配置项的 HLC 逻辑时钟、软删除墓碑（`deleted` / `deleted_at_ms`）、待推送脏标记 `dirty` 与载荷指纹 `payload_hash`。
+- `e2ee_sync_passthrough`：原样暂存更高版本客户端写入、当前版本未知 `kind` 或更高 `schemaVersion` 的加密记录信封，写回远端时无损透传。
+- `e2ee_sync_pending`：暂存父实体（如所属账号）尚未到达的子记录密文信封，待父实体同步到位后重放落库。
+- `e2ee_sync_blob_cache`：跟踪签名与模板内嵌图片加密块（`blob_id`、`plain_sha256`、`remote_present`）的远端存在状态，避免重复上传。
+
+所有邮箱密码、API 密钥、同步口令及远端存储访问令牌仍保存在系统 `SecretStore` 中，不落入 SQLite；信封格式与合并规则见[端到端加密配置同步与本地备份](e2ee-sync.md)。旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
+### 联系人聚合范围与自定义显示名称
+
+`0066_contact_aggregation_scopes.sql` 重建全局表 `contact_aggregations`，将主键由 `address` 扩展为 `(address, sender_name_key)`（`sender_name_key = ''` 表示整地址聚合，非空值表示按 ASCII 小写规范化发件人名称的单发件人聚合），新增可空列 `sender_name`（仅非空 `sender_name_key` 允许非空，表级 `CHECK` 约束保证成对）与 `custom_name`（仅允许 `NULL` 或非空文本）；已有 v65 规则原样迁入为整地址聚合（`sender_name_key = ''`、`sender_name = NULL`、`custom_name = NULL`）。同一迁移在 `messages` 上建立表达式索引 `messages_by_sender_scope`（`(lower(from_address), lower(trim(COALESCE(from_name, ''), ' ' || char(9, 10, 13))), received_at DESC, id DESC)`），用于共用地址多发件人检测与单发件人视图过滤。同一邮箱地址下整地址规则与单发件人子规则由核心事务保持互斥。旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
+### OpenPGP 密钥
+
+`0067_openpgp_keys.sql` 新建三张 STRICT 表：`openpgp_keys(fingerprint, public_key, secret_key, secret_ref, imported_at, updated_at)` 以大写十六进制指纹为主键，`CHECK` 保证 `secret_key` 与 `secret_ref` 同时为空或同时存在；`openpgp_key_addresses(address, fingerprint)` 与 `openpgp_sender_keys(address, fingerprint, encrypt_by_default, sign_by_default, updated_at)`（两个默认值列为 0 / 1，默认 0）以外键引用 `openpgp_keys` 并 `ON DELETE CASCADE`，各有按指纹的索引。私钥以 OpenPGP S2K 加密保存，口令在系统凭据库，见 [OpenPGP](openpgp.md)。不改动已有表与数据。
+
+### 历史默认直连路由升级为跟随应用默认
+
+`0068_account_route_inherit.sql` 将升级前（尚无应用级网络路由设置时由界面默认写入的）`network_routes` 中 `kind = 'direct'` 的行一次性更新为 `'inherit'`，并将 `e2ee_sync_state.config_json` 中 `$.route.kind = 'direct'` 的同步传输路由一并更新为 `'inherit'`，与 `settings.json` 对旧版翻译、AI 路由的升级策略对齐。已配置自定义代理（`custom` / `proxy`）的账号与同步后端保持不变，不推进 `accounts.revision` 或 `network_routes.revision`，也不访问系统凭据库；迁移完成后用户新保存的 `'direct'`（保持直连）不会被再次覆盖。旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
+### Microsoft Graph 连接、远端邮件映射与增量游标
+
+`0069_microsoft_graph.sql` 为 `MailBackend::Graph`（`accounts.protocol_kind = 'graph'`，`accounts.mail_backend` 写 `'imapSmtp'` 占位）新增三张 `STRICT` 侧表及一个索引，不重建 `accounts` 与 `messages`：
+
+- `graph_connections(account_id, base_url, auth_profile_id)`：保存 Microsoft Graph REST 根地址与 OAuth `auth_profiles` 引用，删除账号时随外键级联清理，复合外键 `(account_id, auth_profile_id)` 指向 `auth_profiles(account_id, id)`。
+- `graph_items(account_id, mailbox_source_id, folder_id, item_id, change_key, uid)` 与索引 `idx_graph_items_account_folder_uid`：将每个文件夹内的 Graph 远端消息 ID 映射为由 `folder_seq` 在 `PROXY_GENERATION` 下单调铸造的本地 `uid`；删除邮件后保留映射以免本地 UID 复用。
+- `graph_folder_cursors(folder_id, account_id, mailbox_source_id, delta_link, next_link, backfill_cutoff, updated_at)`：保存每个文件夹的增量 `@odata.deltaLink`、未完页的 `@odata.nextLink` 与历史回填边界；遇到 `410 Gone` / `syncStateNotFound` 时仅清零 `delta_link` / `next_link` 而不删除 `graph_items`。
+
+旧版已保存的 Microsoft OAuth IMAP/SMTP 账号（`microsoft-personal-v1` / `microsoft-work-v1`）保持原样继续工作；旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
+### 局部正文缓存
+
+`0070_partial_message_bodies.sql` 为 `message_bodies` 增加 `is_partial INTEGER NOT NULL DEFAULT 0 CHECK (is_partial IN (0, 1))`、`upgraded_from_sha256 TEXT` 与 `upgraded_from_size INTEGER`。已有正文保留为完整缓存，按需下载的局部正文标记为 `1`。当局部正文原地透明升级为完整缓存且净化 HTML 与链接未变时，记录升级前的局部哈希与大小（并同步迁移匹配的 `message_translations.raw_sha256`），避免当前已打开的阅读器 `BodyBinding` 或译文缓存失效；后续显式重拉会清空该字段。读取大附件、解密签名校验或导出原文等操作需要完整缓存时，会按[正文同步规则](mail-sync.md#已实现按需正文)补齐原文。
+
+### 账号特殊文件夹角色手动映射
+
+`0071_folder_role_overrides.sql` 为 `folders` 增加可空列 `detected_role TEXT CHECK (detected_role IS NULL OR detected_role IN ('inbox', 'sent', 'drafts', 'archive', 'junk', 'trash', 'other'))`，用既有 `origin = 'remote'` 文件夹的 `role` 一次性回填 `detected_role`，并新建 STRICT 侧表 `account_folder_role_overrides(account_id, mailbox_source_id, role, folder_id, updated_at)`（主键 `(account_id, mailbox_source_id, role)`，`role` 限定为 `archive` / `sent` / `drafts` / `junk` / `trash`，`UNIQUE(account_id, mailbox_source_id, folder_id)` 防止同一文件夹同时持有多个手动覆盖，外键引用 `accounts(id)` 与 `folders(id)` 均 `ON DELETE CASCADE`）。每次文件夹列表同步（`replace_folders`）或离线调整映射后均在事务内按 `detected_role` 与 `account_folder_role_overrides` 重算生效的 `folders.role`，使已有同步、删除、清空、归档与已发送查询自动遵循手动映射；若被指定的远端文件夹在服务器上被删除，级联删除该覆盖行并自动回退至服务器自动识别结果。旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
+### 侧栏文件夹本地偏好与排序
+
+`0072_folder_preferences.sql` 新建 STRICT 侧表 `folder_preferences(folder_id, pinned_position, pinned_alias, hidden, sync_paused, sort_order, updated_at)`，主键 `folder_id` 外键引用 `folders(id) ON DELETE CASCADE`，并为非空 `pinned_position` 建立部分索引 `idx_folder_preferences_pinned`。仅在某文件夹存在非默认偏好时保留行（全恢复默认时自动清理稀疏行），从而在目录重命名或 `MigrateLocalFolders` 迁移来源时完整保留偏好、删除目录或账号时自动级联清理。其中 `sync_paused = 1` 使远端目录跳过后台自动轮询与历史回填、改为打开时按需同步（与虚拟镜像目录共享唤醒通路，但不改变 `Folder.on_demand_sync` 的虚拟镜像语义，也不影响已缓存邮件的跨目录检索与标签）。旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
 ## 4. 版本与执行规则
 
 ### 4.1 沿用 v1 记录格式
@@ -238,7 +311,7 @@ SELECT version, checksum FROM schema_migrations ORDER BY version;
 2. 启用连接级外键与 busy timeout，读取 `user_version` 和可用的迁移历史。
 3. 版本为 0 且不存在用户定义的 schema 对象时，认定为空库；非空无版本数据库拒绝打开，不自动接管或重建。
 4. 已有库的历史必须恰好等于内置清单的一个完整前缀：版本和 checksum 逐项相同，末项等于 `user_version`。更高版本、未知版本、缺项、缺表、校验不符或两处版本不一致，均返回 `storageIncompatible`。
-5. 完整历史通过检查后，设置并核对 WAL / FULL，按清单执行余下迁移。所有已应用项先校验完，再开始新迁移。
+5. 完整历史通过检查后，设置 WAL；若有待执行迁移则在 `synchronous=FULL` 下按清单顺序执行完毕，随后切换为稳态默认 `synchronous=NORMAL`（不可逆外部副作用屏障经 RAII 守卫临时提升至 `FULL`）。所有已应用项先校验完，再开始新迁移。
 6. 存储准备成功后，继续已有 `AccountService::open` 的凭证 journal 恢复；全部必要准备成功才返回服务。
 
 checksum 证明迁移文件与已记录历史一致，不代表已经检测出所有人为改表或数据库损坏。完整结构审计和健康检查不在本轮内。

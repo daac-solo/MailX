@@ -20,12 +20,14 @@ async function startOnNow(client = createMockClient()) {
 afterEach(() => localStorage.clear())
 
 describe('Now page in the workbench', () => {
-  it('opens from the sidebar between compose and the inbox, without the reader toggle', async () => {
+  it('opens from the sidebar below compose, without the reader toggle', async () => {
     render(withTitleBar(<Workbench client={createMockClient()} />))
     await screen.findByRole('list', { name: '邮件列表' })
     expect(await screen.findByRole('button', { name: '收起邮件内容' })).toBeInTheDocument()
     const buttons = nav().getAllByRole('button').map((button) => button.textContent)
-    expect(buttons.indexOf('此刻')).toBe(buttons.findIndex((label) => label?.startsWith('写邮件')) + 1)
+    const composeIndex = buttons.findIndex((label) => label?.startsWith('写邮件'))
+    expect(composeIndex).toBe(0)
+    expect(buttons[composeIndex + 1]).toBe('此刻')
     expect(buttons.indexOf('此刻')).toBeLessThan(buttons.indexOf('收件箱'))
 
     await userEvent.click(nav().getByRole('button', { name: '此刻' }))
@@ -34,7 +36,7 @@ describe('Now page in the workbench', () => {
     expect(screen.queryByRole('list', { name: '邮件列表' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /邮件内容$/ })).not.toBeInTheDocument()
     // The title-bar search speaks for all inboxes, as in drafts and the outbox.
-    expect(screen.getByRole('button', { name: '搜索邮件' })).toHaveTextContent('全部收件箱')
+    expect(screen.getByRole('button', { name: '搜索邮件' })).toHaveTextContent('收件箱')
 
     await userEvent.click(nav().getByRole('button', { name: '收件箱' }))
     expect(await screen.findByRole('list', { name: '邮件列表' })).toBeInTheDocument()
@@ -104,7 +106,7 @@ describe('Now page in the workbench', () => {
     const trigger = screen.getByRole('button', { name: '搜索邮件' })
     expect(trigger).toHaveTextContent('今天')
     await userEvent.click(nav().getByRole('button', { name: '此刻' }))
-    expect(trigger).toHaveTextContent('在 全部收件箱 中搜索')
+    expect(trigger).toHaveTextContent('在 收件箱 中搜索')
     await userEvent.click(trigger)
     await screen.findByRole('combobox')
     expect(screen.queryByRole('button', { name: '移除「今天」' })).not.toBeInTheDocument()
@@ -112,8 +114,8 @@ describe('Now page in the workbench', () => {
     await userEvent.keyboard('{Escape}')
     const section = await screen.findByRole('region', { name: '收件箱' })
     await userEvent.click(await within(section).findByRole('button', { name: /^新邮件 \d+$/ }))
-    expect(await screen.findByRole('heading', { name: '全部收件箱' })).toBeInTheDocument()
-    expect(trigger).toHaveTextContent('在 全部收件箱 中搜索')
+    expect(await screen.findByRole('heading', { name: '收件箱' })).toBeInTheDocument()
+    expect(trigger).toHaveTextContent('在 收件箱 中搜索')
     expect(screen.queryByRole('button', { name: '清除搜索' })).not.toBeInTheDocument()
   })
 
@@ -125,7 +127,7 @@ describe('Now page in the workbench', () => {
     const name = person.querySelector('span.truncate')!.textContent!
     await userEvent.click(person)
     expect(await screen.findByRole('heading', { level: 1, name })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '返回全部收件箱' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '返回收件箱' })).toBeInTheDocument()
     expect(screen.getByRole('tab', { name: '全部' })).toHaveAttribute('aria-selected', 'true')
   })
 

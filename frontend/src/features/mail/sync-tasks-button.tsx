@@ -84,9 +84,7 @@ export function SyncTasksButton({
     })
   }, [client, onTasksChange])
 
-  if (tasks.length === 0 || (!hasUrgent && !open && !delayElapsed)) {
-    return null
-  }
+  const visible = tasks.length > 0 && (hasUrgent || open || delayElapsed)
 
   const hasFailed = tasks.some((task) => task.phase === 'failed')
   const hasPaused = tasks.some((task) => task.phase === 'paused')
@@ -96,7 +94,7 @@ export function SyncTasksButton({
   const accountNames = new Map(accounts.map((account) => [account.id, account.displayName]))
 
   return (
-    <TitleBarActions side="trailing" order={-3}>
+    <TitleBarActions side="trailing" order={-3} visible={visible}>
       <Popover open={open} onOpenChange={setOpen}>
         <Tooltip>
           <TooltipTrigger
@@ -259,7 +257,7 @@ export function SyncTasksButton({
                     {coveredText && <span className="shrink-0">{coveredText}</span>}
                   </div>
                   {task.phase === 'failed' && task.failure && (
-                    <p className="text-[11px] leading-snug text-destructive">{errorText(task.failure)}</p>
+                    <p className="text-[11px] leading-snug text-destructive select-text">{errorText(task.failure)}</p>
                   )}
                 </div>
               )

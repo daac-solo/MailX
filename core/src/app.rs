@@ -11,8 +11,8 @@ use tokio::runtime::Handle;
 use crate::accounts::AccountService;
 use crate::accounts::outbox::SendPlan;
 use crate::accounts::types::{
-    Account, AccountRemoval, CreateAccountRequest, RemoveAccountRequest, UpdateConnectionRequest,
-    UpdateProfileRequest,
+    Account, AccountRemoval, CreateAccountRequest, RemoveAccountRequest, UpdateAccountRouteRequest,
+    UpdateConnectionRequest, UpdateProfileRequest,
 };
 use crate::drafts::attachments::{
     AddAttachmentRequest, AttachmentOrigin, AttachmentPolicy, InlineImage, RemoveAttachmentRequest,
@@ -24,8 +24,9 @@ use crate::drafts::types::{
 use crate::error::{AppError, ErrorCode};
 use crate::events::{CoreEvent, Events};
 use crate::mail::{
-    ContactAggregation, ContactSuggestion, ConversationPage, EmailDeletion, EmailDetail,
-    EmailListQuery, EmailMove, EmailPage, EmailSelection, Folder,
+    ContactAggregation, ContactSenderPreview, ContactSuggestion, ConversationPage, EmailDeletion,
+    EmailDetail, EmailListQuery, EmailMove, EmailPage, EmailSelection, Folder,
+    SavedContactAggregation, SenderRuleState, SenderRulesSnapshot,
 };
 use crate::secrets::SecretStore;
 use crate::send::types::{
@@ -33,7 +34,7 @@ use crate::send::types::{
     ResolveUnknownRequest, UnknownResolution,
 };
 use crate::send::{OutboxManager, SendConfig};
-use crate::settings::{SettingsStore, SyncWindow};
+use crate::settings::{NetworkSettings, SettingsStore, SyncWindow};
 use crate::storage::outbox::Changed;
 use crate::sync::backfill::{AccountBackfillTask, BackfillControlAction};
 use crate::sync::bodies::BodyManager;
@@ -52,8 +53,10 @@ mod draft_bodies;
 mod ews_discovery;
 pub use ews_discovery::{DiscoverEwsSettings, EwsDiscoveryStatus, EwsSettingsDiscovery};
 mod flags;
+mod folders;
 mod local_files;
 mod oauth;
+mod openpgp;
 mod organize;
 mod overview;
 mod snooze;
@@ -68,12 +71,17 @@ pub use oauth::{
 mod verification;
 mod verification_codes;
 pub use crate::sync::cadence::Activity;
-pub use ai::{AiConnectionState, AiService, AiState, SaveAiConnection, SavedAiConnection};
+pub use ai::{
+    AiConnectionState, AiHeaderInput, AiService, AiState, RemoveAiModel, SaveAiConnection,
+    SaveAiModel, SavedAiConnection,
+};
 pub use attachments::{AttachmentFile, AttachmentInfo};
 pub use avatars::{AvatarImage, AvatarKind};
 pub use bodies::{BodyBinding, BodyDocument, BodyLinks, RemoteImageStatus};
 pub use draft_bodies::DraftBodyBinding;
 pub use flags::{FlagChange, MessageFlag};
+pub use local_files::{LocalFolderExportPlan, MAX_IMPORT_FILES};
+pub use openpgp::OpenPgpBodyBinding;
 pub use organize::{
     ArchiveOutcome, EmailFlagResult, FlagBatchItem, FlagBatchItemOutcome, FlagBatchOutcome,
 };
@@ -98,6 +106,13 @@ pub use verification_codes::{
     VerificationCodeStatus,
 };
 
+/// Whether a password is stored for the global custom proxy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkProxyPasswordState {
+    pub configured: bool,
+}
+
 /// How long after an accepted send the account's sync is woken once to pick
 /// up the server's Sent copy (sending.md section 9.6).
 const SENT_SYNC_DELAY: std::time::Duration = std::time::Duration::from_secs(10);
@@ -113,6 +128,9 @@ pub const DELETE_UNDO_WINDOW: chrono::Duration = chrono::Duration::seconds(5);
 pub struct MailxCore {
     // Declared first so it runs before the other fields are dropped.
     _closing: Arc<Closing>,
+    // Dropped before `service` so all pooled read-only SQLite handles close
+    // while the primary writer still holds `mailx.lock`.
+    readers: Arc<crate::accounts::ReadServicePool>,
     service: Arc<Mutex<AccountService>>,
     sync: Arc<SyncManager>,
     pop3: Arc<crate::sync::pop3::Pop3Manager>,
@@ -130,8 +148,11 @@ pub struct MailxCore {
     snooze: Arc<snooze::SnoozeManager>,
     oauth_sessions: Arc<crate::accounts::oauth_sessions::SessionCoordinator>,
     translation: Arc<translation::Translations>,
+    settings: Arc<std::sync::RwLock<Arc<SettingsStore>>>,
+    e2ee_sync: Arc<crate::e2ee_sync::CloudSyncManager>,
     notification_codes: Arc<verification_codes::NotificationCodes>,
     mark_read_on_archive_or_delete: Arc<std::sync::atomic::AtomicBool>,
+    unread_counts_main_list_only: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Shared by every clone of a `MailxCore`. When the last clone goes, it stops
@@ -141,15 +162,18 @@ pub struct MailxCore {
 /// Every hand-off takes its store reference before spawning, so once the tasks
 /// have ended no new reference can appear. Both waits are bounded.
 struct Closing {
+    readers: std::sync::Weak<crate::accounts::ReadServicePool>,
     service: std::sync::Weak<Mutex<AccountService>>,
     search_backfill: tokio::task::AbortHandle,
     rethread_backfill: tokio::task::AbortHandle,
+    retired_blob_pruner: tokio::task::AbortHandle,
     sync: Arc<SyncManager>,
     pop3: Arc<crate::sync::pop3::Pop3Manager>,
     outbox: Arc<OutboxManager>,
     bodies: Arc<BodyManager>,
     previews: Arc<PreviewManager>,
     snooze: Arc<snooze::SnoozeManager>,
+    e2ee_sync: Arc<crate::e2ee_sync::CloudSyncManager>,
     /// Where the background tasks run.
     runtime: Handle,
 }
@@ -170,15 +194,21 @@ impl Closing {
 
 impl Drop for Closing {
     fn drop(&mut self) {
-        let mut stopped = vec![self.search_backfill.clone(), self.rethread_backfill.clone()];
+        let mut stopped = vec![
+            self.search_backfill.clone(),
+            self.rethread_backfill.clone(),
+            self.retired_blob_pruner.clone(),
+        ];
         self.search_backfill.abort();
         self.rethread_backfill.abort();
+        self.retired_blob_pruner.abort();
         stopped.extend(self.sync.shutdown());
         stopped.extend(self.pop3.shutdown());
         stopped.extend(self.outbox.shutdown());
         stopped.extend(self.bodies.shutdown());
         stopped.extend(self.previews.shutdown());
         stopped.extend(self.snooze.shutdown());
+        stopped.extend(self.e2ee_sync.shutdown());
         if !self.can_wait() {
             return;
         }
@@ -188,8 +218,10 @@ impl Drop for Closing {
         {
             pause();
         }
-        // The last `MailxCore` still holds one reference of its own.
-        while self.service.strong_count() > 1 && std::time::Instant::now() < deadline {
+        // The last `MailxCore` still holds one reference of its own to each handle.
+        while (self.service.strong_count() > 1 || self.readers.strong_count() > 1)
+            && std::time::Instant::now() < deadline
+        {
             pause();
         }
     }
@@ -220,15 +252,33 @@ impl MailxCore {
         // Create and lock the profile before touching its shared image cache.
         // On first launch the profile directory may not exist yet.
         let translation = Arc::new(translation::Translations::new(secrets.clone()));
-        let mut service = AccountService::open(path, secrets)?;
+        let shared_settings =
+            Arc::new(std::sync::RwLock::new(Arc::new(SettingsStore::open(path)?)));
+        let mut service = AccountService::open(path, secrets.clone())?;
         service.set_diagnostics(events.diagnostics());
+        let initial_settings = shared_settings
+            .read()
+            .ok()
+            .and_then(|s| s.get().ok())
+            .map(|snap| snap.settings)
+            .unwrap_or_default();
+        service.set_default_route(initial_settings.network.route.clone());
+        let readers = Arc::new(crate::accounts::ReadServicePool::open(
+            path,
+            &service,
+            crate::accounts::DEFAULT_READ_POOL_SIZE,
+        )?);
         let images = Arc::new(crate::storage::image_cache::ImageCache::open(path)?);
         let accounts = service.list()?;
         let service = Arc::new(Mutex::new(service));
         let search_backfill = crate::accounts::messages::spawn_search_backfill(&service, &runtime);
         let rethread_backfill =
             crate::accounts::messages::spawn_rethread_backfill(&service, &runtime);
-        let bodies = Arc::new(BodyManager::new(&service, runtime.clone()));
+        let retired_blob_pruner = crate::accounts::spawn_retired_blob_pruner(&service, &runtime);
+        let bodies = Arc::new(
+            BodyManager::new(&service, runtime.clone(), events.diagnostics())
+                .with_events(events.clone()),
+        );
         let previews = Arc::new(PreviewManager::new(
             &service,
             runtime.clone(),
@@ -249,14 +299,13 @@ impl MailxCore {
             runtime.clone(),
             events.clone(),
         ));
-        let initial_mail = SettingsStore::open(path)
-            .ok()
-            .and_then(|store| store.get().ok())
-            .map(|snap| snap.settings.mail)
-            .unwrap_or_default();
+        let initial_mail = initial_settings.mail;
         sync.set_global_sync_window(initial_mail.sync_window);
         let mark_read_on_archive_or_delete = Arc::new(std::sync::atomic::AtomicBool::new(
             initial_mail.mark_read_on_archive_or_delete,
+        ));
+        let unread_counts_main_list_only = Arc::new(std::sync::atomic::AtomicBool::new(
+            initial_mail.unread_counts_main_list_only,
         ));
         sync.watch_for_sleep();
         let outbox = Arc::new(OutboxManager::new(
@@ -289,20 +338,58 @@ impl MailxCore {
         for account in &accounts {
             Self::start_workers(&sync, &pop3, &outbox, account);
         }
+        let reconcile_service = service.clone();
+        let reconcile_sync = sync.clone();
+        let reconcile_pop3 = pop3.clone();
+        let reconcile_outbox = outbox.clone();
+        let e2ee_sync = crate::e2ee_sync::CloudSyncManager::new(
+            path,
+            service.clone(),
+            shared_settings.clone(),
+            secrets,
+            events.clone(),
+            runtime.clone(),
+            Arc::new(move |affected_ids| {
+                // Collect affected accounts and release the `AccountService` mutex BEFORE
+                // calling `start_workers`, because `SyncManager::restart` locks the same
+                // non-reentrant `AccountService` mutex internally.
+                let accounts: Vec<Account> = {
+                    let svc = crate::accounts::lock_service(&reconcile_service);
+                    let mut seen = std::collections::HashSet::new();
+                    affected_ids
+                        .iter()
+                        .filter(|id| seen.insert(id.as_str()))
+                        .filter_map(|id| svc.get(id).ok())
+                        .collect()
+                };
+                for account in &accounts {
+                    Self::start_workers(
+                        &reconcile_sync,
+                        &reconcile_pop3,
+                        &reconcile_outbox,
+                        account,
+                    );
+                }
+            }),
+        );
         Ok(Self {
             _closing: Arc::new(Closing {
                 service: Arc::downgrade(&service),
+                readers: Arc::downgrade(&readers),
                 search_backfill,
                 rethread_backfill,
+                retired_blob_pruner,
                 sync: sync.clone(),
                 pop3: pop3.clone(),
                 outbox: outbox.clone(),
                 bodies: bodies.clone(),
                 previews: previews.clone(),
                 snooze: snooze.clone(),
+                e2ee_sync: e2ee_sync.clone(),
                 runtime: runtime.clone(),
             }),
             service,
+            readers,
             sync,
             pop3,
             outbox,
@@ -319,9 +406,353 @@ impl MailxCore {
             snooze,
             oauth_sessions: Arc::default(),
             translation,
+            settings: shared_settings,
+            e2ee_sync,
             notification_codes: Arc::default(),
             mark_read_on_archive_or_delete,
+            unread_counts_main_list_only,
         })
+    }
+
+    /// Binds the host's canonical `SettingsStore` so E2EE sync shares its
+    /// in-memory snapshot and monotonic revision counter.
+    pub fn attach_settings_store(&self, store: Arc<SettingsStore>) {
+        let initial_network = store.get().ok().map(|snap| snap.settings.network);
+        if let Ok(mut guard) = self.settings.write() {
+            *guard = store;
+        }
+        if let Some(network) = initial_network {
+            let _ = self.apply_network_settings(network);
+        }
+    }
+
+    pub(crate) fn resolve_default_net_route(
+        &self,
+        for_images: bool,
+    ) -> Result<crate::net::NetRoute, AppError> {
+        self.read_accounts()?
+            .resolve_default_net_route_app(for_images)
+    }
+
+    /// Updates the global default route and immediately restarts workers for
+    /// all accounts inheriting the application default route.
+    pub fn apply_network_settings(&self, network: NetworkSettings) -> Result<bool, AppError> {
+        crate::net::system_proxy::invalidate_cache();
+        let changed = {
+            let service = self.accounts()?;
+            service.set_default_route(network.route)
+        };
+        if !changed {
+            return Ok(false);
+        }
+        self.restart_inheriting_accounts()?;
+        Ok(true)
+    }
+
+    fn restart_inheriting_accounts(&self) -> Result<(), AppError> {
+        let inheriting: Vec<Account> = {
+            let mut service = self.accounts()?;
+            let accounts: Vec<Account> = service
+                .list()?
+                .into_iter()
+                .filter(|account| {
+                    account.connection.backend() != crate::accounts::backend::MailBackend::Local
+                        && matches!(account.route, crate::accounts::types::RouteConfig::Inherit)
+                })
+                .collect();
+            for account in &accounts {
+                let _ = self.bodies.restart(&account.id, &mut service);
+                self.previews.restart(&account.id);
+            }
+            accounts
+        };
+        for account in &inheriting {
+            Self::start_workers(&self.sync, &self.pop3, &self.outbox, account);
+            self.outbox.wake(&account.id);
+            self.verification.invalidate(&account.id);
+        }
+        Ok(())
+    }
+
+    pub fn network_proxy_password(&self) -> Result<NetworkProxyPasswordState, AppError> {
+        let configured = self
+            .translation
+            .secrets
+            .get(crate::settings::NETWORK_PROXY_PASSWORD_SECRET)?
+            .is_some();
+        Ok(NetworkProxyPasswordState { configured })
+    }
+
+    pub fn set_network_proxy_password(
+        &self,
+        password: crate::secrets::SecretValue,
+    ) -> Result<NetworkProxyPasswordState, AppError> {
+        let text = password.expose_secret();
+        if text.is_empty()
+            || text.len() > crate::accounts::MAX_SECRET_BYTES
+            || text.chars().any(char::is_control)
+        {
+            return Err(AppError::validation("network.route.password"));
+        }
+        self.translation
+            .secrets
+            .set(crate::settings::NETWORK_PROXY_PASSWORD_SECRET, &password)?;
+        crate::net::system_proxy::invalidate_cache();
+        self.accounts()?.bump_default_route_revision();
+        self.restart_inheriting_accounts()?;
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::SECRET_NETWORK,
+            "default",
+            false,
+        );
+        self.network_proxy_password()
+    }
+
+    pub fn remove_network_proxy_password(&self) -> Result<NetworkProxyPasswordState, AppError> {
+        self.translation
+            .secrets
+            .delete(crate::settings::NETWORK_PROXY_PASSWORD_SECRET)?;
+        crate::net::system_proxy::invalidate_cache();
+        self.accounts()?.bump_default_route_revision();
+        self.restart_inheriting_accounts()?;
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::SECRET_NETWORK,
+            "default",
+            true,
+        );
+        self.network_proxy_password()
+    }
+
+    /// Tests connectivity along either the OS static proxy / direct route (`System`)
+    /// or an explicit SOCKS5 / HTTP CONNECT proxy configuration (`Proxy`).
+    pub async fn test_network_route(
+        &self,
+        request: crate::net::probe::NetworkRouteTestInput,
+    ) -> Result<crate::net::probe::NetworkRouteTestResult, AppError> {
+        use crate::net::probe::{
+            NetworkProxySecretScope, NetworkProxyTestPassword, NetworkRouteTestInput,
+        };
+
+        match request {
+            NetworkRouteTestInput::System => Ok(crate::net::probe::probe_system_route().await),
+            NetworkRouteTestInput::Proxy {
+                proxy_kind,
+                host,
+                port,
+                username,
+                password,
+            } => {
+                let host = host.trim().to_owned();
+                let username = username.trim().to_owned();
+                crate::settings::DefaultNetworkRoute::Custom {
+                    proxy_kind,
+                    host: host.clone(),
+                    port,
+                    username: username.clone(),
+                    image_proxy_dns: false,
+                }
+                .validate("network.route")?;
+
+                let auth = if username.is_empty() {
+                    None
+                } else {
+                    let resolved_password = match password {
+                        NetworkProxyTestPassword::None => {
+                            crate::secrets::SecretValue::new(String::new())
+                        }
+                        NetworkProxyTestPassword::Inline { value } => {
+                            let text = value.expose_secret();
+                            if text.len() > crate::accounts::MAX_SECRET_BYTES
+                                || text.chars().any(char::is_control)
+                            {
+                                return Err(AppError::validation("network.route.password"));
+                            }
+                            value
+                        }
+                        NetworkProxyTestPassword::Stored { scope } => {
+                            let key = match scope {
+                                NetworkProxySecretScope::Network => {
+                                    crate::settings::NETWORK_PROXY_PASSWORD_SECRET
+                                }
+                                NetworkProxySecretScope::Translation => {
+                                    crate::app::translation::PROXY_PASSWORD_SECRET
+                                }
+                                NetworkProxySecretScope::Ai => {
+                                    crate::app::ai::PROXY_PASSWORD_SECRET
+                                }
+                                NetworkProxySecretScope::E2eeSync => {
+                                    crate::e2ee_sync::SYNC_ROUTE_PROXY_PASSWORD_SECRET
+                                }
+                            };
+                            let settings = self
+                                .settings
+                                .read()
+                                .map_err(|_| AppError::new(ErrorCode::Internal))?
+                                .clone();
+                            let e2ee_sync = self.e2ee_sync.clone();
+                            let secrets = self.translation.secrets.clone();
+                            let check_host = host.clone();
+                            let check_user = username.clone();
+                            tokio::task::spawn_blocking(
+                                move || -> Result<Option<crate::secrets::SecretValue>, AppError> {
+                                    let saved = match scope {
+                                        NetworkProxySecretScope::Network => {
+                                            match settings.get()?.settings.network.route {
+                                                crate::settings::DefaultNetworkRoute::Custom {
+                                                    proxy_kind,
+                                                    host,
+                                                    port,
+                                                    username,
+                                                    ..
+                                                } => Some((proxy_kind, host, port, username)),
+                                                _ => None,
+                                            }
+                                        }
+                                        NetworkProxySecretScope::Translation => {
+                                            match settings.get()?.settings.translation.route {
+                                                crate::settings::ServiceRoute::Proxy {
+                                                    proxy_kind,
+                                                    host,
+                                                    port,
+                                                    username,
+                                                } => Some((proxy_kind, host, port, username)),
+                                                _ => None,
+                                            }
+                                        }
+                                        NetworkProxySecretScope::Ai => {
+                                            match settings.get()?.settings.ai.route {
+                                                crate::settings::ServiceRoute::Proxy {
+                                                    proxy_kind,
+                                                    host,
+                                                    port,
+                                                    username,
+                                                } => Some((proxy_kind, host, port, username)),
+                                                _ => None,
+                                            }
+                                        }
+                                        NetworkProxySecretScope::E2eeSync => {
+                                            match e2ee_sync.status()?.route {
+                                                crate::settings::ServiceRoute::Proxy {
+                                                    proxy_kind,
+                                                    host,
+                                                    port,
+                                                    username,
+                                                } => Some((proxy_kind, host, port, username)),
+                                                _ => None,
+                                            }
+                                        }
+                                    };
+                                    // Never transmit a stored proxy password to a different proxy
+                                    // endpoint or username than the one saved for that scope.
+                                    let scope_matches = saved.is_some_and(
+                                        |(saved_kind, saved_host, saved_port, saved_user)| {
+                                            saved_kind == proxy_kind
+                                                && saved_host
+                                                    .trim()
+                                                    .trim_matches(['[', ']'])
+                                                    .eq_ignore_ascii_case(
+                                                        check_host.trim_matches(['[', ']']),
+                                                    )
+                                                && saved_port == port
+                                                && saved_user.trim() == check_user
+                                        },
+                                    );
+                                    if !scope_matches {
+                                        return Ok(None);
+                                    }
+                                    Ok(secrets.get(key)?)
+                                },
+                            )
+                            .await
+                            .map_err(|_| AppError::new(ErrorCode::Internal))??
+                            .unwrap_or_else(|| crate::secrets::SecretValue::new(String::new()))
+                        }
+                    };
+                    Some((username, resolved_password))
+                };
+
+                let proxy = crate::net::ProxyRoute {
+                    kind: proxy_kind,
+                    host,
+                    port,
+                    auth,
+                };
+                Ok(crate::net::probe::probe_route(Some(proxy), false, None).await)
+            }
+        }
+    }
+
+    /// Accessor for the E2EE sync & backup manager.
+    pub fn e2ee_sync(&self) -> Arc<crate::e2ee_sync::CloudSyncManager> {
+        self.e2ee_sync.clone()
+    }
+
+    /// Marks one Layer 1 record dirty and triggers the debounced sync scheduler.
+    pub fn notify_e2ee_dirty(&self, kind: &str, record_id: &str, deleted: bool) {
+        self.e2ee_sync.notify_local_dirty(kind, record_id, deleted);
+    }
+
+    /// Marks the preference groups touched by a `SettingsPatch` dirty.
+    pub fn notify_settings_patch_dirty(&self, patch: &crate::SettingsPatch) {
+        use crate::e2ee_sync::model::record_kinds;
+        if patch.general.is_some() {
+            self.notify_e2ee_dirty(record_kinds::PREF_GENERAL, "singleton", false);
+        }
+        if patch.appearance.is_some() {
+            self.notify_e2ee_dirty(record_kinds::PREF_APPEARANCE, "singleton", false);
+        }
+        if patch.mail.is_some() {
+            self.notify_e2ee_dirty(record_kinds::PREF_MAIL, "singleton", false);
+        }
+        if patch.security.is_some() {
+            self.notify_e2ee_dirty(record_kinds::PREF_SECURITY, "singleton", false);
+        }
+        if patch.compose.is_some() {
+            self.notify_e2ee_dirty(record_kinds::PREF_COMPOSE, "singleton", false);
+        }
+        if patch
+            .profiles
+            .as_ref()
+            .is_some_and(|p| p.profiles.is_some() || p.shortcut_slots.is_some())
+        {
+            self.notify_profiles_dirty();
+        }
+        if patch.translation.is_some() {
+            self.notify_e2ee_dirty(record_kinds::PREF_TRANSLATION, "singleton", false);
+        }
+        if patch.assistant.is_some() {
+            self.notify_e2ee_dirty(record_kinds::PREF_ASSISTANT, "singleton", false);
+        }
+        if patch.now.is_some() {
+            self.notify_e2ee_dirty(record_kinds::PREF_NOW, "singleton", false);
+        }
+        if patch.network.is_some() {
+            self.notify_e2ee_dirty(record_kinds::PREF_NETWORK, "singleton", false);
+        }
+    }
+
+    /// Called after saving profile definitions or slots, including account removal.
+    pub fn notify_profiles_dirty(&self) {
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::PREF_PROFILES,
+            "singleton",
+            false,
+        );
+    }
+
+    /// Marks AI settings (and optionally one connection's secret) dirty.
+    pub fn notify_ai_dirty(&self, connection_id: Option<&str>, removed: bool) {
+        use crate::e2ee_sync::model::record_kinds;
+        self.notify_e2ee_dirty(record_kinds::PREF_AI, "singleton", false);
+        self.notify_e2ee_dirty(record_kinds::PREF_ASSISTANT, "singleton", false);
+        if let Some(id) = connection_id {
+            self.notify_e2ee_dirty(record_kinds::SECRET_AI, id, removed);
+        }
+    }
+
+    /// Best-effort bounded flush of pending debounced E2EE changes before app exit.
+    pub async fn flush_e2ee_sync_on_exit(&self, budget: std::time::Duration) {
+        self.e2ee_sync.flush_on_exit(budget).await;
     }
 
     #[cfg(test)]
@@ -338,6 +769,10 @@ impl MailxCore {
         Ok(crate::accounts::lock_service(&self.service))
     }
 
+    pub(crate) fn read_accounts(&self) -> Result<crate::accounts::ReadServiceGuard<'_>, AppError> {
+        self.readers.checkout()
+    }
+
     #[cfg(test)]
     pub(crate) fn with_accounts_for_test<R>(&self, f: impl FnOnce(&mut AccountService) -> R) -> R {
         f(&mut self.accounts().unwrap())
@@ -350,11 +785,11 @@ impl MailxCore {
     pub(crate) fn account_identities(
         &self,
     ) -> Result<Vec<crate::accounts::types::AccountIdentity>, AppError> {
-        self.accounts()?.identities()
+        self.read_accounts()?.identities()
     }
 
     pub(crate) fn account_email_address(&self, id: &str) -> Result<String, AppError> {
-        self.accounts()?.email_address(id)
+        self.read_accounts()?.email_address(id)
     }
 
     /// The address a draft is sent from: its alias, else the account's.
@@ -371,11 +806,11 @@ impl MailxCore {
 
     /// Every account's sending addresses (identities.md).
     pub fn identities_list(&self) -> Result<Vec<crate::SenderIdentity>, AppError> {
-        self.accounts()?.identities_list()
+        self.read_accounts()?.identities_list()
     }
 
     pub fn identities_suggestions(&self) -> Result<Vec<crate::IdentitySuggestion>, AppError> {
-        self.accounts()?.identities_suggestions()
+        self.read_accounts()?.identities_suggestions()
     }
 
     pub fn identities_dismiss_suggestion(
@@ -383,8 +818,15 @@ impl MailxCore {
         account_id: &str,
         address: &str,
     ) -> Result<Vec<crate::IdentitySuggestion>, AppError> {
-        self.accounts()?
-            .identities_dismiss_suggestion(account_id, address)
+        let out = self
+            .accounts()?
+            .identities_dismiss_suggestion(account_id, address)?;
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::IDENTITY_DISMISSAL,
+            &format!("{account_id}:{}", address.trim().to_ascii_lowercase()),
+            false,
+        );
+        Ok(out)
     }
 
     /// The one account among `account_ids` that has `address`.
@@ -393,7 +835,7 @@ impl MailxCore {
         address: &str,
         account_ids: &[String],
     ) -> Result<String, AppError> {
-        self.accounts()?
+        self.read_accounts()?
             .account_of_address(address, Some(account_ids))
     }
 
@@ -402,7 +844,7 @@ impl MailxCore {
         &self,
         account_ids: &[String],
     ) -> Result<Vec<crate::SenderIdentity>, AppError> {
-        self.accounts()?.identities_of(account_ids)
+        self.read_accounts()?.identities_of(account_ids)
     }
 
     pub fn identity_save(
@@ -410,8 +852,65 @@ impl MailxCore {
         request: crate::SaveIdentityRequest,
     ) -> Result<Vec<crate::SenderIdentity>, AppError> {
         let account_id = request.account_id.clone();
+        let req_id = request.id.clone();
+        let req_addr = request.address.trim().to_ascii_lowercase();
+        let sig_touched = request.signature.is_some();
+        let sig_is_follow = matches!(
+            request.signature,
+            Some(crate::identities::IdentitySignature::FollowAccount)
+        );
+        let tmpl_touched = request.template.is_some();
         let identities = self.accounts()?.identity_save(request)?;
         self.outbox.wake(&account_id);
+        let saved = identities.iter().find(|ident| {
+            ident.account_id == account_id
+                && (req_id
+                    .as_deref()
+                    .is_some_and(|id| ident.id.as_deref() == Some(id))
+                    || (req_id.is_none()
+                        && ident.id.is_some()
+                        && ident.address.eq_ignore_ascii_case(&req_addr)))
+        });
+        if let Some(ident) = saved
+            && let Some(real_id) = ident.id.as_deref()
+        {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::SENDER_IDENTITY,
+                real_id,
+                false,
+            );
+            if sig_touched {
+                self.notify_e2ee_dirty(
+                    crate::e2ee_sync::model::record_kinds::SIGNATURE_BINDING,
+                    &format!("identity:{real_id}"),
+                    sig_is_follow,
+                );
+            }
+            if tmpl_touched {
+                for kind in [
+                    crate::DraftKind::New,
+                    crate::DraftKind::Reply,
+                    crate::DraftKind::ReplyAll,
+                    crate::DraftKind::Forward,
+                ] {
+                    let kind_str = match kind {
+                        crate::DraftKind::New => "new",
+                        crate::DraftKind::Reply => "reply",
+                        crate::DraftKind::ReplyAll => "replyAll",
+                        crate::DraftKind::Forward => "forward",
+                    };
+                    let has_override = ident.template.iter().any(|t| {
+                        t.kind == kind
+                            && !matches!(t.selection, crate::AccountTemplateMode::FollowDefault)
+                    });
+                    self.notify_e2ee_dirty(
+                        crate::e2ee_sync::model::record_kinds::TEMPLATE_BINDING,
+                        &format!("identity:{real_id}:{kind_str}"),
+                        !has_override,
+                    );
+                }
+            }
+        }
         Ok(identities)
     }
 
@@ -419,7 +918,14 @@ impl MailxCore {
         &self,
         request: crate::SavePrimaryIdentityRequest,
     ) -> Result<Vec<crate::SenderIdentity>, AppError> {
-        self.accounts()?.identity_save_primary(request)
+        let account_id = request.account_id.clone();
+        let identities = self.accounts()?.identity_save_primary(request)?;
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::ACCOUNT,
+            &account_id,
+            false,
+        );
+        Ok(identities)
     }
 
     pub fn identity_delete(&self, id: &str) -> Result<Vec<crate::SenderIdentity>, AppError> {
@@ -437,6 +943,16 @@ impl MailxCore {
         if let Some(account_id) = account_id {
             self.outbox.wake(&account_id);
         }
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::SENDER_IDENTITY,
+            id,
+            true,
+        );
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::SECRET_IDENTITY_SMTP,
+            id,
+            true,
+        );
         Ok(identities)
     }
 
@@ -449,6 +965,16 @@ impl MailxCore {
         let identities = self.accounts()?.identity_save_smtp(request)?;
         self.verification.invalidate_identity(&identity_id);
         self.outbox.wake(&account_id);
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::SENDER_IDENTITY,
+            &identity_id,
+            false,
+        );
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::SECRET_IDENTITY_SMTP,
+            &identity_id,
+            false,
+        );
         Ok(identities)
     }
 
@@ -461,6 +987,16 @@ impl MailxCore {
         let identities = self.accounts()?.identity_remove_smtp(target)?;
         self.verification.invalidate_identity(&identity_id);
         self.outbox.wake(&account_id);
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::SENDER_IDENTITY,
+            &identity_id,
+            false,
+        );
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::SECRET_IDENTITY_SMTP,
+            &identity_id,
+            true,
+        );
         Ok(identities)
     }
 
@@ -468,7 +1004,35 @@ impl MailxCore {
         &self,
         request: crate::SetDefaultIdentityRequest,
     ) -> Result<Vec<crate::SenderIdentity>, AppError> {
-        self.accounts()?.identity_set_default(request)
+        let account_id = request.account_id.clone();
+        let next_id = request.identity_id.clone();
+        let (prev_default_id, identities) = {
+            let mut accounts = self.accounts()?;
+            let prev = accounts
+                .identities_of(std::slice::from_ref(&account_id))?
+                .into_iter()
+                .find(|ident| ident.is_default)
+                .and_then(|ident| ident.id);
+            let identities = accounts.identity_set_default(request)?;
+            (prev, identities)
+        };
+        if let Some(prev_id) = prev_default_id.as_deref()
+            && Some(prev_id) != next_id.as_deref()
+        {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::SENDER_IDENTITY,
+                prev_id,
+                false,
+            );
+        }
+        if let Some(id) = next_id.as_deref() {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::SENDER_IDENTITY,
+                id,
+                false,
+            );
+        }
+        Ok(identities)
     }
 
     pub fn get_account(&self, id: &str) -> Result<Account, AppError> {
@@ -483,6 +1047,15 @@ impl MailxCore {
     /// Checks durable account metadata without consulting the host's credentials.
     pub(crate) fn require_account_exists(&self, id: &str) -> Result<(), AppError> {
         self.accounts()?.check_account(id)
+    }
+
+    /// Whether the account's stored connection is a POP3 one, read through the
+    /// same single resolution every other backend decision uses.
+    fn is_pop3(&self, account_id: &str) -> bool {
+        self.accounts()
+            .ok()
+            .and_then(|service| service.account_backend(account_id).ok())
+            .is_some_and(|backend| backend == crate::accounts::backend::MailBackend::Pop3)
     }
 
     /// Starts the background workers one account's backend uses.
@@ -524,6 +1097,18 @@ impl MailxCore {
     pub fn create_account(&self, request: CreateAccountRequest) -> Result<Account, AppError> {
         let account = self.accounts()?.create(request)?;
         Self::start_workers(&self.sync, &self.pop3, &self.outbox, &account);
+        if account.connection.backend() != crate::accounts::backend::MailBackend::Local {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::ACCOUNT,
+                &account.id,
+                false,
+            );
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::SECRET_ACCOUNT,
+                &account.id,
+                false,
+            );
+        }
         Ok(account)
     }
 
@@ -546,6 +1131,16 @@ impl MailxCore {
         };
         self.retire_workers(&removed.account_id);
         self.verification.invalidate(&removed.account_id);
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::ACCOUNT,
+            &removed.account_id,
+            true,
+        );
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::SECRET_ACCOUNT,
+            &removed.account_id,
+            true,
+        );
         self.events
             .emit(&CoreEvent::AccountRemoved(removed.clone()));
         // Saved assistant conversations that dealt with the account went with
@@ -586,6 +1181,50 @@ impl MailxCore {
         // attempt; a changed address fails the unsent items.
         self.outbox.wake(&account.id);
         self.verification.invalidate(&account.id);
+        if account.connection.backend() != crate::accounts::backend::MailBackend::Local {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::ACCOUNT,
+                &account.id,
+                false,
+            );
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::SECRET_ACCOUNT,
+                &account.id,
+                false,
+            );
+        }
+        body_restart?;
+        Ok(account)
+    }
+
+    /// Replaces only an account's network route and immediately restarts its
+    /// background workers. Works for all non-local backends including OAuth2.
+    pub fn update_account_route(
+        &self,
+        request: UpdateAccountRouteRequest,
+    ) -> Result<Account, AppError> {
+        let (account, body_restart) = {
+            let mut service = self.accounts()?;
+            let account = service.update_route(request)?;
+            let body_restart = self.bodies.restart(&account.id, &mut service);
+            self.previews.restart(&account.id);
+            (account, body_restart)
+        };
+        Self::start_workers(&self.sync, &self.pop3, &self.outbox, &account);
+        self.outbox.wake(&account.id);
+        self.verification.invalidate(&account.id);
+        if account.connection.backend() != crate::accounts::backend::MailBackend::Local {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::ACCOUNT,
+                &account.id,
+                false,
+            );
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::SECRET_ACCOUNT,
+                &account.id,
+                false,
+            );
+        }
         body_restart?;
         Ok(account)
     }
@@ -613,11 +1252,19 @@ impl MailxCore {
             self.sync.wake_backfill(&account.id);
         }
         self.sync.emit_backfill_tasks();
+        if account.connection.backend() != crate::accounts::backend::MailBackend::Local {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::ACCOUNT,
+                &account.id,
+                false,
+            );
+        }
         Ok(account)
     }
 
     pub fn mail_folders(&self, account_id: &str) -> Result<Vec<Folder>, AppError> {
-        self.accounts()?.mail_folders(account_id)
+        self.read_accounts()?
+            .mail_folders_with_options(account_id, self.unread_counts_main_list_only())
     }
 
     /// Creates a folder in the local container, which is created on demand.
@@ -649,13 +1296,29 @@ impl MailxCore {
     }
 
     pub fn list_emails(&self, query: &EmailListQuery) -> Result<EmailPage, AppError> {
-        self.accounts()?.list_emails(query)
+        let (page, on_demand) = {
+            let service = self.read_accounts()?;
+            let page = service.list_emails(query)?;
+            let on_demand = match (query.folder_id.as_deref(), query.cursor.as_deref()) {
+                (Some(folder_id), None) => service
+                    .on_demand_mirror_folder_account(folder_id)
+                    .ok()
+                    .flatten()
+                    .map(|account_id| (account_id, folder_id.to_owned())),
+                _ => None,
+            };
+            (page, on_demand)
+        };
+        if let Some((account_id, folder_id)) = on_demand {
+            self.sync.request_folder(&account_id, &folder_id);
+        }
+        Ok(page)
     }
 
     /// "Select all": the first 500 emails `list_emails` would show for the
     /// query, in the same order, ignoring its `limit` and `cursor`.
     pub fn select_emails(&self, query: &EmailListQuery) -> Result<EmailSelection, AppError> {
-        self.accounts()?.select_emails(query)
+        self.read_accounts()?.select_emails(query)
     }
 
     /// Everyone you have written to, newest first (lowercased addresses).
@@ -665,7 +1328,7 @@ impl MailxCore {
 
     /// The senders aggregated into one list row, with their visible message counts.
     pub fn list_contact_aggregations(&self) -> Result<Vec<ContactAggregation>, AppError> {
-        self.accounts()?.list_contact_aggregations()
+        self.read_accounts()?.list_contact_aggregations()
     }
 
     /// Recipient suggestions for a composer address field, from mail
@@ -675,14 +1338,85 @@ impl MailxCore {
         query: &str,
         limit: Option<u32>,
     ) -> Result<Vec<ContactSuggestion>, AppError> {
-        self.accounts()?.mail_contacts(query, limit)
+        self.read_accounts()?.mail_contacts(query, limit)
     }
 
-    /// Starts or stops aggregating a sender address (case-insensitive,
-    /// all accounts). Idempotent.
-    pub fn set_contact_aggregation(&self, address: &str, aggregated: bool) -> Result<(), AppError> {
+    /// Starts or stops aggregating an email address or `(address + senderName)`
+    /// pair across all accounts, returning the replaced/removed rules for undo.
+    pub fn set_contact_aggregation(
+        &self,
+        address: &str,
+        sender_name: Option<&str>,
+        aggregated: bool,
+        custom_name: Option<&str>,
+    ) -> Result<Vec<SavedContactAggregation>, AppError> {
+        self.accounts()?.set_contact_aggregation_scoped(
+            address,
+            sender_name,
+            aggregated,
+            custom_name,
+        )
+    }
+
+    /// Updates or clears the local custom display name on an existing aggregation rule.
+    pub fn rename_contact_aggregation(
+        &self,
+        address: &str,
+        sender_name: Option<&str>,
+        custom_name: Option<&str>,
+    ) -> Result<ContactAggregation, AppError> {
         self.accounts()?
-            .set_contact_aggregation(address, aggregated)
+            .rename_contact_aggregation(address, sender_name, custom_name)
+    }
+
+    /// Inspects distinct sender names and existing aggregation rules on `address`.
+    pub fn inspect_contact_aggregation(
+        &self,
+        address: &str,
+        sender_name: Option<&str>,
+    ) -> Result<ContactSenderPreview, AppError> {
+        self.read_accounts()?
+            .inspect_contact_aggregation(address, sender_name)
+    }
+
+    /// Configured global priority and local block sender rules, together with
+    /// the user's own addresses that cannot be blocked.
+    pub fn list_sender_rules(&self) -> Result<SenderRulesSnapshot, AppError> {
+        self.read_accounts()?.list_sender_rules()
+    }
+
+    /// Sets or clears global priority / local block flags for an exact sender
+    /// address, returning the prior state. Emits `MailStateChanged` when changed
+    /// so lists, badge counts, conversations, and overviews refresh.
+    pub fn set_sender_rule(
+        &self,
+        address: &str,
+        state: SenderRuleState,
+    ) -> Result<SenderRuleState, AppError> {
+        let previous = self.accounts()?.set_sender_rule(address, state)?;
+        if previous != state {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::SENDER_RULE,
+                &address.trim().to_ascii_lowercase(),
+                state == SenderRuleState::default(),
+            );
+            self.events.emit(&CoreEvent::MailStateChanged(
+                crate::events::MailStateChanged {
+                    account_ids: Vec::new(),
+                    email_ids: Vec::new(),
+                    source: crate::events::MailChangeSource::User,
+                    kind: crate::events::MailStateChangeKind::SenderRule,
+                    changed_count: 1,
+                    undo_token: None,
+                },
+            ));
+        }
+        Ok(previous)
+    }
+
+    /// Whether the sender of `email_id` is currently blocked by local sender rules.
+    pub fn is_email_sender_blocked(&self, email_id: &str) -> Result<bool, AppError> {
+        self.read_accounts()?.is_message_sender_blocked(email_id)
     }
 
     pub fn set_sender_fog_category(
@@ -700,7 +1434,7 @@ impl MailxCore {
     /// The sanitized HTML the reader shows for a message whose body is cached,
     /// for the built-in agent when the user allows it (`mail_read`).
     pub(crate) fn body_cache_for(&self, email_id: &str) -> Result<Option<String>, AppError> {
-        let service = self.accounts()?;
+        let service = self.read_accounts()?;
         let identity = service.body_identity(email_id)?;
         Ok(service
             .body_cache(&identity)?
@@ -708,17 +1442,24 @@ impl MailxCore {
     }
 
     pub(crate) fn email_summary(&self, email_id: &str) -> Result<crate::EmailSummary, AppError> {
-        self.accounts()?.email_summary(email_id)
+        self.read_accounts()?.email_summary(email_id)
     }
 
     pub fn get_email(&self, email_id: &str) -> Result<EmailDetail, AppError> {
-        let read = self.accounts()?.prepare_email_read(email_id)?;
+        let snapshot_read = {
+            let service = self.read_accounts()?;
+            service.prepare_email_read_snapshot(email_id)?
+        };
+        let read = match snapshot_read {
+            Some(read) => read,
+            None => self.accounts()?.prepare_email_read(email_id)?,
+        };
         Ok(read.finish())
     }
 
     /// The locally known messages of the email's conversation, oldest first.
     pub fn mail_conversation(&self, email_id: &str) -> Result<ConversationPage, AppError> {
-        self.accounts()?.mail_conversation(email_id)
+        self.read_accounts()?.mail_conversation(email_id)
     }
 
     pub(crate) fn conversation_page(
@@ -727,7 +1468,14 @@ impl MailxCore {
         after: Option<(&str, &str)>,
         limit: u32,
     ) -> Result<ConversationPage, AppError> {
-        self.accounts()?.conversation_page(email_id, after, limit)
+        let snapshot = {
+            let service = self.read_accounts()?;
+            service.conversation_page_snapshot(email_id, after, limit)?
+        };
+        match snapshot {
+            Some(page) => Ok(page),
+            None => self.accounts()?.conversation_page(email_id, after, limit),
+        }
     }
 
     /// Local contact suggestions restricted before ranking to these accounts.
@@ -737,7 +1485,7 @@ impl MailxCore {
         limit: Option<u32>,
         account_ids: &[String],
     ) -> Result<Vec<ContactSuggestion>, AppError> {
-        self.accounts()?
+        self.read_accounts()?
             .suggest_contacts_scoped(query, limit, Some(account_ids))
     }
 
@@ -745,6 +1493,36 @@ impl MailxCore {
     /// waiter cancellation and always honors the account's configured route.
     pub async fn fetch_body(&self, email_id: String) -> Result<EmailDetail, AppError> {
         self.bodies.fetch(email_id).await
+    }
+
+    /// Explicit user-requested remote body reload. Preserves any existing ready
+    /// local body on failure (returning the failure code transiently on the DTO).
+    pub async fn refetch_body(&self, email_id: String) -> Result<EmailDetail, AppError> {
+        self.bodies.refetch(email_id).await
+    }
+
+    /// Desktop and self-hosted web opt into warming body caches through the same body manager.
+    pub fn set_inbox_prefetch(&self, enabled: bool, revision: u64) -> Result<bool, AppError> {
+        self.bodies.set_prefetch_enabled(enabled, revision)
+    }
+
+    /// Warm up to two nearby uncached bodies in each direction when a reusable
+    /// same-folder IMAP session is already open.
+    pub fn request_neighbor_prefetch(
+        &self,
+        email_id: String,
+        on_cached: impl FnMut(Vec<String>) + Send + 'static,
+    ) {
+        self.bodies.prefetch_neighbors(email_id, on_cached);
+    }
+
+    /// Queue a bounded inbox prefetch pass for a successfully synced account.
+    pub fn request_inbox_prefetch(
+        &self,
+        account_id: String,
+        on_cached: impl FnMut(Vec<String>) + Send + 'static,
+    ) {
+        self.bodies.prefetch_inbox(account_id, on_cached);
     }
 
     /// Blocking variant of [`Self::fetch_body`] for the shared tool layer,
@@ -757,8 +1535,37 @@ impl MailxCore {
         self.bodies.fetch_blocking(email_id, timeout)
     }
 
+    pub(crate) fn fetch_body_full_blocking(
+        &self,
+        email_id: String,
+        timeout: std::time::Duration,
+    ) -> Result<EmailDetail, crate::sync::bodies::BlockingFetchError> {
+        self.bodies.fetch_full_blocking(email_id, timeout)
+    }
+
+    pub(crate) fn ensure_full_body_blocking(&self, email_id: &str) -> Result<(), AppError> {
+        let partial = {
+            let service = self.read_accounts()?;
+            let identity = service.body_identity(email_id)?;
+            service.body_is_partial(&identity)?
+        };
+        if partial {
+            self.fetch_body_full_blocking(email_id.to_owned(), std::time::Duration::from_secs(120))
+                .map_err(|error| match error {
+                    crate::sync::bodies::BlockingFetchError::App(error) => error,
+                    crate::sync::bodies::BlockingFetchError::Timeout => {
+                        AppError::new(ErrorCode::BodyFetchFailed)
+                    }
+                    crate::sync::bodies::BlockingFetchError::Unavailable => {
+                        AppError::new(ErrorCode::Internal)
+                    }
+                })?;
+        }
+        Ok(())
+    }
+
     /// Test access to the body manager's fake connector.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn body_manager(&self) -> &Arc<BodyManager> {
         &self.bodies
     }
@@ -841,7 +1648,14 @@ impl MailxCore {
         )?;
         // The worker learns the due time and sleeps until then.
         for account_id in &scheduled.account_ids {
-            self.sync.changes_waiting(account_id);
+            if self.is_pop3(account_id) {
+                // A POP3 account's device deletion runs in its own serial
+                // round, after the undo window; the write-back loop never
+                // serves it.
+                self.pop3.start(account_id);
+            } else {
+                self.sync.changes_waiting(account_id);
+            }
         }
         Ok(EmailDeletion {
             batch_id: scheduled.batch_id,
@@ -854,8 +1668,10 @@ impl MailxCore {
     }
 
     /// Moves emails to another folder of the same account. They show in the
-    /// target at once and move on the server once the undo window passes;
-    /// the local email ids stay the same. See `storage::moves` for the rules.
+    /// target at once. A server folder moves on the server once the undo
+    /// window passes; a local folder (the account's own Trash, or a folder of
+    /// the local container) is done at once. Either way the local email ids
+    /// stay the same. See `storage::moves` for the rules.
     pub fn move_emails(
         &self,
         email_ids: &[String],
@@ -883,12 +1699,18 @@ impl MailxCore {
             chrono::Utc::now(),
             DELETE_UNDO_WINDOW,
         )?;
-        self.sync.changes_waiting(&scheduled.account_id);
+        // Nothing is waiting on a server for a local move, so there is no
+        // worker to wake and no window to take it back.
+        if !scheduled.immediate {
+            self.sync.changes_waiting(&scheduled.account_id);
+        }
         Ok(EmailMove {
             batch_id: scheduled.batch_id,
             undo_until: scheduled
                 .due_at
                 .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            undoable: !scheduled.immediate,
+            server_copies_gone: scheduled.server_copies_gone,
             skipped_ids: scheduled.skipped_ids,
         })
     }
@@ -924,7 +1746,7 @@ impl MailxCore {
             }
         }
         for id in email_ids {
-            self.bodies.fetch(id.clone()).await?;
+            self.bodies.fetch_full(id.clone()).await?;
         }
         let copied_ids = self
             .accounts()?
@@ -1041,15 +1863,28 @@ impl MailxCore {
         origin: DraftOrigin,
         intro_html: Option<&str>,
     ) -> Result<(Draft, bool), AppError> {
-        let source = self.accounts()?.draft_source(&request)?;
+        let mut source = self.accounts()?.draft_source(&request)?;
+        if matches!(source, crate::accounts::DraftSource::Fresh { .. })
+            && request.kind == crate::DraftKind::Forward
+        {
+            let should_upgrade = {
+                let service = self.read_accounts()?;
+                let identity = service.body_identity(&request.email_id)?;
+                service.body_is_partial(&identity)?
+            };
+            if should_upgrade {
+                self.ensure_full_body_blocking(&request.email_id)?;
+                source = self.accounts()?.draft_source(&request)?;
+            }
+        }
         let (detail, account_address, message_id, raw) = match source {
-            crate::accounts::DraftSource::Existing(draft) => return Ok((draft, false)),
+            crate::accounts::DraftSource::Existing(draft) => return Ok((*draft, false)),
             crate::accounts::DraftSource::Fresh {
                 detail,
                 account_address,
                 message_id,
                 raw,
-            } => (detail, account_address, message_id, raw),
+            } => (*detail, account_address, message_id, raw),
         };
         // The raw message is read and parsed without holding the store lock.
         let raw = match raw {
@@ -1092,12 +1927,12 @@ impl MailxCore {
     }
 
     pub fn get_draft(&self, id: &str) -> Result<Draft, AppError> {
-        self.accounts()?.get_draft(id)
+        self.read_accounts()?.get_draft(id)
     }
 
     /// Newest first; optionally only one account's drafts.
     pub fn draft_list(&self, account_id: Option<&str>) -> Result<Vec<DraftSummary>, AppError> {
-        self.accounts()?.draft_list(account_id)
+        self.read_accounts()?.draft_list(account_id)
     }
 
     pub fn draft_update(&self, request: UpdateDraftRequest) -> Result<Draft, AppError> {
@@ -1107,32 +1942,91 @@ impl MailxCore {
     }
 
     pub fn signatures_state(&self) -> Result<crate::SignaturesState, AppError> {
-        self.accounts()?.signatures_state()
+        self.read_accounts()?.signatures_state()
     }
 
     pub fn save_signature(
         &self,
         request: crate::SaveSignatureRequest,
     ) -> Result<crate::SignaturesState, AppError> {
-        self.accounts()?.save_signature(request)
+        let explicit_id = request.id.clone();
+        let (before_ids, state) = {
+            let mut accounts = self.accounts()?;
+            let before: std::collections::HashSet<String> = accounts
+                .signatures_state()?
+                .signatures
+                .into_iter()
+                .map(|s| s.id)
+                .collect();
+            let state = accounts.save_signature(request)?;
+            (before, state)
+        };
+        if let Some(id) = explicit_id {
+            self.notify_e2ee_dirty(crate::e2ee_sync::model::record_kinds::SIGNATURE, &id, false);
+        } else {
+            for sig in &state.signatures {
+                if !before_ids.contains(&sig.id) {
+                    self.notify_e2ee_dirty(
+                        crate::e2ee_sync::model::record_kinds::SIGNATURE,
+                        &sig.id,
+                        false,
+                    );
+                }
+            }
+        }
+        Ok(state)
     }
 
     pub fn delete_signature(&self, id: &str) -> Result<crate::SignaturesState, AppError> {
-        self.accounts()?.delete_signature(id)
+        let state = self.accounts()?.delete_signature(id)?;
+        self.notify_e2ee_dirty(crate::e2ee_sync::model::record_kinds::SIGNATURE, id, true);
+        Ok(state)
     }
 
     pub fn set_default_signature(
         &self,
         request: crate::SetDefaultSignatureRequest,
     ) -> Result<crate::SignaturesState, AppError> {
-        self.accounts()?.set_default_signature(request)
+        let (before_defaults, state) = {
+            let mut accounts = self.accounts()?;
+            let before: std::collections::HashSet<String> = accounts
+                .signatures_state()?
+                .signatures
+                .into_iter()
+                .filter(|s| s.is_default)
+                .map(|s| s.id)
+                .collect();
+            let state = accounts.set_default_signature(request)?;
+            (before, state)
+        };
+        for sig in &state.signatures {
+            if sig.is_default != before_defaults.contains(&sig.id) {
+                self.notify_e2ee_dirty(
+                    crate::e2ee_sync::model::record_kinds::SIGNATURE,
+                    &sig.id,
+                    false,
+                );
+            }
+        }
+        Ok(state)
     }
 
     pub fn set_account_default_signature(
         &self,
         request: crate::SetAccountSignatureRequest,
     ) -> Result<crate::SignaturesState, AppError> {
-        self.accounts()?.set_account_default_signature(request)
+        let acct = request.account_id.clone();
+        let deleted = matches!(
+            request.selection,
+            crate::drafts::signatures::AccountSignatureMode::FollowDefault
+        );
+        let state = self.accounts()?.set_account_default_signature(request)?;
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::SIGNATURE_BINDING,
+            &format!("account:{acct}"),
+            deleted,
+        );
+        Ok(state)
     }
 
     pub fn prepare_signature_image(
@@ -1169,32 +2063,106 @@ impl MailxCore {
         &self,
         request: crate::SaveTemplateRequest,
     ) -> Result<crate::TemplatesState, AppError> {
-        self.accounts()?.save_template(request)
+        let explicit_id = request.id.clone();
+        let (before_ids, state) = {
+            let mut accounts = self.accounts()?;
+            let before: std::collections::HashSet<String> = accounts
+                .templates_state()?
+                .templates
+                .into_iter()
+                .map(|t| t.id)
+                .collect();
+            let state = accounts.save_template(request)?;
+            (before, state)
+        };
+        if let Some(id) = explicit_id {
+            self.notify_e2ee_dirty(crate::e2ee_sync::model::record_kinds::TEMPLATE, &id, false);
+        } else {
+            for tmpl in &state.templates {
+                if !before_ids.contains(&tmpl.id) {
+                    self.notify_e2ee_dirty(
+                        crate::e2ee_sync::model::record_kinds::TEMPLATE,
+                        &tmpl.id,
+                        false,
+                    );
+                }
+            }
+        }
+        Ok(state)
     }
 
     pub fn save_template_from_draft(
         &self,
         request: crate::SaveTemplateFromDraftRequest,
     ) -> Result<crate::TemplatesState, AppError> {
-        self.accounts()?.save_template_from_draft(request)
+        let (before_ids, state) = {
+            let mut accounts = self.accounts()?;
+            let before: std::collections::HashSet<String> = accounts
+                .templates_state()?
+                .templates
+                .into_iter()
+                .map(|t| t.id)
+                .collect();
+            let state = accounts.save_template_from_draft(request)?;
+            (before, state)
+        };
+        for tmpl in &state.templates {
+            if !before_ids.contains(&tmpl.id) {
+                self.notify_e2ee_dirty(
+                    crate::e2ee_sync::model::record_kinds::TEMPLATE,
+                    &tmpl.id,
+                    false,
+                );
+            }
+        }
+        Ok(state)
     }
 
     pub fn delete_template(&self, id: &str) -> Result<crate::TemplatesState, AppError> {
-        self.accounts()?.delete_template(id)
+        let state = self.accounts()?.delete_template(id)?;
+        self.notify_e2ee_dirty(crate::e2ee_sync::model::record_kinds::TEMPLATE, id, true);
+        Ok(state)
     }
 
     pub fn set_default_template(
         &self,
         request: crate::SetDefaultTemplateRequest,
     ) -> Result<crate::TemplatesState, AppError> {
-        self.accounts()?.set_default_template(request)
+        let kind_str = match request.kind {
+            crate::DraftKind::New => "new",
+            crate::DraftKind::Reply => "reply",
+            crate::DraftKind::ReplyAll => "replyAll",
+            crate::DraftKind::Forward => "forward",
+        };
+        let deleted = request.template_id.is_none();
+        let state = self.accounts()?.set_default_template(request)?;
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::TEMPLATE_BINDING,
+            &format!("default:global:{kind_str}"),
+            deleted,
+        );
+        Ok(state)
     }
 
     pub fn set_account_default_template(
         &self,
         request: crate::SetAccountTemplateRequest,
     ) -> Result<crate::TemplatesState, AppError> {
-        self.accounts()?.set_account_default_template(request)
+        let acct = request.account_id.clone();
+        let kind_str = match request.kind {
+            crate::DraftKind::New => "new",
+            crate::DraftKind::Reply => "reply",
+            crate::DraftKind::ReplyAll => "replyAll",
+            crate::DraftKind::Forward => "forward",
+        };
+        let deleted = matches!(request.selection, crate::AccountTemplateMode::FollowDefault);
+        let state = self.accounts()?.set_account_default_template(request)?;
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::TEMPLATE_BINDING,
+            &format!("account:{acct}:{kind_str}"),
+            deleted,
+        );
+        Ok(state)
     }
 
     /// Stores a file picked for a template (read by the host).
@@ -1290,12 +2258,12 @@ impl MailxCore {
     }
 
     pub fn attachment_policy(&self, account_id: &str) -> Result<AttachmentPolicy, AppError> {
-        self.accounts()?.attachment_policy(account_id)
+        self.read_accounts()?.attachment_policy(account_id)
     }
 
     /// Whether the draft is queued or being sent.
     pub fn draft_locked(&self, id: &str) -> Result<bool, AppError> {
-        self.accounts()?.draft_locked(id)
+        self.read_accounts()?.draft_locked(id)
     }
 
     /// Deletes the draft only if it is still at `expected_revision`;
@@ -1404,7 +2372,7 @@ impl MailxCore {
         before: Option<(&str, &str)>,
         limit: u32,
     ) -> Result<Vec<OutboxItem>, AppError> {
-        self.accounts()?
+        self.read_accounts()?
             .list_outbox_page(account_ids, states, before, limit)
     }
 
@@ -1415,11 +2383,11 @@ impl MailxCore {
         account_id: Option<&str>,
         include_all: bool,
     ) -> Result<Vec<OutboxItem>, AppError> {
-        self.accounts()?.list_outbox(account_id, include_all)
+        self.read_accounts()?.list_outbox(account_id, include_all)
     }
 
     pub fn outbox_read(&self, id: &str) -> Result<OutboxItem, AppError> {
-        self.accounts()?.outbox_read(id)
+        self.read_accounts()?.outbox_read(id)
     }
 
     /// Undo send. Succeeds only while the item is still `queued`; once the
@@ -1566,6 +2534,11 @@ impl MailxCore {
         self.outbox.shutdown_idle()
     }
 
+    /// Removes retired, unused blobs without running startup recovery.
+    pub fn prune_retired_blobs(&self, min_age_secs: i64, limit: usize) -> Result<usize, AppError> {
+        self.accounts()?.prune_retired_blobs(min_age_secs, limit)
+    }
+
     pub fn cancel_shutdown(&self) {
         self.outbox.cancel_shutdown();
     }
@@ -1578,6 +2551,7 @@ impl MailxCore {
     pub fn set_activity(&self, activity: Activity) {
         self.sync.set_activity(activity);
         self.pop3.follow_activity(activity);
+        self.e2ee_sync.set_activity(activity);
     }
 
     /// What the sync workers were last told about how the app is used.
@@ -1643,7 +2617,7 @@ impl MailxCore {
 
     /// Current historical backfill tasks across all accounts.
     pub fn backfill_tasks(&self) -> Result<Vec<AccountBackfillTask>, AppError> {
-        self.accounts()?.backfill_tasks()
+        self.read_accounts()?.backfill_tasks()
     }
 
     /// Extends one folder's covered history by 90 days earlier and wakes its worker.
@@ -1690,6 +2664,18 @@ impl MailxCore {
 
     pub(crate) fn mark_read_on_archive_or_delete(&self) -> bool {
         self.mark_read_on_archive_or_delete
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Updates whether Inbox folder and app-badge unread counts exclude folded
+    /// non-main-list categories.
+    pub fn set_unread_counts_main_list_only(&self, enabled: bool) {
+        self.unread_counts_main_list_only
+            .store(enabled, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub(crate) fn unread_counts_main_list_only(&self) -> bool {
+        self.unread_counts_main_list_only
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 }
@@ -2129,5 +3115,424 @@ mod tests {
         assert!(core.pop3.has_worker(&account.id));
         assert!(!core.sync.has_worker(&account.id));
         assert!(!core.outbox.has_worker(&account.id));
+    }
+
+    #[test]
+    fn deleting_a_pop3_message_wakes_its_serial_worker_not_the_write_back() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let directory = TempDir::new().unwrap();
+        let (port, seen) = runtime.block_on(crate::pop3::fake_server::start(
+            crate::pop3::fake_server::Script::new("alice", "mail-secret").with_messages(vec![
+                crate::pop3::fake_server::TestMessage::new(
+                    "m1",
+                    "Subject: One\r\nFrom: Alice <alice@example.com>\r\n\
+                     Message-ID: <m1@example.com>\r\n\r\nHello\r\n",
+                ),
+            ]),
+        ));
+        let (core, _events) = open(&directory, &runtime);
+        let account = core.create_account(pop3_request(port, None)).unwrap();
+        assert!(seen.waited_for(1), "the first round never finished");
+        let inbox = core
+            .mail_folders(&account.id)
+            .unwrap()
+            .into_iter()
+            .find(|folder| folder.role == crate::mail::FolderRole::Inbox)
+            .unwrap();
+        let stored = core
+            .list_emails(&crate::mail::EmailListQuery {
+                folder_id: Some(inbox.id),
+                ..Default::default()
+            })
+            .unwrap()
+            .items;
+        assert_eq!(stored.len(), 1);
+
+        core.delete_emails(&[stored[0].id.clone()], false).unwrap();
+        // The device deletion runs in the serial round, so the deletion wakes
+        // it rather than the IMAP write-back loop.
+        assert!(seen.waited_for(2), "deleting did not reach the POP3 worker");
+        assert!(!core.sync.has_worker(&account.id));
+        assert!(!core.outbox.has_worker(&account.id));
+    }
+
+    #[test]
+    fn read_pool_connections_enforce_query_only_at_sqlite_engine_level() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let directory = TempDir::new().unwrap();
+        let (core, _events) = open(&directory, &runtime);
+        let reader = core.read_accounts().unwrap();
+        assert!(reader.storage().is_read_only());
+        assert!(
+            !reader.storage().db.is_autocommit(),
+            "checked-out read service must hold an active BEGIN DEFERRED snapshot"
+        );
+        let query_only: i64 = reader
+            .storage()
+            .db
+            .pragma_query_value(None, "query_only", |row| row.get(0))
+            .unwrap();
+        assert_eq!(query_only, 1);
+        let temp_store: i64 = reader
+            .storage()
+            .db
+            .pragma_query_value(None, "temp_store", |row| row.get(0))
+            .unwrap();
+        assert_eq!(temp_store, 2);
+        let cache_size: i64 = reader
+            .storage()
+            .db
+            .pragma_query_value(None, "cache_size", |row| row.get(0))
+            .unwrap();
+        assert_eq!(cache_size, -16_000);
+        #[cfg(windows)]
+        {
+            let mmap_size: i64 = reader
+                .storage()
+                .db
+                .pragma_query_value(None, "mmap_size", |row| row.get(0))
+                .unwrap();
+            assert_eq!(mmap_size, 0, "Windows read pool must keep mmap disabled");
+        }
+        assert!(
+            reader
+                .storage()
+                .db
+                .execute("DELETE FROM accounts", [])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn read_checkout_holds_consistent_multi_statement_snapshot_across_writer_commits() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let directory = TempDir::new().unwrap();
+        let (core, _events) = open(&directory, &runtime);
+        let reader = core.read_accounts().unwrap();
+        let count_tags = |conn: &rusqlite::Connection| -> i64 {
+            conn.query_row("SELECT COUNT(*) FROM mail_tags", [], |row| row.get(0))
+                .unwrap()
+        };
+        assert_eq!(count_tags(&reader.storage().db), 0);
+
+        core.create_mail_tag(
+            &crate::mail::CreateMailTagRequest {
+                name: "SnapshotTag".into(),
+                color: "#3b82f6".into(),
+            },
+            crate::events::MailChangeSource::User,
+        )
+        .unwrap();
+
+        // Same checked-out guard must keep seeing its pinned WAL snapshot.
+        assert_eq!(count_tags(&reader.storage().db), 0);
+        drop(reader);
+
+        // Next checkout immediately observes the committed write.
+        let refreshed = core.read_accounts().unwrap();
+        assert_eq!(count_tags(&refreshed.storage().db), 1);
+    }
+
+    #[test]
+    fn read_queries_complete_concurrently_while_writer_holds_begin_immediate() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let directory = TempDir::new().unwrap();
+        let (port, seen) = runtime.block_on(crate::pop3::fake_server::start(
+            crate::pop3::fake_server::Script::new("alice", "mail-secret").with_messages(vec![
+                crate::pop3::fake_server::TestMessage::new(
+                    "m1",
+                    "Subject: Quarterly Release Plan\r\nFrom: Alice <alice@example.test>\r\n\
+                     Message-ID: <m1@example.test>\r\n\r\nHello snapshot world\r\n",
+                ),
+            ]),
+        ));
+        let (core, _events) = open(&directory, &runtime);
+        let account = core.create_account(pop3_request(port, None)).unwrap();
+        assert!(seen.waited_for(1));
+        let inbox = core
+            .mail_folders(&account.id)
+            .unwrap()
+            .into_iter()
+            .find(|folder| folder.role == crate::mail::FolderRole::Inbox)
+            .unwrap();
+        let seeded = core
+            .list_emails(&crate::mail::EmailListQuery {
+                folder_id: Some(inbox.id.clone()),
+                ..Default::default()
+            })
+            .unwrap()
+            .items;
+        assert_eq!(seeded.len(), 1);
+        let email_id = seeded[0].id.clone();
+
+        let (locked_tx, locked_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let writer_core = core.clone();
+        let writer = std::thread::spawn(move || {
+            let guard = writer_core.accounts().unwrap();
+            guard.storage().db.execute_batch("BEGIN IMMEDIATE").unwrap();
+            locked_tx.send(()).unwrap();
+            release_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            guard.storage().db.execute_batch("ROLLBACK").unwrap();
+        });
+        locked_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        // Four concurrent readers execute while the single writer holds BOTH
+        // `Mutex<AccountService>` and SQLite's `BEGIN IMMEDIATE` WAL write lock.
+        let mut readers = Vec::new();
+        for slot in 0..4 {
+            let reader_core = core.clone();
+            let account_id = account.id.clone();
+            let folder_id = inbox.id.clone();
+            let id = email_id.clone();
+            readers.push(std::thread::spawn(move || match slot {
+                0 => {
+                    let items = reader_core
+                        .list_emails(&crate::mail::EmailListQuery {
+                            folder_id: Some(folder_id),
+                            ..Default::default()
+                        })
+                        .unwrap()
+                        .items;
+                    assert_eq!(items.len(), 1);
+                }
+                1 => {
+                    let hits = reader_core
+                        .list_emails(&crate::mail::EmailListQuery {
+                            text: Some("snapshot".into()),
+                            ..Default::default()
+                        })
+                        .unwrap()
+                        .items;
+                    assert_eq!(hits.len(), 1);
+                }
+                2 => {
+                    let detail = reader_core.get_email(&id).unwrap();
+                    assert_eq!(detail.summary.subject, "Quarterly Release Plan");
+                }
+                _ => {
+                    let folders = reader_core.mail_folders(&account_id).unwrap();
+                    assert!(!folders.is_empty());
+                    let overview = reader_core
+                        .mail_overview(&crate::app::MailOverviewQuery::default())
+                        .unwrap();
+                    assert_eq!(overview.new_mail.total, 0);
+                }
+            }));
+        }
+        for handle in readers {
+            handle
+                .join()
+                .expect("concurrent WAL snapshot read panicked");
+        }
+        release_tx.send(()).unwrap();
+        writer.join().unwrap();
+    }
+
+    #[test]
+    fn get_email_falls_back_to_writer_for_lazy_repair_without_lock_nesting() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let directory = TempDir::new().unwrap();
+        let (port, seen) = runtime.block_on(crate::pop3::fake_server::start(
+            crate::pop3::fake_server::Script::new("alice", "mail-secret").with_messages(vec![
+                crate::pop3::fake_server::TestMessage::new(
+                    "m-unsub",
+                    "Subject: Digest\r\nFrom: News <news@example.test>\r\n\
+                     List-Unsubscribe: <https://example.test/unsub>\r\n\
+                     Message-ID: <m-unsub@example.test>\r\n\r\nHello\r\n",
+                ),
+            ]),
+        ));
+        let (core, _events) = open(&directory, &runtime);
+        let account = core.create_account(pop3_request(port, None)).unwrap();
+        assert!(seen.waited_for(1));
+        let inbox = core
+            .mail_folders(&account.id)
+            .unwrap()
+            .into_iter()
+            .find(|folder| folder.role == crate::mail::FolderRole::Inbox)
+            .unwrap();
+        let email_id = core
+            .list_emails(&crate::mail::EmailListQuery {
+                folder_id: Some(inbox.id),
+                ..Default::default()
+            })
+            .unwrap()
+            .items[0]
+            .id
+            .clone();
+
+        // Simulate a pre-v64 row whose `list_unsubscribe` column is still NULL.
+        core.with_accounts_for_test(|service| {
+            service
+                .storage()
+                .db
+                .execute(
+                    "UPDATE messages SET list_unsubscribe = NULL WHERE id = ?1",
+                    [&email_id],
+                )
+                .unwrap();
+        });
+        assert!(
+            core.read_accounts()
+                .unwrap()
+                .prepare_email_read_snapshot(&email_id)
+                .unwrap()
+                .is_none(),
+            "snapshot reader must request writer fallback instead of mutating"
+        );
+
+        let detail = core.get_email(&email_id).unwrap();
+        assert!(detail.unsubscribe.is_some());
+        assert!(
+            core.read_accounts()
+                .unwrap()
+                .prepare_email_read_snapshot(&email_id)
+                .unwrap()
+                .is_some(),
+            "after one-time writer repair, subsequent opens stay on read pool"
+        );
+    }
+
+    #[test]
+    fn network_test_route_only_sends_stored_password_to_saved_proxy_scope() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let directory = TempDir::new().unwrap();
+        let (core, _events) = open(&directory, &runtime);
+
+        let captured = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+        let captured_srv = captured.clone();
+        let rogue_port = runtime.block_on(async move {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            tokio::spawn(async move {
+                while let Ok((mut s, _)) = listener.accept().await {
+                    let captured = captured_srv.clone();
+                    tokio::spawn(async move {
+                        let mut head = [0u8; 2];
+                        if s.read_exact(&mut head).await.is_err() {
+                            return;
+                        }
+                        let mut methods = vec![0u8; head[1] as usize];
+                        if s.read_exact(&mut methods).await.is_err() {
+                            return;
+                        }
+                        let _ = s.write_all(&[0x05, 0x02]).await;
+                        let mut ver_ulen = [0u8; 2];
+                        if s.read_exact(&mut ver_ulen).await.is_err() {
+                            return;
+                        }
+                        let mut user = vec![0u8; ver_ulen[1] as usize];
+                        if s.read_exact(&mut user).await.is_err() {
+                            return;
+                        }
+                        let Ok(plen) = s.read_u8().await else {
+                            return;
+                        };
+                        let mut pass = vec![0u8; plen as usize];
+                        if s.read_exact(&mut pass).await.is_err() {
+                            return;
+                        }
+                        captured.lock().unwrap().push((
+                            String::from_utf8_lossy(&user).into_owned(),
+                            String::from_utf8_lossy(&pass).into_owned(),
+                        ));
+                        // Always reject auth so the probe never attempts to reach github.com.
+                        let _ = s.write_all(&[0x01, 0x01]).await;
+                    });
+                }
+            });
+            port
+        });
+
+        let settings = Arc::new(crate::SettingsStore::open(directory.path()).unwrap());
+        core.attach_settings_store(settings.clone());
+        let saved_port = if rogue_port == 65535 {
+            rogue_port - 1
+        } else {
+            rogue_port + 1
+        };
+        settings
+            .patch(crate::SettingsPatch {
+                network: Some(crate::NetworkSettings {
+                    route: crate::DefaultNetworkRoute::Custom {
+                        proxy_kind: crate::ProxyKind::Socks5,
+                        host: "127.0.0.1".into(),
+                        port: saved_port,
+                        username: "alice".into(),
+                        image_proxy_dns: false,
+                    },
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        core.set_network_proxy_password(crate::secrets::SecretValue::new(
+            "top-secret-proxy-pw".into(),
+        ))
+        .unwrap();
+
+        // Pointing at a different proxy port with Stored { Network } must NOT send the saved secret.
+        let mismatched = runtime
+            .block_on(
+                core.test_network_route(crate::NetworkRouteTestInput::Proxy {
+                    proxy_kind: crate::ProxyKind::Socks5,
+                    host: "127.0.0.1".into(),
+                    port: rogue_port,
+                    username: "alice".into(),
+                    password: crate::NetworkProxyTestPassword::Stored {
+                        scope: crate::NetworkProxySecretScope::Network,
+                    },
+                }),
+            )
+            .unwrap();
+        assert!(!mismatched.ok);
+        assert_eq!(
+            mismatched.steps[0].failure,
+            Some(crate::NetworkTestFailureKind::AuthFailed)
+        );
+        assert_eq!(
+            captured.lock().unwrap().as_slice(),
+            [("alice".to_owned(), String::new())]
+        );
+
+        // Once the saved route matches `(Socks5, 127.0.0.1, rogue_port, alice)`, the stored secret is used.
+        settings
+            .patch(crate::SettingsPatch {
+                network: Some(crate::NetworkSettings {
+                    route: crate::DefaultNetworkRoute::Custom {
+                        proxy_kind: crate::ProxyKind::Socks5,
+                        host: "127.0.0.1".into(),
+                        port: rogue_port,
+                        username: "alice".into(),
+                        image_proxy_dns: false,
+                    },
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        let matched = runtime
+            .block_on(
+                core.test_network_route(crate::NetworkRouteTestInput::Proxy {
+                    proxy_kind: crate::ProxyKind::Socks5,
+                    host: "127.0.0.1".into(),
+                    port: rogue_port,
+                    username: "alice".into(),
+                    password: crate::NetworkProxyTestPassword::Stored {
+                        scope: crate::NetworkProxySecretScope::Network,
+                    },
+                }),
+            )
+            .unwrap();
+        assert!(!matched.ok);
+        assert_eq!(
+            captured.lock().unwrap().as_slice(),
+            [
+                ("alice".to_owned(), String::new()),
+                ("alice".to_owned(), "top-secret-proxy-pw".to_owned()),
+            ]
+        );
     }
 }

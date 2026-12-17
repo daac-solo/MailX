@@ -883,3 +883,214 @@ async fn mark_read_on_archive_or_delete_setting_marks_read_without_double_decrem
     assert!(!message_is_read(&f.db, &f.ids[2]));
     assert!(!message_is_read(&f.db, "m-in-trash"));
 }
+
+#[tokio::test]
+async fn inbox_category_mark_read_and_archive_respect_focused_only_and_undo() {
+    let f = fixture();
+    // f.ids has 3 unread inbox messages. Make [0] notifications (folded), [1] notifications (priority passthrough), [2] newsletters (folded).
+    f.db.execute(
+        "UPDATE messages SET detected_category = 'notifications', from_address = 'notif@example.test' WHERE id = ?1",
+        [&f.ids[0]],
+    )
+    .unwrap();
+    f.db.execute(
+        "UPDATE messages SET detected_category = 'notifications', from_address = 'vip-notif@example.test' WHERE id = ?1",
+        [&f.ids[1]],
+    )
+    .unwrap();
+    f.db.execute(
+        "UPDATE messages SET detected_category = 'newsletters', from_address = 'news@example.test' WHERE id = ?1",
+        [&f.ids[2]],
+    )
+    .unwrap();
+    f.core
+        .set_sender_rule(
+            "vip-notif@example.test",
+            crate::SenderRuleState {
+                is_priority: true,
+                is_blocked: false,
+                category_override: None,
+                show_in_main_list: false,
+            },
+        )
+        .unwrap();
+
+    // Mark read with focused_only = true touches only the folded notification [0], leaving priority [1] unread.
+    let marked_folded = f
+        .core
+        .mark_scope_read(crate::MarkReadScope::InboxCategory {
+            category: crate::MailCategory::Notifications,
+            account_id: None,
+            focused_only: true,
+        })
+        .unwrap();
+    assert_eq!(marked_folded.changed_count, 1);
+    assert!(message_is_read(&f.db, &f.ids[0]));
+    assert!(!message_is_read(&f.db, &f.ids[1]));
+    assert!(!message_is_read(&f.db, &f.ids[2]));
+
+    // Mark read with focused_only = false also marks priority notification [1] read.
+    let marked_all = f
+        .core
+        .mark_scope_read(crate::MarkReadScope::InboxCategory {
+            category: crate::MailCategory::Notifications,
+            account_id: None,
+            focused_only: false,
+        })
+        .unwrap();
+    assert_eq!(marked_all.changed_count, 1);
+    assert!(message_is_read(&f.db, &f.ids[1]));
+
+    // Archive with focused_only = true archives only folded [0] and supports undo.
+    let archived_folded = f
+        .core
+        .archive_inbox_category(
+            crate::ArchiveInboxCategoryRequest {
+                category: crate::MailCategory::Notifications,
+                account_id: None,
+                account_ids: None,
+                focused_only: true,
+            },
+            MailChangeSource::User,
+        )
+        .unwrap();
+    assert_eq!(archived_folded.changed_count, 1);
+    let token = archived_folded.undo_token.expect("undo token");
+    let archived_count: i64 =
+        f.db.query_row("SELECT COUNT(*) FROM message_archives", [], |r| r.get(0))
+            .unwrap();
+    assert_eq!(archived_count, 1);
+
+    f.core.undo_archive(&token).unwrap();
+    let after_undo: i64 =
+        f.db.query_row("SELECT COUNT(*) FROM message_archives", [], |r| r.get(0))
+            .unwrap();
+    assert_eq!(after_undo, 0);
+
+    // Archive with focused_only = false archives both [0] and [1], leaving newsletters [2] untouched.
+    let archived_all = f
+        .core
+        .archive_inbox_category(
+            crate::ArchiveInboxCategoryRequest {
+                category: crate::MailCategory::Notifications,
+                account_id: None,
+                account_ids: None,
+                focused_only: false,
+            },
+            MailChangeSource::User,
+        )
+        .unwrap();
+    assert_eq!(archived_all.changed_count, 2);
+}
+
+#[tokio::test]
+async fn profile_bulk_actions_preserve_mail_in_other_accounts() {
+    let f = fixture();
+    let other = f
+        .core
+        .accounts()
+        .unwrap()
+        .body_fixture_seed(&[42])
+        .unwrap()
+        .remove(0);
+    let account_id = f.core.get_email(&f.ids[0]).unwrap().summary.account_id;
+    let only_first = vec![account_id];
+    let inbox = crate::MarkReadScope::UnifiedRole {
+        role: crate::mail::FolderRole::Inbox,
+    };
+
+    f.db.execute(
+        "UPDATE messages SET detected_category = 'notifications', message_id_header = 'shared@example.test'
+         WHERE id IN (?1, ?2)",
+        rusqlite::params![f.ids[0], other.message_id],
+    ).unwrap();
+    assert_eq!(
+        f.core
+            .mark_scope_read_for_accounts(inbox.clone(), Some(&[]))
+            .unwrap()
+            .changed_count,
+        0
+    );
+    assert_eq!(
+        f.core
+            .mark_scope_read_for_accounts(inbox, Some(&only_first))
+            .unwrap()
+            .changed_count,
+        3
+    );
+    assert!(!message_is_read(&f.db, &other.message_id));
+    assert_eq!(
+        f.core
+            .mark_scope_read_for_accounts(
+                crate::MarkReadScope::Account {
+                    account_id: other.account_id.clone()
+                },
+                Some(&only_first),
+            )
+            .unwrap()
+            .changed_count,
+        0
+    );
+
+    let tag = f
+        .core
+        .create_mail_tag(
+            &crate::mail::CreateMailTagRequest {
+                name: "Follow up".into(),
+                color: "#3b82f6".into(),
+            },
+            MailChangeSource::User,
+        )
+        .unwrap();
+    f.core
+        .set_email_tags(
+            &crate::mail::SetEmailTagsRequest {
+                email_ids: vec![f.ids[0].clone(), other.message_id.clone()],
+                add_tag_ids: vec![tag.id],
+                remove_tag_ids: vec![],
+            },
+            false,
+            MailChangeSource::User,
+        )
+        .unwrap();
+    let count = |account_ids| {
+        let tags = f.core.list_mail_tags_for_accounts(account_ids).unwrap();
+        (tags[0].total_count, tags[0].unread_count)
+    };
+    assert_eq!(count(None), (2, 1));
+    assert_eq!(count(Some(only_first.as_slice())), (1, 0));
+    assert_eq!(count(Some(&[])), (0, 0));
+
+    let archive = |account_id, account_ids| {
+        f.core
+            .archive_inbox_category(
+                crate::ArchiveInboxCategoryRequest {
+                    category: crate::MailCategory::Notifications,
+                    account_id,
+                    account_ids: Some(account_ids),
+                    focused_only: false,
+                },
+                MailChangeSource::User,
+            )
+            .unwrap()
+    };
+    assert_eq!(archive(None, vec![]).changed_count, 0);
+    assert_eq!(
+        archive(Some(other.account_id.clone()), only_first.clone()).changed_count,
+        0
+    );
+    let outcome = archive(None, only_first.clone());
+    assert_eq!(outcome.changed_count, 1);
+    assert!(archived(&f, 0));
+    let archived_accounts: Vec<String> =
+        f.db.prepare("SELECT account_id FROM message_archives")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+    assert_eq!(archived_accounts, only_first);
+    f.core.undo_archive(&outcome.undo_token.unwrap()).unwrap();
+    assert!(!archived(&f, 0));
+    assert!(!message_is_read(&f.db, &other.message_id));
+}

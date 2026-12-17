@@ -4,25 +4,30 @@
 //! account configuration, IMAP sync and IDLE, cached message reading and search,
 //! flag writes, deletion, local archiving, drafts, attachments and the SMTP send queue.
 //! The transport-independent tool layer exposes authorized operations to local MCP;
-//! AI provider connections are configured here; no mail goes to a model yet, and
-//! the server host is not implemented.
+//! AI provider connections are configured here; no mail goes to a model yet. The
+//! self-hosted server host lives outside this crate and assembles one core per tenant.
 
 pub mod accounts;
 pub mod ai;
 mod app;
 pub mod assistant;
 pub mod auth;
+#[cfg(feature = "test-support")]
+pub mod bench_support;
 pub mod diagnostics;
 pub mod drafts;
+pub mod e2ee_sync;
 pub mod error;
 pub mod events;
 mod ews;
 pub mod fonts;
+mod graph;
 pub mod identities;
 mod imap;
 pub mod localization;
 pub mod mail;
 mod net;
+pub mod openpgp;
 mod pop3;
 mod providers;
 pub mod secrets;
@@ -39,36 +44,37 @@ pub use accounts::AccountService;
 pub use accounts::backend::{BackendCapabilities, MailBackend, OwnershipMode};
 pub use accounts::types::*;
 pub use ai::{
-    AiCatalog, AiCatalogProvider, AiConnection, AiModel, AiModelRef, AiModelSource, AiModelTarget,
-    AiProtocol, AiProviderIcon, AiSettings, AiTestResult, ModelThinking, ThinkingCapabilities,
-    ThinkingLevel,
+    AiCatalog, AiCatalogProvider, AiConnection, AiModel, AiModelConfig, AiModelRef, AiModelSource,
+    AiModelTarget, AiProtocol, AiProviderIcon, AiSettings, AiTestResult, AiThinkingOverride,
+    ModelThinking, ThinkingCapabilities, ThinkingLevel,
 };
 pub use app::triage::{TriageCategory, filter_for_notification};
 pub use app::{
-    AccountConnectionVerification, AccountMailCount, Activity, AiConnectionState, AiService,
-    AiState, ArchiveOutcome, AttachmentFile, AttachmentInfo, AvatarImage, AvatarKind,
+    AccountConnectionVerification, AccountMailCount, Activity, AiConnectionState, AiHeaderInput,
+    AiService, AiState, ArchiveOutcome, AttachmentFile, AttachmentInfo, AvatarImage, AvatarKind,
     BeginOAuthAccount, BeginOAuthReauthorization, BodyBinding, BodyDocument, BodyLinks,
     CancelConnectionVerification, CancelDraftVerification, CodeCandidate, ConfirmOAuthMailbox,
     ConnectionVerificationCode, ConnectionVerificationStage, ConnectionVerificationStatus,
     CreateOAuthAccount, DayActivity, DraftBodyBinding, DraftConnectionVerification,
     EmailFlagResult, FlagBatchItem, FlagBatchItemOutcome, FlagBatchOutcome, FlagChange,
-    MailOverview, MailOverviewQuery, MailxCore, MessageFlag, NewMailOverview,
-    OAuthBrowserAuthorization, OAuthDeviceAuthorization, OAuthSessionHandle, OAuthSessionRequest,
-    OAuthSignInResult, OverviewActivity, OverviewCode, OverviewContact, OverviewSender,
-    ProtocolVerification, RecentAttachment, RemoteImageStatus, SaveAiConnection, SavedAiConnection,
-    SnoozeOutcome, TodayActivity, TranslationCacheStats, TranslationInfo, TranslationKeyState,
-    TranslationProxyPasswordState, TranslationStatus, TranslationTest, VerificationCodeCleanup,
-    VerificationCodeCopyOutcome, VerificationCodeState, VerificationCodeStatus,
-    VerifyAccountConnection, VerifyDraftConnection, VerifyIdentitySmtp,
+    LocalFolderExportPlan, MAX_IMPORT_FILES, MailOverview, MailOverviewQuery, MailxCore,
+    MessageFlag, NetworkProxyPasswordState, NewMailOverview, OAuthBrowserAuthorization,
+    OAuthDeviceAuthorization, OAuthSessionHandle, OAuthSessionRequest, OAuthSignInResult,
+    OpenPgpBodyBinding, OverviewActivity, OverviewCode, OverviewContact, OverviewSender,
+    ProtocolVerification, RecentAttachment, RemoteImageStatus, RemoveAiModel, SaveAiConnection,
+    SaveAiModel, SavedAiConnection, SnoozeOutcome, TodayActivity, TranslationCacheStats,
+    TranslationInfo, TranslationKeyState, TranslationProxyPasswordState, TranslationStatus,
+    TranslationTest, VerificationCodeCleanup, VerificationCodeCopyOutcome, VerificationCodeState,
+    VerificationCodeStatus, VerifyAccountConnection, VerifyDraftConnection, VerifyIdentitySmtp,
 };
 pub use app::{DiscoverEwsSettings, EwsDiscoveryStatus, EwsSettingsDiscovery};
 pub use assistant::{
-    Assistant, AssistantEvent, AssistantEventKind, CachedEmailActionItems, CachedEmailSummary,
-    ChatContext, ComposeAssistState, ComposeTask, ConfirmAction, ConfirmAttachment,
-    ConfirmDraftChange, ConfirmWarning, ConfirmationDetails, ConfirmationRequest, FinishedReason,
-    FlagRestore, Occasion, OrganizeChange, PendingConfirmation, RewriteStyle, RunKind, RunKindTag,
-    RunReasoning, RunSnapshot, RunState, StartRun, ToolActivity, ToolActivitySummary, ToolStatus,
-    ToolUndo,
+    Assistant, AssistantEvent, AssistantEventKind, AssistantPurpose, CachedEmailActionItems,
+    CachedEmailSummary, ChatContext, ComposeAssistState, ComposeTask, ConfirmAction,
+    ConfirmAttachment, ConfirmDraftChange, ConfirmWarning, ConfirmationDetails,
+    ConfirmationRequest, FinishedReason, FlagRestore, Occasion, OrganizeChange,
+    PendingConfirmation, RewriteStyle, RunKind, RunKindTag, RunReasoning, RunSnapshot, RunState,
+    StartRun, TagRestore, ToolActivity, ToolActivitySummary, ToolStatus, ToolUndo,
 };
 pub use assistant::{
     ChatTurn, ChatTurnConfirmation, ChatTurnReasoning, ChatTurnTool, ConfirmOutcome,
@@ -79,6 +85,7 @@ pub use drafts::attachments::{
     AddAttachmentRequest, AttachmentOrigin, AttachmentPolicy, DraftAttachmentSummary, InlineImage,
     RemoveAttachmentRequest,
 };
+pub use drafts::mailto::{MailtoPrefill, parse_mailto_url};
 pub use drafts::signatures::{
     AccountSignatureDefault, AccountSignatureMode, ApplyDraftSignatureRequest,
     DraftSignatureSelection, MAX_SIGNATURE_HTML_BYTES, MAX_SIGNATURE_IMAGE_BYTES,
@@ -99,11 +106,22 @@ pub use drafts::templates::{
 };
 pub use drafts::types::*;
 pub use drafts::variables::TemplateVariable;
+pub use e2ee_sync::CloudSyncManager;
+pub use e2ee_sync::backup::MAX_BACKUP_FILE_BYTES;
+pub use e2ee_sync::model::{
+    E2eeBackendConfigInput, E2eeBackendKind, E2eeBackendSummary, E2eeBackupExportRequest,
+    E2eeBackupImportOutcome, E2eeBackupImportRequest, E2eeBackupPreviewRequest,
+    E2eeChangePassphraseRequest, E2eeConnectionTestInput, E2eeConnectionTestResult,
+    E2eeDocumentSource, E2eeMergePreview, E2eeMergeStrategy, E2eePickedBackup, E2eeRecoveryKey,
+    E2eeRecoveryKeyRequest, E2eeResetPassphraseRequest, E2eeSetupOrUnlockOutcome,
+    E2eeSetupOrUnlockRequest, E2eeSyncCategories, E2eeSyncChanged, E2eeSyncConfigInput,
+    E2eeSyncPhase, E2eeSyncStatus,
+};
 pub use error::{ApiFailure, ApiResult, ApiSuccess, AppError, ErrorCode};
 pub use events::{
-    CoreEvent, EmailPreviewItem, EmailPreviews, EventSink, Events, MailChangeSource,
-    MailStateChangeKind, MailStateChanged, NewMail, NewMailMessage, SentCopiesChanged, SnoozeDue,
-    SnoozeDueItem,
+    BodyDownloadProgress, CoreEvent, EmailPreviewItem, EmailPreviews, EventSink, Events,
+    MailChangeSource, MailStateChangeKind, MailStateChanged, NewMail, NewMailMessage,
+    SentCopiesChanged, SnoozeDue, SnoozeDueItem,
 };
 pub use fonts::SystemFont;
 pub use identities::{
@@ -119,18 +137,45 @@ pub use mail::fog_category::FogCategory;
 pub use mail::*;
 pub use net::certificate::{CertificateDetails, CertificateProblem};
 pub use net::images::ImageFetchError;
+pub use net::install_platform_tls_root_certs;
+pub use net::probe::{
+    DetectedSystemProxy, NetworkProxySecretScope, NetworkProxyTestPassword, NetworkRouteTestInput,
+    NetworkRouteTestResult, NetworkTestFailureKind, NetworkTestStepId, NetworkTestStepResult,
+    NetworkTestStepStatus, PROBE_TARGET_HOST, PROBE_TARGET_PORT,
+};
 pub use net::{OutboundPolicy, connect_outbound_tcp, set_outbound_policy};
+pub use openpgp::{
+    DeleteOpenPgpKeyRequest, ImportOpenPgpKeysRequest, MAX_OPENPGP_IMPORT_BYTES,
+    MAX_OPENPGP_IMPORT_KEYS, OpenPgpExisting, OpenPgpImportCandidate, OpenPgpImportChange,
+    OpenPgpImportOutcome, OpenPgpImportPreview, OpenPgpImportResult, OpenPgpKeyInfo,
+    OpenPgpKeySource, OpenPgpKeyStatus, OpenPgpSenderKey, OpenPgpState, OpenPgpSubkey,
+    OpenPgpUserId, SetOpenPgpSenderKeyRequest,
+};
+pub use openpgp::{
+    ExportOpenPgpSecretKeyRequest, GenerateOpenPgpKeyRequest, LookupOpenPgpKeyRequest,
+    OpenPgpComposeStatus, OpenPgpComposeStatusRequest, OpenPgpDecryptedAttachment,
+    OpenPgpDecryptedMessage, OpenPgpEncryptionKind, OpenPgpGenerateResult, OpenPgpKeyAlgorithm,
+    OpenPgpLookupResult, OpenPgpLookupSource, OpenPgpMessageResult, OpenPgpRecipientKey,
+    OpenPgpRevocationReason, OpenPgpSendOptions, OpenPgpSignatureStatus, RevokeOpenPgpKeyRequest,
+    SetOpenPgpExpiryRequest, SetOpenPgpSenderDefaultsRequest,
+};
+pub use providers::help_url as provider_help_url;
 pub use send::types::*;
 pub use settings::MailTriageSettings;
 pub use settings::{
     ActionItemSettings, AiConsent, AppSettings, AppearanceSettings, AssistantMode,
-    AssistantSendMode, AssistantSettings, AttachmentDisplay, BadgeSettings, CloseBehavior,
-    ComposeOpenMode, ComposeSettings, FontSize, GeneralSettings, LayoutSettings,
-    LayoutSettingsPatch, ListDensity, MailSettings, MailTheme, MailboxLabel, McpSettings,
+    AssistantSendMode, AssistantSettings, AttachmentDisplay, AttachmentPosition, BadgeSettings,
+    CloseBehavior, ComposeOpenMode, ComposeSettings, DefaultNetworkRoute, GeneralSettings,
+    INTERFACE_FONT_SIZE_DEFAULT, INTERFACE_FONT_SIZE_MAX, INTERFACE_FONT_SIZE_MIN, LayoutSettings,
+    LayoutSettingsPatch, ListDensity, MAIL_FONT_SIZE_DEFAULT, MAIL_FONT_SIZE_MAX,
+    MAIL_FONT_SIZE_MIN, MAX_MUTED_SENDERS, MailProfile, MailSettings, MailTheme, MailboxLabel,
+    McpSettings, NETWORK_PROXY_PASSWORD_SECRET, NetworkSettings, NotificationScope,
     NotificationSettings, NotificationSound, NowArrangement, NowSettings, PreviewLines,
-    ReadingMode, RemoteImagePolicy, SecuritySettings, ServiceRoute, SettingsChanged, SettingsPatch,
-    SettingsSnapshot, SettingsStore, StartupView, SwipeAction, SyncWindow, ThemeMode, ThreadOrder,
-    TranslationProviderId, TranslationSettings, WeekStartsOn, mail_body_css,
+    ProfilesSettings, ProfilesSettingsPatch, ReadingMode, RemoteImagePolicy, SecuritySettings,
+    ServiceRoute, SettingsChanged, SettingsPatch, SettingsSnapshot, SettingsStore, StartupView,
+    SwipeAction, SyncWindow, ThemeMode, ThreadExpand, ThreadOrder, TranslationComparisonLayout,
+    TranslationComparisonStyle, TranslationProviderId, TranslationSettings, UpdateSource,
+    WeekStartsOn, mail_body_css,
 };
 pub use startup::StartupStatus;
 pub use sync::backfill::{AccountBackfillTask, BackfillControlAction, BackfillPhase};

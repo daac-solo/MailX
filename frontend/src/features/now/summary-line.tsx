@@ -74,7 +74,7 @@ export function SummaryLine({ client, preset, summary, mode }: { client: MailxCl
             ? <span className="mt-[5px] inline-flex"><AiGeneratedMark at={completedAt} /></span>
             : <AiMark className="mt-[5px]" />)}
           <span className={cn('relative min-w-0', outgoing !== null && 'animate-now-text-in')}>
-            <span aria-hidden>{text}</span>
+            <span aria-hidden className="select-text">{text}</span>
             {sheen && (
               <span
                 aria-hidden
@@ -111,7 +111,14 @@ export function SummaryLine({ client, preset, summary, mode }: { client: MailxCl
           <AiMark />{t('now:aiSummarize')}
         </button>
       )}
-      <AiConsentDialog client={client} service={service} open={asking} onOpenChange={setAsking} onGranted={refresh} />
+      <AiConsentDialog
+        client={client}
+        service={service}
+        open={asking}
+        onOpenChange={setAsking}
+        onGranted={refresh}
+        grant={summary.separateConsent ? () => client.assistantGrantConsent('summary') : undefined}
+      />
     </div>
   )
 }

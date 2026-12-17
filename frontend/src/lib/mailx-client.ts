@@ -2,10 +2,29 @@ import { invoke, isTauri } from '@tauri-apps/api/core'
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
 import type {
   ActionItemExportInput,
+  DeleteOpenPgpKeyRequest,
+  ExportOpenPgpSecretKeyRequest,
+  GenerateOpenPgpKeyRequest,
+  LookupOpenPgpKeyRequest,
+  OpenPgpComposeStatus,
+  OpenPgpComposeStatusRequest,
+  OpenPgpGenerateResult,
+  OpenPgpLookupResult,
+  RevokeOpenPgpKeyRequest,
+  SetOpenPgpExpiryRequest,
+  SetOpenPgpSenderDefaultsRequest,
+  ImportOpenPgpKeysRequest,
+  OpenPgpImportPreview,
+  OpenPgpImportResult,
+  OpenPgpKeySource,
+  OpenPgpMessageResult,
+  OpenPgpState,
+  SetOpenPgpSenderKeyRequest,
   ActionItemStatus,
   AiCatalog,
   AiConsent,
   AssistantEvent,
+  AssistantPurpose,
   CachedEmailActionItems,
   CachedEmailSummary,
   DetectedActionItem,
@@ -22,9 +41,11 @@ import type {
   AiState,
   AiTestResult,
   SaveAiConnection,
+  SaveAiModel,
   SavedAiConnection,
   ServiceRoute,
   Account,
+  AccountFolderRoles,
   AccountRemoval,
   AccountConnectionVerification,
   BeginOAuthAccount,
@@ -38,6 +59,7 @@ import type {
   AccountSyncState,
   AccountBackfillTask,
   BackfillControlAction,
+  BodyDownloadProgress,
   AppError,
   ApiResult,
   AttachmentPolicy,
@@ -51,9 +73,16 @@ import type {
   EmailMove,
   MessagesMoved,
   MailStateChanged,
+  MailTag,
+  CreateMailTagRequest,
+  UpdateMailTagRequest,
+  SetEmailTagsRequest,
+  SetEmailTagsOutcome,
   MarkReadScope,
   MarkScopeReadOutcome,
+  ArchiveInboxCategoryRequest,
   ArchiveOutcome,
+  MailCategory,
   SnoozeOutcome,
   SnoozeDue,
   CreateAccountRequest,
@@ -97,21 +126,34 @@ import type {
   EmailPreviews,
   EmailListQuery,
   EmailPage,
+  DeleteFolderStrategy,
   Folder,
+  FolderDeletion,
+  FolderEmptyOutcome,
+  FolderPreferencePatch,
+  FolderRole,
   LocalFolderDeletion,
   LocalFolderSave,
   LocalImportReport,
   SettingsSnapshot,
   SettingsPatch,
+  NetworkProxyPasswordState,
+  NetworkRouteTestInput,
+  NetworkRouteTestResult,
   SystemFont,
+  UpdateAccountRouteRequest,
   UpdateConnectionRequest,
   UpdateProfileRequest,
   RemoveAccountRequest,
   EmailSelection,
   FlagBatchOutcome,
   ContactAggregation,
+  ContactSenderPreview,
   ContactSuggestion,
   FogCategory,
+  SavedContactAggregation,
+  SenderRuleState,
+  SenderRulesSnapshot,
   MailOverview,
   MailOverviewQuery,
   TranslationCacheStats,
@@ -121,17 +163,49 @@ import type {
   TranslationStatus,
   TranslationTest,
   DiscoverEwsSettings,
+  E2eeBackupExportRequest,
+  E2eeBackupImportOutcome,
+  E2eeBackupImportRequest,
+  E2eeBackupPreviewRequest,
+  E2eeChangePassphraseRequest,
+  E2eeConnectionTestInput,
+  E2eeConnectionTestResult,
+  E2eeMergePreview,
+  E2eePickedBackup,
+  E2eeRecoveryKey,
+  E2eeRecoveryKeyRequest,
+  E2eeResetPassphraseRequest,
+  E2eeSetupOrUnlockOutcome,
+  E2eeSetupOrUnlockRequest,
+  E2eeSyncChanged,
+  E2eeSyncConfigInput,
+  E2eeSyncStatus,
   EwsSettingsDiscovery,
   UiArea,
 } from '@/generated/accounts'
 import type { StartupStatus } from '@/generated/startup'
 import type { McpAgent, McpAgentId, McpClientConfig, McpDiagnostic, McpSetupResult, McpStatus } from '@/features/mcp/types'
 import type { UpdateSnapshot } from '@/features/updater/types'
+import {
+  HOST_EVENTS,
+  MailxClientError,
+  clientFailure,
+  clientFailureCode,
+  createCoreRpcMethods,
+  type ClientFailure,
+  type CoreRpcMethods,
+  type RpcTransport,
+} from './core-rpc-client'
 
-export type ClientFailure = AppError | {
-  code: 'hostUnavailable' | 'transport'
-  message: string
-  field: null
+export {
+  HOST_EVENTS,
+  MailxClientError,
+  clientFailure,
+  clientFailureCode,
+  createCoreRpcMethods,
+  type ClientFailure,
+  type CoreRpcMethods,
+  type RpcTransport,
 }
 
 export interface BodyActionItemRequest {
@@ -163,15 +237,19 @@ export interface AutostartSnapshot {
   available: boolean
 }
 
-export class MailxClientError extends Error {
-  readonly failure: ClientFailure
-
-  constructor(failure: ClientFailure) {
-    super(failure.message)
-    this.name = 'MailxClientError'
-    this.failure = failure
-  }
+/** Current-user OS default email (`mailto:`) handler status, managed only by the desktop host. */
+export interface DefaultMailClientSnapshot {
+  isDefault: boolean
+  available: boolean
+  /** True on Windows where setting the default opens OS Settings for user confirmation. */
+  opensSystemSettings: boolean
 }
+
+export type BodyImageSource =
+  | { kind: 'part'; cid: string }
+  | { kind: 'partIndex'; index: number }
+  | { kind: 'remote'; index: number }
+  | { kind: 'data'; index: number }
 
 export type AttachmentSaveOutcome =
   | {
@@ -180,6 +258,8 @@ export type AttachmentSaveOutcome =
       usedDefaultDirectory: boolean
       fallbackFromMissingDirectory: boolean
     }
+  /** The browser accepted the bytes and started its own download; nothing confirms where they landed. */
+  | { status: 'downloaded' }
   | { status: 'cancelled' }
 
 export type OAuthDeviceCodePrompt = {
@@ -238,11 +318,33 @@ export interface MailxClient {
   updateConnection(request: UpdateConnectionRequest): Promise<Account>
   /** Renames or recolors the account; sync keeps running. */
   updateProfile(request: UpdateProfileRequest): Promise<Account>
+  /** Replaces only the account's network route (works for OAuth2, IMAP/SMTP, POP3 and EWS). */
+  updateAccountRoute(request: UpdateAccountRouteRequest): Promise<Account>
   /** Removes local data only. A sending item blocks removal; retries return the same receipt. */
   removeAccount(request: RemoveAccountRequest): Promise<AccountRemoval>
   /** Main and composer windows refresh accounts and retire the exact removed drafts. */
   onAccountRemoved(listener: (removal: AccountRemoval) => void): () => void
   listFolders(accountId: string): Promise<Folder[]>
+  /** Creates a local or remote folder under `accountId`, optionally nested inside `parentId`. */
+  createFolder(accountId: string, name: string, parentId?: string | null): Promise<Folder>
+  /** Renames a user-created local or remote folder in place. */
+  renameFolder(folderId: string, name: string): Promise<Folder>
+  /** Deletes a user-created local or remote folder and its descendants. */
+  deleteFolder(folderId: string, strategy: DeleteFolderStrategy): Promise<FolderDeletion>
+  /** Permanently empties a local or remote Trash / Junk folder. */
+  emptyFolder(folderId: string): Promise<FolderEmptyOutcome>
+  /** Reads per-account special folder role auto-detections and manual overrides. */
+  getFolderRoleOverrides(accountId: string): Promise<AccountFolderRoles>
+  /** Sets or clears (`folderId = null`) a manual special folder role override offline. */
+  setFolderRoleOverride(accountId: string, role: FolderRole, folderId?: string | null): Promise<AccountFolderRoles>
+  /** Updates local sidebar preferences (pin, alias, hide, pause background sync) for a folder offline. */
+  setFolderPreferences(patch: FolderPreferencePatch): Promise<Folder>
+  /** Reorders pinned folders while keeping out-of-scope pinned slots intact. */
+  reorderPinnedFolders(folderIds: string[]): Promise<void>
+  /** Reorders sibling folders under `parentId` (`null` = top level) locally without changing server paths. */
+  reorderFolders(accountId: string, parentId: string | null, folderIds: string[]): Promise<void>
+  /** Resets local sibling folder sort order for an account (or one parent folder). */
+  resetFolderOrder(accountId: string, parentId?: string | null): Promise<void>
   /** Creates a folder in the local container; the container appears on first use. */
   createLocalFolder(name: string, parentId?: string | null): Promise<Folder>
   /** Renames a user-created local folder. */
@@ -306,18 +408,56 @@ export interface MailxClient {
    * With `partial`, ids that cannot be archived are skipped (`skippedIds`) instead.
    */
   archiveEmails(emailIds: string[], partial?: boolean): Promise<ArchiveOutcome>
+  /** Archives every visible inbox message matching a category on this device only. */
+  archiveInboxCategory(request: ArchiveInboxCategoryRequest): Promise<ArchiveOutcome>
   /** Moves locally archived emails back to the inbox; `partial` as for archiving. */
   unarchiveEmails(emailIds: string[], partial?: boolean): Promise<ArchiveOutcome>
   /** Read / starred for up to 500 messages at once; each reports its own outcome. */
   setFlags(emailIds: string[], flag: 'read' | 'starred', wanted: boolean): Promise<FlagBatchOutcome>
+  /** Adds and/or removes local tags on up to 500 messages at once. */
+  setEmailTags(request: SetEmailTagsRequest, partial?: boolean): Promise<SetEmailTagsOutcome>
+  /** Lists all local mail tags in display order with unread and total counts. */
+  listMailTags(accountIds?: string[] | null): Promise<MailTag[]>
+  /** Creates a local mail tag. */
+  createMailTag(request: CreateMailTagRequest): Promise<MailTag>
+  /** Renames and/or recolors a local mail tag. */
+  updateMailTag(request: UpdateMailTagRequest): Promise<MailTag>
+  /** Deletes a local mail tag without deleting any emails. */
+  deleteMailTag(id: string): Promise<void>
+  /** Reorders local mail tags by id. */
+  reorderMailTags(tagIds: string[]): Promise<MailTag[]>
   /** Marks every cached visible unread message in the given folder subtree, account, archived view, or unified role as read. */
-  markScopeRead(scope: MarkReadScope): Promise<MarkScopeReadOutcome>
+  markScopeRead(scope: MarkReadScope, accountIds?: string[] | null): Promise<MarkScopeReadOutcome>
   /** The first 500 messages a list query matches (same order), for selecting them all. */
   selectEmails(query: EmailListQuery): Promise<EmailSelection>
+  /** Global priority and blocked sender rules alongside own addresses. */
+  listSenderRules(): Promise<SenderRulesSnapshot>
+  /** Sets priority/blocked/category state for an exact sender address; returns previous state for Undo. */
+  setSenderRule(
+    address: string,
+    isPriority: boolean,
+    isBlocked: boolean,
+    options?: { categoryOverride?: MailCategory | null; showInMainList?: boolean },
+  ): Promise<SenderRuleState>
   /** The senders whose mail collapses into one row in inbox lists, with their visible message counts. */
   listContactAggregations(): Promise<ContactAggregation[]>
-  /** Starts or stops aggregating a sender address (case-insensitive, all accounts); idempotent. */
-  setContactAggregation(address: string, aggregated: boolean): Promise<void>
+  /**
+   * Starts, updates, or stops aggregating a sender address or `(address + senderName)`
+   * pair across all accounts, returning the replaced/removed rules for single-step undo.
+   */
+  setContactAggregation(
+    address: string,
+    aggregated: boolean,
+    options?: { senderName?: string | null; customName?: string | null },
+  ): Promise<SavedContactAggregation[]>
+  /** Updates or clears the local custom display name of an existing aggregation rule. */
+  renameContactAggregation(
+    address: string,
+    customName: string | null,
+    senderName?: string | null,
+  ): Promise<ContactAggregation>
+  /** Inspects distinct sender names and active rules on `address` before choosing scope. */
+  inspectContactAggregation(address: string, senderName?: string | null): Promise<ContactSenderPreview>
   /**
    * Recipient suggestions for a composer address field, from mail already on this device:
    * people you wrote to first. `limit` defaults to 8, at most 20; a blank query returns none.
@@ -365,6 +505,18 @@ export interface MailxClient {
   saveAttachment(emailId: string, attachmentId: string, options?: { prompt?: boolean }): Promise<AttachmentSaveOutcome>
   /** Reveals a recently saved attachment in the system file manager using an opaque token. */
   revealSavedAttachment(token: string): Promise<void>
+  /** Main window. Validated static raster preview (JPEG/PNG) of an image attachment for the lightbox. */
+  attachmentImagePreview?(emailId: string, attachmentId: string): Promise<ArrayBuffer>
+  /** Main window. Validated raster image bound to an active body document token for the lightbox. */
+  bodyImagePreview?(request: { emailId: string; documentToken: string; source: BodyImageSource }): Promise<ArrayBuffer>
+  /** Main window. Copies a validated body image (decoded RGBA bitmap) to the OS clipboard. */
+  copyBodyImage?(request: { emailId: string; documentToken: string; source: BodyImageSource }): Promise<void>
+  /** Main window. Always prompts with the native Save As dialog to save a validated body image. */
+  saveBodyImage?(request: { emailId: string; documentToken: string; source: BodyImageSource }): Promise<AttachmentSaveOutcome>
+  /** Main window. Copies the original http(s) URL of a remote image slot strictly from local cache. */
+  copyBodyImageUrl?(request: { emailId: string; documentToken: string; index: number }): Promise<void>
+  /** Main window. Copies plain text to the native OS clipboard. */
+  copyText?(text: string): Promise<void>
   /** Deletes cached avatars, site icons and downloaded message images. */
   clearImageCache(): Promise<void>
   /** Local only: detected language and any cached translation, never the network. */
@@ -395,6 +547,10 @@ export interface MailxClient {
   /** Creates (`id` null) or edits a connection; `apiKey` null keeps the key, `""` clears it. With `verify`, nothing is saved unless the provider answers. */
   aiSaveConnection(request: SaveAiConnection): Promise<SavedAiConnection>
   aiRemoveConnection(id: string): Promise<AiState>
+  /** Adds or updates a custom model or per-model parameter overrides on a connection. */
+  aiSaveModel(request: SaveAiModel): Promise<AiState>
+  /** Removes a custom model or clears parameter overrides for `modelId` on a connection. */
+  aiRemoveModel(connectionId: string, modelId: string): Promise<AiState>
   aiSetDefaultModel(model: AiModelRef | null): Promise<AiState>
   aiSetTranslationModel(model: AiModelRef | null): Promise<AiState>
   aiSetRoute(route: ServiceRoute): Promise<AiState>
@@ -408,6 +564,8 @@ export interface MailxClient {
   aiProviderIcon(providerId: string): Promise<AiProviderIcon | null>
   /** Receives versioned account snapshots, including per-folder progress and cache revisions. */
   onSyncState(listener: (state: AccountSyncState) => void): () => void
+  /** Fires when the event transport resumed after a gap, so cached data may have been missed. */
+  onResync(listener: () => void): () => void
   listEmails(query: EmailListQuery): Promise<EmailPage>
   /**
    * The Now page's local statistics: inbox mail after `since` per account,
@@ -418,7 +576,7 @@ export interface MailxClient {
   getEmail(emailId: string): Promise<EmailDetail>
   /** The locally known messages of the email's conversation, oldest first. */
   getConversation(emailId: string): Promise<ConversationPage>
-  fetchBody(emailId: string): Promise<EmailDetail>
+  fetchBody(emailId: string, options?: { force?: boolean }): Promise<EmailDetail>
   /**
    * Asks for list previews of the rows now on screen. This is the complete set
    * wanted: it replaces any earlier request that has not started. Returns at
@@ -427,6 +585,10 @@ export interface MailxClient {
    */
   requestPreviews(emailIds: string[]): Promise<void>
   onEmailPreviews(listener: (previews: EmailPreviews) => void): () => void
+  /** Throttled byte progress of an active foreground or full body download. */
+  onBodyDownloadProgress?(listener: (progress: BodyDownloadProgress) => void): () => void
+  /** Desktop only. A background pass stored the full MIME of these messages. */
+  onInboxBodiesCached?(listener: (ids: string[]) => void): () => void
   /**
    * `translation` is the target language of the translated variant of the body;
    * the host serves it only while a current cached translation exists.
@@ -439,10 +601,11 @@ export interface MailxClient {
   retryImages(emailId: string, documentToken: string): Promise<{ documentToken: string }>
   bodyLinks(emailId: string, documentToken: string): Promise<BodyLinks>
   requestLink(request: BodyLinkIdentity): Promise<void>
-  openLink(request: BodyLinkIdentity & { requestId: string }): Promise<void>
+  openLink(request: BodyLinkIdentity & { requestId: string }): Promise<BodyLinkOpenOutcome>
   /** Native actions for the desktop body context menu. */
-  copyLink?(request: BodyLinkIdentity): Promise<void>
-  openContextLink?(request: BodyLinkIdentity): Promise<void>
+  copyLink?(request: BodyLinkIdentity): Promise<BodyLinkKindOutcome>
+  openContextLink?(request: BodyLinkIdentity): Promise<BodyLinkOpenOutcome>
+  linkKind?(request: BodyLinkIdentity): Promise<BodyLinkKindOutcome>
   onLinkRequest(listener: (request: BodyLinkRequest) => void): () => void
   /** L0 `.ics` calendar events extracted from a received email, merged with user states. */
   getCalendarItems(emailId: string): Promise<DetectedActionItem[]>
@@ -470,12 +633,22 @@ export interface MailxClient {
   listSystemFonts(): Promise<SystemFont[]>
   /** Updates preference sections (layout fields merge individually) and returns the canonical form. */
   updateSettings(settings: SettingsPatch): Promise<SettingsSnapshot>
+  /** Whether a password is stored for the global custom proxy. */
+  networkProxyPassword(): Promise<NetworkProxyPasswordState>
+  /** Stores a password for the global custom proxy; never returned back. */
+  setNetworkProxyPassword(password: string): Promise<NetworkProxyPasswordState>
+  /** Removes the stored password for the global custom proxy. */
+  removeNetworkProxyPassword(): Promise<NetworkProxyPasswordState>
+  /** Tests connectivity along either the OS static proxy / direct route or an explicit proxy. */
+  testNetworkRoute(request: NetworkRouteTestInput): Promise<NetworkRouteTestResult>
   /** Opens the native folder picker to set the default attachment download folder. */
   pickDownloadDirectory(): Promise<SettingsSnapshot | null>
   /** Clears the default attachment download folder and restores per-file prompts. */
   clearDownloadDirectory(): Promise<SettingsSnapshot>
   getAutostart(): Promise<AutostartSnapshot>
   setAutostart(enabled: boolean): Promise<AutostartSnapshot>
+  getDefaultMailClient(): Promise<DefaultMailClientSnapshot>
+  setDefaultMailClient(): Promise<DefaultMailClientSnapshot>
   /** Resolves once the host event listener is registered. */
   onSettingsChanged(listener: (change: { revision: number }) => void): Promise<() => void>
   /** Shows a sample notification with the saved notification settings. */
@@ -535,6 +708,38 @@ export interface MailxClient {
   setDefaultIdentity(request: SetDefaultIdentityRequest): Promise<SenderIdentity[]>
   /** Both windows. Fires with the full list whenever aliases change. */
   onIdentitiesChanged(listener: (list: SenderIdentity[]) => void): () => void
+  /** Main window. Stored OpenPGP keys, the user's own addresses and each address's personal key. */
+  openPgpState(): Promise<OpenPgpState>
+  /** Main window. Reads key data without storing it, for the import confirmation. */
+  previewOpenPgpImport(source: OpenPgpKeySource): Promise<OpenPgpImportPreview>
+  /** Main window. Imports the chosen keys; protected secret keys need their passphrase. */
+  importOpenPgpKeys(request: ImportOpenPgpKeysRequest): Promise<OpenPgpImportResult>
+  /** Main window. Deletes a key; one with a secret key needs `confirmSecret`. */
+  deleteOpenPgpKey(request: DeleteOpenPgpKeyRequest): Promise<OpenPgpState>
+  /** Main window. The ASCII-armored public key. Secret keys are never exported. */
+  exportOpenPgpPublicKey(fingerprint: string): Promise<string>
+  /** Main window. Sets or clears (`null`) the personal key of one of the user's addresses. */
+  setOpenPgpSenderKey(request: SetOpenPgpSenderKeyRequest): Promise<OpenPgpState>
+  /** Main window. Decrypts a downloaded message in memory; nothing is stored. */
+  decryptOpenPgpMessage(emailId: string): Promise<OpenPgpMessageResult>
+  /** Main window. Saves an attachment of a decrypted message, by its `OpenPgpDecryptedAttachment.index`. */
+  saveOpenPgpAttachment(emailId: string, index: number, options?: { prompt?: boolean }): Promise<AttachmentSaveOutcome>
+  /** Main window. Prepares the decrypted HTML of a PGP/MIME message for the isolated body view. */
+  prepareOpenPgpBody(emailId: string): Promise<{ documentToken: string }>
+  /** Main window. Generates a key for one of the user's addresses; it becomes the personal key when the address has none. */
+  generateOpenPgpKey(request: GenerateOpenPgpKeyRequest): Promise<OpenPgpGenerateResult>
+  /** Main window. Moves the expiry of a key whose secret key is stored. */
+  setOpenPgpExpiry(request: SetOpenPgpExpiryRequest): Promise<OpenPgpState>
+  /** Main window. Revokes a key whose secret key is stored; permanent. */
+  revokeOpenPgpKey(request: RevokeOpenPgpKeyRequest): Promise<OpenPgpState>
+  /** Main window. Whether new messages from an address start encrypted and / or signed. */
+  setOpenPgpSenderDefaults(request: SetOpenPgpSenderDefaultsRequest): Promise<OpenPgpState>
+  /** Main window. Looks a public key up online through the account's network route; stores nothing. */
+  lookupOpenPgpKey(request: LookupOpenPgpKeyRequest): Promise<OpenPgpLookupResult>
+  /** Main window. Saves a backup of a secret key protected with the chosen passphrase; always asks where (desktop) or downloads (web). */
+  saveOpenPgpSecretKeyBackup(request: ExportOpenPgpSecretKeyRequest): Promise<AttachmentSaveOutcome>
+  /** Both windows. The sending address's personal key and defaults, and which recipients have a usable key. */
+  openPgpComposeStatus(request: OpenPgpComposeStatusRequest): Promise<OpenPgpComposeStatus>
   /** Both windows. Lists all saved signatures and each account's default signature binding. */
   listSignatures(): Promise<SignaturesState>
   /** Main window. Creates or updates a signature and returns the updated state. */
@@ -638,7 +843,7 @@ export interface MailxClient {
    */
   assistantRespond(runId: string, requestId: string, approved: boolean): Promise<void>
   /** Records the consent to send mail content to the connection the assistant would use now. The only way to set it. */
-  assistantGrantConsent(): Promise<AiConsent>
+  assistantGrantConsent(purpose?: AssistantPurpose): Promise<AiConsent>
   /** Takes the consent back and stops every run that is going. */
   assistantRevokeConsent(): Promise<void>
   /** Run events in `seq` order: state, text, tool activity, confirmation requests, the end. */
@@ -716,6 +921,36 @@ export interface MailxClient {
   onMcpStatus(listener: (status: McpStatus) => void): () => void
   /** Every change of the update state. */
   onUpdateState(listener: (snapshot: UpdateSnapshot) => void): () => void
+
+  // --- End-to-End Encrypted Config Sync & Backup (docs/architecture/e2ee-sync.md) ---
+  e2eeSyncStatus(): Promise<E2eeSyncStatus>
+  e2eeSyncSaveConfig(request: E2eeSyncConfigInput): Promise<E2eeSyncStatus>
+  e2eeSyncTestConnection(request: E2eeConnectionTestInput): Promise<E2eeConnectionTestResult>
+  e2eeSyncSetupOrUnlock(request: E2eeSetupOrUnlockRequest): Promise<E2eeSetupOrUnlockOutcome>
+  e2eeSyncRunNow(): Promise<E2eeSyncStatus>
+  e2eeSyncRestoreFromRemote(): Promise<E2eeSyncStatus>
+  e2eeSyncLock(): Promise<E2eeSyncStatus>
+  e2eeSyncDisconnect(): Promise<E2eeSyncStatus>
+  e2eeSyncChangePassphrase(request: E2eeChangePassphraseRequest): Promise<E2eeSyncStatus>
+  /** Returns the vault key as a recovery phrase once the passphrase is confirmed. */
+  e2eeSyncRecoveryKey(request: E2eeRecoveryKeyRequest): Promise<E2eeRecoveryKey>
+  /** Sets a new passphrase from the recovery phrase, without the old one. */
+  e2eeSyncResetPassphrase(request: E2eeResetPassphraseRequest): Promise<E2eeSyncStatus>
+  e2eeSyncClearRemoteSecrets(): Promise<E2eeSyncStatus>
+  onE2eeSync(listener: (changed: E2eeSyncChanged) => void): () => void
+  /** Desktop native save dialog: exports an encrypted `.mailxbak` archive. */
+  e2eeBackupExport(request: E2eeBackupExportRequest): Promise<LocalSaveOutcome>
+  /** Desktop native open dialog: stages a `.mailxbak` file behind an opaque token. */
+  e2eeBackupPick(): Promise<E2eePickedBackup | null>
+  /** Decrypts a staged `.mailxbak` file and previews counts without writing local state. */
+  e2eeBackupPreview(request: E2eeBackupPreviewRequest): Promise<E2eeMergePreview>
+  /** Imports a staged `.mailxbak` file using the chosen merge strategy. */
+  e2eeBackupImport(request: E2eeBackupImportRequest): Promise<E2eeBackupImportOutcome>
+  /**
+   * Saves the sync recovery phrase to a text file the user picks.
+   * Takes the finished file text so the desktop host never re-reads the vault.
+   */
+  saveSyncRecoveryKey(text: string): Promise<LocalSaveOutcome>
 }
 
 /** An OS file drag over the window. `position` is in CSS pixels of the window; `null` once it left. */
@@ -735,42 +970,12 @@ export type DroppedFilesAdded = { draft: Draft; inserted: InlineImage[]; attache
 
 export type NotificationOpen = { accountId: string; emailId: string | null; outboxId?: string | null }
 
-/** Host events (`mailx://...`) that the clients subscribe to. */
-export const HOST_EVENTS = {
-  backfill: 'mailx://backfill',
-  outbox: 'mailx://outbox',
-  sentCopies: 'mailx://sent-copies',
-  drafts: 'mailx://drafts',
-  appClosing: 'mailx://app-closing',
-  appCloseCancelled: 'mailx://app-close-cancelled',
-  composerCloseRequested: 'mailx://composer-close-requested',
-  filesDropped: 'composer://files-dropped',
-  settingsChanged: 'mailx://settings-changed',
-  signaturesChanged: 'mailx://signatures-changed',
-  identitiesChanged: 'mailx://identities-changed',
-  templatesChanged: 'mailx://templates-changed',
-  updater: 'mailx://updater-state',
-  mcp: 'mailx://mcp-status-changed',
-  assistant: 'mailx://assistant',
-  assistantConversations: 'mailx://assistant-conversations',
-} as const
-
 export type BodyLinkIdentity = { emailId: string; index: number; documentToken: string }
+export type BodyLinkKind = 'web' | 'mailto'
+export type BodyLinkOpenOutcome = { mailto: string | null }
+export type BodyLinkKindOutcome = { kind: BodyLinkKind }
 export type BodyLinkRequest = BodyLinkIdentity & { url: string; requestId: string }
 export type BodyLinks = { documentToken: string; links: { emailId: string; index: number; url: string }[] }
-
-const SYNC_STATE_EVENT = 'mailx://sync-state'
-
-export function clientFailure(error: unknown): ClientFailure {
-  if (error instanceof MailxClientError) return error.failure
-  // Never display raw IPC exceptions: they may contain host paths or input values.
-  return { code: 'transport', message: '与桌面应用的通信中断，请重新加载配置后重试。', field: null }
-}
-
-/** The machine-readable code of a failure, for deciding what to do rather than what to say. */
-export function clientFailureCode(error: unknown): ClientFailure['code'] {
-  return clientFailure(error).code
-}
 
 function isApiResult(value: unknown): value is ApiResult<unknown> {
   return typeof value === 'object' && value !== null && 'ok' in value && typeof (value as { ok: unknown }).ok === 'boolean'
@@ -811,45 +1016,16 @@ export function createDesktopClient(): MailxClient {
     return () => { disposed = true; unlisten?.() }
   }
 
-  async function verifySaved<T>(command: string, request: IdentitySmtpTarget | { accountId: string; expectedRevision: number }, signal?: AbortSignal): Promise<T> {
-    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
-    const verificationId = crypto.randomUUID()
-    const abort = () => { void call<void>('accounts_cancel_verification', { request: { accountId: request.accountId, verificationId } }).catch(() => undefined) }
-    signal?.addEventListener('abort', abort, { once: true })
-    try {
-      const result = await call<T>(command, { request: { ...request, verificationId } })
-      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
-      return result
-    } finally {
-      signal?.removeEventListener('abort', abort)
-    }
-  }
-
   return {
     available,
+    ...createCoreRpcMethods({ call, subscribe }),
+
+    // --- Startup ---
     getStartupStatus: () => call<StartupStatus>('app_get_startup_status'),
     retryStartup: () => call<StartupStatus>('app_retry_startup'),
-    listAccounts: () => call<Account[]>('accounts_list'),
-    getAccount: (accountId) => call<Account>('accounts_get', { accountId }),
-    discoverEwsSettings: (request) => call('accounts_discover_ews_settings', { request }),
-    verifyAccountConnection: (accountId, expectedRevision, signal) =>
-      verifySaved('accounts_verify_connection', { accountId, expectedRevision }, signal),
-    async verifyDraftConnection(connection, signal) {
-      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
-      const verificationId = crypto.randomUUID()
-      const abort = () => { void call<void>('accounts_cancel_draft_verification', { request: { verificationId } }).catch(() => undefined) }
-      signal?.addEventListener('abort', abort, { once: true })
-      try {
-        const result = await call<DraftConnectionVerification>('accounts_verify_draft_connection', { request: { verificationId, connection } })
-        if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
-        if (result.verificationId !== verificationId) throw new MailxClientError(clientFailure(null))
-        return result
-      } finally {
-        signal?.removeEventListener('abort', abort)
-      }
-    },
+
+    // --- Provider Help & Desktop OAuth ---
     openProviderHelp: (providerId) => call<void>('accounts_open_provider_help', { providerId }),
-    createAccount: (request) => call<Account>('accounts_create', { request }),
     beginOAuthAccount: (request) => call<OAuthSessionHandle>('accounts_oauth_begin', { request }),
     finishOAuthAccount: (sessionId) => call<OAuthSignInResult>('accounts_oauth_finish', { request: { sessionId } }),
     confirmOAuthMailbox: (request) => call<OAuthSignInResult>('accounts_oauth_confirm_mailbox', { request }),
@@ -857,125 +1033,45 @@ export function createDesktopClient(): MailxClient {
     cancelOAuthAccount: (sessionId) => call<void>('accounts_oauth_cancel', { request: { sessionId } }),
     reauthorizeOAuthAccount: (request) => call<OAuthSessionHandle>('accounts_oauth_reauthorize', { request }),
     finishOAuthReauthorization: (sessionId) => call<Account>('accounts_oauth_reauthorize_finish', { request: { sessionId } }),
-    updateConnection: (request) => call<Account>('accounts_update_connection', { request }),
-    updateProfile: (request) => call<Account>('accounts_update_profile', { request }),
-    removeAccount: (request) => call<AccountRemoval>('accounts_remove', { request }),
-    onAccountRemoved: (listener) => subscribe<AccountRemoval>('mailx://account-removed', listener),
-    listFolders: (accountId) => call<Folder[]>('folders_list', { accountId }),
-    createLocalFolder: (name, parentId = null) => call<Folder>('folders_create_local', { name, parentId }),
-    renameLocalFolder: (folderId, name) => call<Folder>('folders_rename_local', { folderId, name }),
-    deleteLocalFolder: (folderId) => call<LocalFolderDeletion>('folders_delete_local', { folderId }),
-    saveEmailsToLocal: (emailIds, targetFolderId, deleteOriginal) => call<LocalFolderSave>('emails_save_to_local', { emailIds, targetFolderId, deleteOriginal }),
+
+    // --- Local Import/Export & Attachments (OS dialogs) ---
     importLocalMessages: (folderId) => call<LocalImportReport | null>('local_import', { folderId }),
-    undoLocalImport: (batchId) => call<number>('local_import_undo', { batchId }),
     exportLocalMessage: (emailId) => call<LocalSaveOutcome>('local_export_message', { emailId }),
     exportLocalFolder: (folderId) => call<LocalSaveOutcome>('local_export_folder', { folderId }),
-    listSyncStates: () => call<AccountSyncState[]>('sync_states'),
-    setFlag: (emailId, flag, wanted) => call('emails_set_flag', { emailId, flag, wanted }),
-    onFlagWriteBack(listener) {
-      if (!available) return () => undefined
-      let disposed = false
-      let unlisten: (() => void) | undefined
-      getCurrentWebviewWindow()
-        .listen<FlagWriteBack>('mailx://flags', (event) => { if (!disposed) listener(event.payload) })
-        .then((stop) => (disposed ? stop() : (unlisten = stop)), () => undefined)
-      return () => { disposed = true; unlisten?.() }
-    },
-    deleteEmails: (emailIds, confirmedPermanent, partial = false) => call<EmailDeletion>('emails_delete', { emailIds, confirmedPermanent, partial }),
-    undoDelete: (batchId) => call<void>('emails_undo_delete', { batchId }),
-    moveEmails: (emailIds, targetFolderId, partial = false) => call<EmailMove>('emails_move', { emailIds, targetFolderId, partial }),
-    undoMove: (batchId) => call<void>('emails_undo_move', { batchId }),
-    getVerificationCode: (emailId, allowFetch) => call<VerificationCodeStatus>('emails_verification_code_status', { emailId, allowFetch }),
     copyVerificationCode: (emailId, recognitionId) => call<VerificationCodeCopyOutcome>('emails_copy_verification_code', { emailId, recognitionId }),
     undoVerificationCodeDelete: (batchId) => call<void>('emails_undo_verification_code_delete', { batchId }),
-    onVerificationCodeCopied: (listener) => subscribe<VerificationCodeCopyOutcome>('mailx://verification-code-copied', listener),
-    onVerificationCodeChanged: (listener) => subscribe<{ emailIds: string[] }>('mailx://verification-code-changed', listener),
-    archiveEmails: (emailIds, partial = false) => call<ArchiveOutcome>('emails_archive', { emailIds, partial }),
-    unarchiveEmails: (emailIds, partial = false) => call<ArchiveOutcome>('emails_unarchive', { emailIds, partial }),
-    setFlags: (emailIds, flag, wanted) => call<FlagBatchOutcome>('emails_set_flags', { emailIds, flag, wanted }),
-    markScopeRead: (scope) => call<MarkScopeReadOutcome>('emails_mark_scope_read', { scope }),
-    selectEmails: (query) => call<EmailSelection>('emails_select', { query }),
-    listContactAggregations: () => call<ContactAggregation[]>('contacts_list_aggregations', {}),
-    setContactAggregation: (address, aggregated) => call<void>('contacts_set_aggregation', { address, aggregated }),
-    suggestContacts: (query, limit) => call<ContactSuggestion[]>('contacts_suggest', limit === undefined ? { query } : { query, limit }),
-    listSentRecipients: () => call<string[]>('contacts_sent_to', {}),
     setSenderFogCategory: (address, category) => call<void>('fog_set_sender_category', { address, category }),
     removeSenderFogCategory: (address) => call<void>('fog_remove_sender_category', { address }),
-    undoArchive: (undoToken) => call<void>('emails_undo_archive', { undoToken }),
-    snoozeEmails: (emailIds, snoozedUntil, partial = false) =>
-      call<SnoozeOutcome>('emails_snooze', { emailIds, snoozedUntil, partial }),
-    unsnoozeEmails: (emailIds, partial = false) =>
-      call<SnoozeOutcome>('emails_unsnooze', { emailIds, partial }),
-    undoSnooze: (undoToken) => call<void>('emails_undo_snooze', { undoToken }),
-    acknowledgeSnooze: (emailIds) => call<void>('emails_acknowledge_snooze', { emailIds }),
-    onSnoozeDue: (listener) => subscribe<SnoozeDue>('mailx://snooze-due', listener),
-    onMailStateChanged: (listener) => subscribe<MailStateChanged>('mailx://mail-state-changed', listener),
-    onDeletions(listener) {
-      if (!available) return () => undefined
-      let disposed = false
-      let unlisten: (() => void) | undefined
-      getCurrentWebviewWindow()
-        .listen<MessagesDeleted>('mailx://deletions', (event) => { if (!disposed) listener(event.payload) })
-        .then((stop) => (disposed ? stop() : (unlisten = stop)), () => undefined)
-      return () => { disposed = true; unlisten?.() }
-    },
-    onMoves: (listener) => subscribe<MessagesMoved>('mailx://moves', listener),
-    refreshSync: (accountId) => call<void>('sync_refresh', { accountId }),
-    listBackfillTasks: () => call<AccountBackfillTask[]>('sync_backfill_tasks'),
-    loadOlderFolder: (folderId) => call<AccountBackfillTask[]>('sync_load_older_folder', { folderId }),
-    controlBackfill: (accountId, action) => call<AccountBackfillTask[]>('sync_control_backfill', { accountId, action }),
-    onBackfill: (listener) => subscribe<AccountBackfillTask[]>(HOST_EVENTS.backfill, listener),
-    getAvatar: (accountId, address) => call<AvatarImage | null>('avatars_get', { accountId, address }),
     saveAttachmentArchive: (emailId, attachmentIds, options) =>
       call<AttachmentSaveOutcome>('attachments_save', options?.prompt ? { emailId, attachmentIds, prompt: true } : { emailId, attachmentIds }),
     saveAttachment: (emailId, attachmentId, options) =>
       call<AttachmentSaveOutcome>('attachments_save', options?.prompt ? { emailId, attachmentId, prompt: true } : { emailId, attachmentId }),
     revealSavedAttachment: (token) => call<void>('attachments_reveal', { token }),
-    clearImageCache: () => call<void>('image_cache_clear'),
-    translationStatus: (emailId) => call<TranslationStatus>('translation_status', { emailId }),
-    translateEmail: (emailId, targetLanguage) => call<TranslationStatus>('translation_translate', { emailId, targetLanguage }),
-    cancelTranslation: (emailId) => call<void>('translation_cancel', { emailId }),
-    clearTranslation: (emailId) => call<void>('translation_clear', { emailId }),
-    clearTranslations: () => call<void>('translation_clear_all'),
-    translationCacheStats: () => call<TranslationCacheStats>('translation_cache_stats'),
-    translationKeys: () => call<TranslationKeyState[]>('translation_keys'),
-    setTranslationKey: (provider, key) => call<TranslationKeyState[]>('translation_set_key', { provider, key }),
-    removeTranslationKey: (provider) => call<TranslationKeyState[]>('translation_remove_key', { provider }),
-    translationProxyPassword: () => call<TranslationProxyPasswordState>('translation_proxy_password'),
-    setTranslationProxyPassword: (password) => call<TranslationProxyPasswordState>('translation_set_proxy_password', { password }),
-    removeTranslationProxyPassword: () => call<TranslationProxyPasswordState>('translation_remove_proxy_password'),
-    testTranslation: () => call<TranslationTest>('translation_test'),
-    aiState: () => call<AiState>('ai_state'),
-    aiSaveConnection: (request) => call<SavedAiConnection>('ai_save_connection', { request }),
-    aiRemoveConnection: (id) => call<AiState>('ai_remove_connection', { id }),
-    aiSetDefaultModel: (model) => call<AiState>('ai_set_default_model', { model }),
-    aiSetTranslationModel: (model) => call<AiState>('ai_set_translation_model', { model }),
-    aiSetRoute: (route) => call<AiState>('ai_set_route', { route }),
-    aiSetProxyPassword: (password) => call<AiState>('ai_set_proxy_password', { password }),
-    aiRemoveProxyPassword: () => call<AiState>('ai_remove_proxy_password'),
-    aiCatalog: (refresh) => call<AiCatalog>('ai_catalog', { refresh }),
-    aiListModels: (connectionId, source) => call<AiModel[] | null>('ai_list_models', { connectionId, source }),
-    aiTest: (connectionId, modelId) => call<AiTestResult>('ai_test', { connectionId, modelId }),
-    aiProviderIcon: (providerId) => call<AiProviderIcon | null>('ai_provider_icon', { providerId }),
-    onSyncState(listener) {
-      if (!available) return () => undefined
-      let disposed = false
-      let unlisten: (() => void) | undefined
-      getCurrentWebviewWindow()
-        .listen<AccountSyncState>(SYNC_STATE_EVENT, (event) => listener(event.payload))
-        .then((stop) => (disposed ? stop() : (unlisten = stop)), () => undefined)
-      return () => {
-        disposed = true
-        unlisten?.()
+    async attachmentImagePreview(emailId, attachmentId) {
+      if (!available) throw new MailxClientError({ code: 'hostUnavailable', message: '请在 MailX 桌面应用中管理账号。', field: null })
+      try {
+        return await invoke<ArrayBuffer>('attachments_preview_image', { emailId, attachmentId })
+      } catch (cause) {
+        throw new MailxClientError(rawFailure(cause))
       }
     },
-    listEmails: (query) => call<EmailPage>('emails_list', { query }),
-    getMailOverview: (query) => call<MailOverview>('emails_overview', { query }),
-    getEmail: (emailId) => call<EmailDetail>('emails_get', { emailId }),
-    getConversation: (emailId) => call<ConversationPage>('emails_get_conversation', { emailId }),
-    fetchBody: (emailId) => call<EmailDetail>('emails_fetch_body', { emailId }),
-    requestPreviews: (emailIds) => call<void>('emails_request_previews', { emailIds }),
-    onEmailPreviews: (listener) => subscribe<EmailPreviews>('mailx://email-previews', listener),
+    async bodyImagePreview({ emailId, documentToken, source }) {
+      if (!available) throw new MailxClientError({ code: 'hostUnavailable', message: '请在 MailX 桌面应用中管理账号。', field: null })
+      try {
+        return await invoke<ArrayBuffer>('emails_preview_body_image', { emailId, documentToken, source })
+      } catch (cause) {
+        throw new MailxClientError(rawFailure(cause))
+      }
+    },
+    copyBodyImage: ({ emailId, documentToken, source }) => call<void>('emails_copy_body_image', { emailId, documentToken, source }),
+    saveBodyImage: ({ emailId, documentToken, source }) => call<AttachmentSaveOutcome>('emails_save_body_image', { emailId, documentToken, source }),
+    copyBodyImageUrl: ({ emailId, documentToken, index }) => call<void>('emails_copy_body_image_url', { emailId, documentToken, index }),
+    copyText: (text) => call<void>('clipboard_write_text', { text }),
+
+    // --- Desktop Event Transport & Body Sandbox ---
+    // The desktop host delivers events over IPC with no resumable stream.
+    onResync: () => () => undefined,
+    onInboxBodiesCached: (listener) => subscribe<string[]>('mailx://inbox-bodies-cached', listener),
     prepareBody: (emailId, loadRemoteImages = false, translation) => call('emails_prepare_body', { emailId, loadRemoteImages, translation }),
     releaseBody: (emailId, documentToken) => call('emails_release_body', { emailId, documentToken }),
     bodyDelivered: (emailId, documentToken) => call<boolean>('emails_body_delivered', { emailId, documentToken }),
@@ -986,44 +1082,31 @@ export function createDesktopClient(): MailxClient {
     openLink: ({ emailId, index, documentToken, requestId }) => call('links_open', { emailId, index, documentToken, requestId }),
     copyLink: ({ emailId, index, documentToken }) => call('links_copy', { emailId, index, documentToken }),
     openContextLink: ({ emailId, index, documentToken }) => call('links_open_context', { emailId, index, documentToken }),
-    onLinkRequest(listener) {
-      if (!available) return () => undefined
-      let disposed = false
-      let unlisten: (() => void) | undefined
-      getCurrentWebviewWindow()
-        .listen<BodyLinkRequest>('mailx://link-request', (event) => { if (!disposed) listener(event.payload) })
-        .then((stop) => (disposed ? stop() : (unlisten = stop)), () => undefined)
-      return () => { disposed = true; unlisten?.() }
-    },
-    getCalendarItems: (emailId) => call<DetectedActionItem[]>('mail_get_calendar_items', { emailId }),
+    linkKind: ({ emailId, index, documentToken }) => call('links_kind', { emailId, index, documentToken }),
+    onLinkRequest: (listener) => subscribe<BodyLinkRequest>(HOST_EVENTS.linkRequest, listener),
+
+    // --- Document Action Items & Native Calendar/Clipboard ---
     listDocumentActions: (emailId, documentToken) => call<DocumentActions>('mail_list_document_actions', { emailId, documentToken }),
-    onActionItemRequest(listener) {
-      if (!available) return () => undefined
-      let disposed = false
-      let unlisten: (() => void) | undefined
-      getCurrentWebviewWindow()
-        .listen<BodyActionItemRequest>('mailx://action-item-request', (event) => { if (!disposed) listener(event.payload) })
-        .then((stop) => (disposed ? stop() : (unlisten = stop)), () => undefined)
-      return () => { disposed = true; unlisten?.() }
-    },
-    setActionItemStatus: (emailId, itemId, status) => call<void>('mail_set_action_item_status', { emailId, itemId, status }),
+    onActionItemRequest: (listener) => subscribe<BodyActionItemRequest>(HOST_EVENTS.actionItemRequest, listener),
     openActionItemCalendar: (input) => call<'saved' | 'cancelled'>('mail_open_action_item_calendar', { input }),
     saveActionItemIcs: (input) => call<'saved' | 'cancelled'>('mail_save_action_item_ics', { input }),
     copyActionItemText: (input) => call<void>('mail_copy_action_item_text', { input }),
     getActionItemCapabilities: () => call<NativeCalendarCapabilities>('mail_action_item_capabilities', {}),
     addActionItemNative: (input) => call<NativeAddOutcome>('mail_add_action_item_native', { input }),
     openCalendarPrivacySettings: (kind) => call<void>('mail_open_calendar_privacy_settings', { kind }),
-    getSettings: () => call<SettingsSnapshot>('settings_get'),
+
+    // --- OS Preferences, Notifications & Autostart ---
     listSystemFonts: () => call<SystemFont[]>('settings_list_system_fonts'),
     async onSettingsChanged(listener) {
       if (!available) return () => undefined
       return getCurrentWebviewWindow().listen<{ revision: number }>(HOST_EVENTS.settingsChanged, (event) => listener(event.payload))
     },
-    updateSettings: (request) => call<SettingsSnapshot>('settings_update', { request }),
     pickDownloadDirectory: () => call<SettingsSnapshot | null>('settings_pick_download_directory'),
     clearDownloadDirectory: () => call<SettingsSnapshot>('settings_clear_download_directory'),
     getAutostart: () => call<AutostartSnapshot>('autostart_get'),
     setAutostart: (enabled) => call<AutostartSnapshot>('autostart_set', { enabled }),
+    getDefaultMailClient: () => call<DefaultMailClientSnapshot>('default_mail_get'),
+    setDefaultMailClient: () => call<DefaultMailClientSnapshot>('default_mail_set'),
     testNotification: () => call<void>('notifications_test'),
     previewSound: (sound) => call<void>('notifications_preview_sound', { sound }),
     onNotificationOpen(listener, onReady) {
@@ -1038,13 +1121,9 @@ export function createDesktopClient(): MailxClient {
         }, () => { if (!disposed) onReady?.() })
       return () => { disposed = true; unlisten?.() }
     },
-    createDraft: (request) => call<Draft>('drafts_create', { request }),
-    createDraftFrom: (request) => call<Draft>('drafts_create_from', { request }),
-    listDrafts: (accountId = null) => call<DraftSummary[]>('drafts_list', { accountId }),
-    getDraft: (id) => call<Draft>('drafts_get', { id }),
+
+    // --- Draft/Signature/Template Binary Files & Previews ---
     prepareDraftBody: (draftId, expectedRevision) => call('drafts_prepare_body', { draftId, expectedRevision }),
-    updateDraft: (request) => call<Draft>('drafts_update', { request }),
-    deleteDraft: (id) => call<void>('drafts_delete', { id }),
     addAttachments: (draftId, expectedRevision) => call<Draft | null>('attachments_add', { request: { draftId, expectedRevision } }),
     addDroppedAttachments: (request) => call<DroppedFilesAdded | null>('attachments_add_dropped', { request }),
     addInlineImages: (draftId, expectedRevision) =>
@@ -1076,22 +1155,10 @@ export function createDesktopClient(): MailxClient {
         throw new MailxClientError(rawFailure(cause))
       }
     },
-    listIdentities: () => call<SenderIdentity[]>('identities_list'),
-    saveIdentity: (request) => call<SenderIdentity[]>('identities_save', { request }),
-    saveIdentitySmtp: (request) => call<SenderIdentity[]>('identities_save_smtp', { request }),
-    removeIdentitySmtp: (request) => call<SenderIdentity[]>('identities_remove_smtp', { request }),
-    verifyIdentitySmtp: (target, signal) => verifySaved('identities_verify_smtp', target, signal),
-    saveIdentityPrimary: (request) => call<SenderIdentity[]>('identities_save_primary', { request }),
-    listIdentitySuggestions: () => call<IdentitySuggestion[]>('identities_suggestions'),
-    dismissIdentitySuggestion: (accountId, address) => call<IdentitySuggestion[]>('identities_dismiss_suggestion', { accountId, address }),
-    deleteIdentity: (id) => call<SenderIdentity[]>('identities_delete', { id }),
-    setDefaultIdentity: (request) => call<SenderIdentity[]>('identities_set_default', { request }),
-    onIdentitiesChanged: (listener) => subscribe<SenderIdentity[]>(HOST_EVENTS.identitiesChanged, listener),
-    listSignatures: () => call<SignaturesState>('signatures_list'),
-    saveSignature: (request) => call<SignaturesState>('signatures_save', { request }),
-    deleteSignature: (id) => call<SignaturesState>('signatures_delete', { id }),
-    setDefaultSignature: (request) => call<SignaturesState>('signatures_set_default', { request }),
-    setAccountDefaultSignature: (request) => call<SignaturesState>('signatures_set_account_default', { request }),
+    saveOpenPgpAttachment: (emailId, index, options) =>
+      call<AttachmentSaveOutcome>('attachments_save', options?.prompt ? { emailId, decryptedIndex: index, prompt: true } : { emailId, decryptedIndex: index }),
+    prepareOpenPgpBody: (emailId) => call('openpgp_prepare_body', { emailId }),
+    saveOpenPgpSecretKeyBackup: (request) => call<AttachmentSaveOutcome>('attachments_save', { openpgpBackup: request }),
     addSignatureImages: () => call<StagedSignatureImage[] | null>('signatures_add_image'),
     async addSignatureImageBytes(fileName, bytes) {
       if (!available) throw new MailxClientError({ code: 'hostUnavailable', message: '请在 MailX 桌面应用中管理账号。', field: null })
@@ -1116,15 +1183,7 @@ export function createDesktopClient(): MailxClient {
         throw new MailxClientError(rawFailure(cause))
       }
     },
-    onSignaturesChanged: (listener) => subscribe<SignaturesState>(HOST_EVENTS.signaturesChanged, listener),
-    applyDraftSignature: (request) => call<Draft>('drafts_apply_signature', { request }),
-    listTemplates: () => call<TemplatesState>('templates_list'),
-    saveTemplate: (request) => call<TemplatesState>('templates_save', { request }),
-    saveTemplateFromDraft: (request) => call<TemplatesState>('templates_save_from_draft', { request }),
     addTemplateAttachments: () => call<StagedTemplateAttachment[] | null>('templates_add_attachments'),
-    deleteTemplate: (id) => call<TemplatesState>('templates_delete', { id }),
-    setDefaultTemplate: (request) => call<TemplatesState>('templates_set_default', { request }),
-    setAccountDefaultTemplate: (request) => call<TemplatesState>('templates_set_account_default', { request }),
     async templateImagePreview(templateId, imageId) {
       if (!available) throw new MailxClientError({ code: 'hostUnavailable', message: '请在 MailX 桌面应用中管理账号。', field: null })
       try {
@@ -1133,26 +1192,9 @@ export function createDesktopClient(): MailxClient {
         throw new MailxClientError(rawFailure(cause))
       }
     },
-    onTemplatesChanged: (listener) => subscribe<TemplatesState>(HOST_EVENTS.templatesChanged, listener),
-    applyDraftTemplate: (request) => call<Draft>('drafts_apply_template', { request }),
-    removeAttachment: (request) => call<Draft>('attachments_remove', { request }),
-    attachmentPolicy: (accountId) => call<AttachmentPolicy>('attachments_policy', { accountId }),
     onFilesDropped: (listener) => subscribe<FileDragEvent>(HOST_EVENTS.filesDropped, listener),
-    queueSend: ({ draftId, expectedRevision, clientMutationId, scheduledAt }) =>
-      call<OutboxItem>('outbox_queue_send', scheduledAt != null
-        ? { draftId, expectedRevision, clientMutationId, scheduledAt }
-        : { draftId, expectedRevision, clientMutationId }),
-    listOutbox: ({ accountId = null, includeAll = false } = {}) => call<OutboxItem[]>('outbox_list', { accountId, includeAll }),
-    getOutbox: (id) => call<OutboxItem>('outbox_get', { id }),
-    cancelOutbox: (id) => call<OutboxItem>('outbox_cancel', { id }),
-    deleteFailedOutbox: (id) => call<void>('outbox_delete_failed', { id }),
-    deleteOutbox: (id) => call<void>('outbox_delete', { id }),
-    sendOutboxNow: (id) => call<OutboxItem>('outbox_send_now', { id }),
-    retryOutboxNow: (id) => call<OutboxItem>('outbox_retry_now', { id }),
-    retrySentCopy: (id) => call<OutboxItem>('outbox_retry_sent_copy', { id }),
-    removeLocalCopy: (emailId) => call<void>('outbox_remove_local_copy', { emailId }),
-    resolveUnknown: ({ id, resolution, clientMutationId }) =>
-      call<OutboxItem>('outbox_resolve_unknown', { id, choice: resolution, clientMutationId }),
+
+    // --- Composer Window Lifecycle ---
     openComposer: (draftId, fresh = false, scheduledAt = null) => call<void>('composer_open', {
       draftId,
       ...(fresh ? { fresh } : {}),
@@ -1162,12 +1204,11 @@ export function createDesktopClient(): MailxClient {
     setInlineComposer: (draftId) => call<void>('composer_set_inline', { draftId }),
     closeComposer: (force = false, generation) => call<void>('composer_close', { force, generation: generation ?? null }),
     cancelComposerClose: (generation) => call<void>('composer_cancel_close', { generation }),
-    onOutbox: (listener) => subscribe<OutboxChanged>(HOST_EVENTS.outbox, listener),
-    onSentCopiesChanged: (listener) => subscribe<SentCopiesChanged>(HOST_EVENTS.sentCopies, listener),
-    onDrafts: (listener) => subscribe<DraftChanged>(HOST_EVENTS.drafts, listener),
     onAppClosing: (listener) => subscribe<{ generation: number }>(HOST_EVENTS.appClosing, listener),
     onComposerCloseRequested: (listener) => subscribe<{ generation: number }>(HOST_EVENTS.composerCloseRequested, listener),
     onAppCloseCancelled: (listener) => subscribe<{ generation: number }>(HOST_EVENTS.appCloseCancelled, listener),
+
+    // --- Desktop Updater & External Links ---
     getUpdateState: () => call<UpdateSnapshot>('updater_get_state'),
     acknowledgeUpdateInstalled: (version) => call<void>('updater_acknowledge_installed', { version }),
     checkForUpdates: () => call<UpdateSnapshot>('updater_check'),
@@ -1176,27 +1217,8 @@ export function createDesktopClient(): MailxClient {
     restartToUpdate: () => call<UpdateSnapshot>('updater_restart'),
     openExternalLink: (url) => call<void>('links_open_external', { url }),
     onUpdateState: (listener) => subscribe<UpdateSnapshot>(HOST_EVENTS.updater, listener),
-    assistantStart: (request) => call<RunSnapshot>('assistant_start', { request }),
-    assistantCancel: (runId) => call<void>('assistant_cancel', { runId }),
-    assistantSnapshot: (runId) => call<RunSnapshot>('assistant_snapshot', { runId }),
-    assistantRespond: (runId, requestId, approved) => call<void>('assistant_respond', { runId, requestId, approved }),
-    assistantGrantConsent: () => call<AiConsent>('assistant_grant_consent'),
-    assistantRevokeConsent: () => call<void>('assistant_revoke_consent'),
-    onAssistantEvent: (listener) => subscribe<AssistantEvent>(HOST_EVENTS.assistant, listener),
-    assistantListConversations: (page) => call<ConversationList>('assistant_list_conversations', { limit: page?.limit, cursor: page?.cursor }),
-    assistantGetConversation: (conversationId) => call<ConversationDetail>('assistant_get_conversation', { conversationId }),
-    assistantDeleteConversation: (conversationId) => call<void>('assistant_delete_conversation', { conversationId }),
-    assistantClearConversations: () => call<void>('assistant_clear_conversations'),
-    assistantEmailSummary: (emailId) => call<CachedEmailSummary | null>('assistant_email_summary', { emailId }),
-    assistantEmailActionItems: (emailId, timeZone) =>
-      call<CachedEmailActionItems | null>('assistant_email_action_items', timeZone ? { emailId, timeZone } : { emailId }),
-    assistantClearEmailSummaries: () => call<number>('assistant_clear_email_summaries'),
-    composeAssistState: () => call<ComposeAssistState>('compose_assist_state'),
-    composeAssistGrantConsent: () => call<AiConsent>('compose_assist_grant_consent'),
-    composeAssistStart: (draftId, task) => call<RunSnapshot>('compose_assist_start', { request: { draftId, task } }),
-    composeAssistCancel: (runId) => call<void>('compose_assist_cancel', { runId }),
-    composeAssistSnapshot: (runId) => call<RunSnapshot>('compose_assist_snapshot', { runId }),
-    onAssistantConversationsChanged: (listener) => subscribe<ConversationsChanged>(HOST_EVENTS.assistantConversations, listener),
+
+    // --- Local MCP & UI Diagnostics ---
     getMcpStatus: () => call<McpStatus>('mcp_get_status'),
     setMcpEnabled: (enabled) => call<McpStatus>('mcp_set_enabled', { enabled }),
     setMcpAllowTrash: (allowTrash) => call<McpStatus>('mcp_set_allow_trash', { allowTrash }),
@@ -1207,6 +1229,18 @@ export function createDesktopClient(): MailxClient {
     diagnoseMcp: () => call<McpDiagnostic>('mcp_diagnose'),
     reportUiFailure: (area) => call<void>('diagnostics_report_ui_failure', { area }),
     onMcpStatus: (listener) => subscribe<McpStatus>(HOST_EVENTS.mcp, listener),
+
+    // --- Desktop Native Encrypted Backup Dialogs ---
+    e2eeBackupExport: (request) => call<LocalSaveOutcome>('e2ee_backup_export', { request }),
+    e2eeBackupPick: () => call<E2eePickedBackup | null>('e2ee_backup_pick'),
+    e2eeBackupPreview: (request) => call<E2eeMergePreview>('e2ee_backup_preview', { request }),
+    e2eeBackupImport: (request) => call<E2eeBackupImportOutcome>('e2ee_backup_import', { request }),
+    saveSyncRecoveryKey: async (text) => {
+      const outcome = await call<AttachmentSaveOutcome>('attachments_save', {
+        syncRecoveryKeyText: text,
+      })
+      return outcome.status === 'saved' ? 'saved' : 'cancelled'
+    },
   }
 }
 

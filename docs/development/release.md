@@ -46,7 +46,7 @@
 - **普通 PR 禁止修改 `CHANGELOG.md`**：由 CI（`scripts/check-changelog-pr.mjs`）自动拦截，避免并发 PR 频繁冲突；确需单独修复历史日志错字时，可为 PR 加上 `changelog-fix` 标签豁免。
 - **发版 PR 统一汇总**：发版时运行 `bun run release:collect`（或使用项目内置的 `.agents/skills/release/SKILL.md`）收集上一个 `v*` 标签以来的提交与 PR，整理面向用户的中英双语条目写入 `## [Unreleased]`，再由 `bun run version:bump` 归并成版本小节。同一功能的多个 PR 可合并为一条精炼条目并列出全部 PR 链接。
 - 按以下固定顺序分到对应分类（没有内容的分类不写）：`### 🚀 Feature`（新功能）、`### ✨ Optimization`（行为不变的改进）、`### 🩹 Fixed`（缺陷修复）、`### 🔐 Security`（HTML 隔离、凭证、权限、代理等加固）、`### 🔄 Changed`（不兼容的行为、数据格式、配置变化与移除的功能）。每条以 `- ` 开头，`bun run version:check --release` 会校验分类标题、顺序、中英 ` / ` 分隔符与末尾完整 PR 链接。
-- 条目写给用户看，一行一句；测试、CI、重构、文档等内部改动不写。结尾带 PR 的完整链接，例如 `([#25](https://github.com/GuqierMcl/MailX/pull/25))`：`#25` 这种简写在 Release 页面里会被 GitHub 自动链接，但在仓库的 `.md` 文件里不会，完整链接两处都可点击。
+- 条目写给用户看，一行一句；测试、CI、重构、文档等内部改动不写。在自托管 `server` 与移动端（`mobile-ffi` / `mobile`）尚未正式发布前，`bun run release:collect` 会将只改动未发布宿主（`server/`、Docker / compose 文件、`mobile-ffi/`、`mobile/` 或其专属架构文档）的提交标记为 `[unreleased-host-only]`（JSON 字段 `unreleasedHostOnly: true`），这类内部提交**不得写入面向桌面用户的 `CHANGELOG.md`**。结尾带 PR 的完整链接，例如 `([#25](https://github.com/GuqierMcl/MailX/pull/25))`：`#25` 这种简写在 Release 页面里会被 GitHub 自动链接，但在仓库的 `.md` 文件里不会，完整链接两处都可点击。
 - **预发布版**不新增小节，发布说明取自 `[Unreleased]`，并自动加上“预发布版本”提示。
 - **正式版**：`version:bump` / `version:set` 把 `[Unreleased]` 归并为 `## [x.y.z] - 日期`、留下新的空 `[Unreleased]` 并更新底部对比链接。`[Unreleased]` 为空会被拒绝；确需跳过用 `--no-changelog`。
 - 发布说明末尾追加 `.github/release-install-notes.md`（安装说明：macOS 已签名并公证，Windows 未签名与钥匙串过渡提示）。内容随签名状态调整，见第 9 节。
@@ -95,13 +95,13 @@ CI 的变更检测把 PR 分成四类：只改文档、只改官网（可同时�
 
 `.github/workflows/release.yml`：
 
-Linux x64 与 ARM64 安装包均在原生 Ubuntu 24.04 环境构建，以 glibc 2.39 为基线。提高系统基线时需验证新基线上的实际启动，并在发布说明里告知旧系统用户先升级操作系统。既有 x64 AppImage 更新器按架构从 Latest 选择产物，无法按用户的 Linux 版本筛选。验证过渡版本时可使用工作流产物或 GitHub Pre-release，避免旧系统提前收到不兼容的自动更新。
+Linux x64 与 ARM64 安装包均运行在原生 Ubuntu 24.04 runner（`ubuntu-24.04` / `ubuntu-24.04-arm`）上，通过 `scripts/build-linux-installers.sh` 与 `scripts/lib/linux-builder.Dockerfile` 在同架构 `ubuntu:22.04` 容器中构建，以 **glibc 2.35** 为基线（覆盖 Ubuntu 22.04+、Debian 12+、Deepin 23/25、openKylin 2.0 / 银河麒麟 V11 等系统）。提高系统基线时需验证新基线上的实际启动，并在发布说明里告知旧系统用户先升级操作系统。既有 x64 AppImage 更新器按架构从 Latest 选择产物，无法按用户的 Linux 版本筛选。验证过渡版本时可使用工作流产物或 GitHub Pre-release，避免旧系统提前收到不兼容的自动更新。
 
-Linux 构建先运行 `bun scripts/prepare-linux-appimage.mjs --out "$RUNNER_TEMP/tauri-linux-appimage.json"`，再把该临时配置传给 `bun run tauri build --config "$RUNNER_TEMP/tauri-linux-appimage.json"`。脚本从构建机的 `pkg-config` 库目录解析 AppIndicator、Ayatana Indicator/Ido 与 dbusmenu 的五个 SONAME，检查 ELF、SONAME 和依赖闭包，并把真实文件复制到 AppImage 的 `usr/lib`。这组库由托盘后端动态加载，普通链接依赖扫描会遗漏；其余依赖和 RPATH 仍由 linuxdeploy 处理。macOS 与 Windows 继续使用原构建命令。
+Linux 容器构建内部先运行 `bun scripts/prepare-linux-appimage.mjs --out /tmp/tauri-linux-appimage.json`，再把该临时配置传给 `bun run tauri build --config /tmp/tauri-linux-appimage.json`。脚本从 `ubuntu:22.04` 容器的 `pkg-config` 库目录解析 AppIndicator、Ayatana Indicator/Ido 与 dbusmenu 的五个 SONAME，检查 ELF、SONAME 和依赖闭包，并把真实文件复制到 AppImage 的 `usr/lib`。这组库由托盘后端动态加载，普通链接依赖扫描会遗漏；其余依赖和 RPATH 仍由 linuxdeploy 处理。macOS 与 Windows 继续使用原构建命令。
 
 - **触发**：推送 `v*` 标签；或在 Actions 页手动 `Run workflow`（只构建、产物留在该次运行里 7 天，不创建 Release，用来调试工作流）。
 - **verify**：标签必须等于仓库版本（`v` + `package.json` 的 `version`）；`CHANGELOG.md` 必须可发布；标签指向的提交必须是 `main` 的祖先，且该提交在 `main` 上的 `CI result` 必须已经通过（发版提交在 `main` 上的判定规则见上文“发版 PR 的 CI”）。版本后缀只决定发布说明中的预发布提示，不设置 GitHub 的 Pre-release 标记。
-- **build**：macOS arm64（`macos-26`）、macOS x64（`macos-26-intel`）、Windows x64（`windows-2025`）、Windows ARM64（`windows-11-arm`，Windows 11 客户端，原生构建 `aarch64-pc-windows-msvc`）、Linux x64（`ubuntu-24.04`）、Linux ARM64（`ubuntu-24.04-arm`），都在 GitHub 的 `release` 环境里运行。`bun run tauri build` 生成 `.dmg`、`-setup.exe`、`.deb`、`.rpm`、`.AppImage`，并在 `bundle.createUpdaterArtifacts` 打开时额外生成可自更新的包（macOS `.app.tar.gz`、Windows NSIS `-setup.exe`、Linux `.AppImage`）与各自的 `.sig`。macOS 包必须用 SDK 26 或更新版本构建：macOS 26 起，用旧 SDK 构建的应用会进入兼容模式，红绿灯的大小和位置与标题栏布局不符。构建后由 `scripts/check-macos-sdk.sh` 用 `otool` 检查 `.app` 内每个可执行文件的 SDK 版本，同时识别 Intel 低部署目标使用的 `LC_VERSION_MIN_MACOSX` 与较新目标的 `LC_BUILD_VERSION`；未知或低于 26 均失败；本地开发构建使用本机的 Xcode 或命令行工具，版本可能与 CI 不同。Windows 构建后由 `scripts/check-windows-binaries.mjs` 读取主程序与 MCP sidecar 的 PE 头，确认 CPU 类型与平台一致（x64 为 `0x8664`，ARM64 为 `0xAA64`；NSIS 安装程序外壳本身始终是 x86，不在检查范围）。收集时统一改为 `MailX_<版本>_<平台><扩展名>`，例如 `MailX_<版本>_macos-arm64.app.tar.gz` 与 `MailX_<版本>_macos-x64.app.tar.gz`。任一平台失败即整体失败。
+- **build**：macOS arm64（`macos-26`）、macOS x64（`macos-26-intel`）、Windows x64（`windows-2025`）、Windows ARM64（`windows-11-arm`，Windows 11 客户端，原生构建 `aarch64-pc-windows-msvc`）、Linux x64（`ubuntu-24.04` 宿主机上的 `ubuntu:22.04` 构建容器）、Linux ARM64（`ubuntu-24.04-arm` 宿主机上的 `ubuntu:22.04` 构建容器），都在 GitHub 的 `release` 环境里运行。`bun run tauri build` 生成 `.dmg`、`-setup.exe`、`.deb`、`.rpm`、`.AppImage`，并在 `bundle.createUpdaterArtifacts` 打开时额外生成可自更新的包（macOS `.app.tar.gz`、Windows NSIS `-setup.exe`、Linux `.AppImage`）与各自的 `.sig`。macOS 包必须用 SDK 26 或更新版本构建：macOS 26 起，用旧 SDK 构建的应用会进入兼容模式，红绿灯的大小和位置与标题栏布局不符。构建后由 `scripts/check-macos-sdk.sh` 用 `otool` 检查 `.app` 内每个可执行文件的 SDK 版本，同时识别 Intel 低部署目标使用的 `LC_VERSION_MIN_MACOSX` 与较新目标的 `LC_BUILD_VERSION`；未知或低于 26 均失败；本地开发构建使用本机的 Xcode 或命令行工具，版本可能与 CI 不同。Windows 构建后由 `scripts/check-windows-binaries.mjs` 读取主程序与 MCP sidecar 的 PE 头，确认 CPU 类型与平台一致（x64 为 `0x8664`，ARM64 为 `0xAA64`；NSIS 安装程序外壳本身始终是 x86，不在检查范围）。Linux 构建后由 `scripts/build-linux-installers.sh --check` 在 `ubuntu:22.04` 容器中执行 `scripts/check-linux-installers.sh`，核对 `.deb` / `.rpm` / `.AppImage` 架构、依赖元数据与全部 ELF 的 `GLIBC_2.35` 上限。收集时统一改为 `MailX_<版本>_<平台><扩展名>`，例如 `MailX_<版本>_macos-arm64.app.tar.gz` 与 `MailX_<版本>_macos-x64.app.tar.gz`。任一平台失败即整体失败。
 - **release**：仅标签触发，全部平台成功后，用 `scripts/updater-manifest.mjs` 从收集到的包与 `CHANGELOG.md` 生成 `latest.json`（缺 `darwin-aarch64`、`darwin-x86_64`、`windows-x86_64`、`windows-aarch64`、`linux-x86_64`、`linux-aarch64` 任何一个就直接失败，不发出不完整的清单），再生成 `SHA256SUMS.txt` 并创建草稿 Release。同一标签重跑会替换自己上一次的草稿，已发布的 Release 绝不覆盖。
 
 改动 Linux 打包或 runner 后，先通过手动 Linux AppImage 工作流验证分支上的无签名包。在 main 上手动触发 Release 工作流，核对全部构建及签名产物后再打标签。`release` 环境只允许 main 和 `v*` 标签。
@@ -110,7 +110,7 @@ Linux 构建先运行 `bun scripts/prepare-linux-appimage.mjs --out "$RUNNER_TEM
 
 - **构建失败**：修复走新的 PR。签名失败时会报 `TAURI_SIGNING_PRIVATE_KEY` 之类的错误：检查 `release` 环境的 secrets 是否还在，以及 `…_PASSWORD` 是否与私钥的密码一致。私钥丢失后，已安装用户无法再自动更新，只能发一个内置新公钥的过渡版本。删除标签后在新的 main 提交上重打同名标签：`git push origin :refs/tags/vX.Y.Z && git tag -d vX.Y.Z`，再按第 6 步重新打标签。草稿 Release 会被替换。
 - **想改发布说明并重新生成**：改 `CHANGELOG.md` 走 PR 合并，然后同上删标签重打（版本号未发布前可以这样做）。
-- **已发布的版本有严重问题**：发一个新的补丁版，**不要复用版本号**，也不要移动已发布的标签。必要时把有问题的 Release 改回草稿或删除，让 `latest` 回退到上一个版本。
+- **已发布的版本有严重问题**：发一个新的补丁版，**不要复用版本号**，也不要移动已发布的标签。必要时优先把有问题的 Release 改回 Pre-release（同时会自动触发 CNB 镜像同步并尝试把 CNB 的 `latest` 恢复到上一个合法版本），或改回草稿 / 删除，让 `latest` 回退到上一个版本。
 
 ## 8. 更新器签名
 
@@ -144,8 +144,21 @@ macOS 安装包用 Apple Developer ID 签名并公证：Tauri 在构建时对 `.
 未签名阶段的安装版每次构建都被钥匙串当作新的应用。第一个签名版本仍会让老用户遇到一次钥匙串授权（旧条目由未签名身份创建），选择“始终允许”后，之后的签名版本沿用同一身份，不再询问。发版说明与用户指南要保留这条提示，直到确认老用户都已升级。
 - **验证**：签名与公证只能在真实 macOS 上确认，验证方法与通过标准见[验证指引](validation.md)。
 
-## 10. 尚未覆盖（后续阶段）
+## 10. CNB 镜像同步
+
+GitHub 始终是发布与更新的唯一事实源，CNB（`https://cnb.cool/NIEEX/MailX`）作为中国大陆下载与更新镜像单向同步，不阻塞主发布，也不会在草稿阶段提前暴露未验证的安装包：
+
+- **凭据隔离**：`CNB_TOKEN` 放在独立的 GitHub **`cnb-mirror` 环境**中（部署策略仅放行 `main` 分支与 `v*` 标签，需包含仓库代码读写与触发构建权限 `repo-cnb-trigger:rw`），与持有代码签名和更新器私钥的 `release` 环境完全隔离。两个镜像工作流均校验 `github.repository == 'GuqierMcl/MailX'`，防止 fork 误推。
+- **代码与标签同步**（`.github/workflows/sync-cnb.yml`）：推送 `v*` 标签、删除分支 / 标签、每 6 小时定时以及手动 `Run workflow` 时，强制单向同步全部分支与标签到 CNB。
+- **AtomGit 与 Gitee 代码镜像**（`.github/workflows/sync-atomgit.yml`、`.github/workflows/sync-gitee.yml`）：与 `sync-cnb.yml` 采用相同的触发条件、串行并发锁与全分支/标签强推机制，分别通过独立的 `atomgit-mirror`（`ATOMGIT_TOKEN`）与 `gitee-mirror`（`GITEE_TOKEN`）环境（均仅放行 `main` 与 `v*`）单向同步纯代码到 `https://atomgit.com/GuqierMcl/MailX` 与 `https://gitee.com/GuqierMcl/MailX`，不同步 Release 安装包。
+- **Release 与产物同步**（`.github/workflows/sync-cnb-release.yml` + `.cnb.yml` + `scripts/sync-cnb-release.mjs`）：
+  - 在 GitHub Release 触发 `published` / `unpublished` / `released` / `edited` / `deleted` 事件时自动运行，或通过 Actions 页手动 `Run workflow`（输入 `tag` 与可选 `overwrite`）补同步历史版本、修复偶发上传失败。草稿本身绝不会同步到 CNB；但将已发布的版本退回草稿或删除时，工作流会自动在 CNB 上将其降级为 `prerelease` 并将 CNB 的 `latest` 恢复为当前 GitHub Latest（未曾镜像到 CNB 的普通草稿编辑会直接跳过，不触发 CNB 构建）。
+  - GitHub Actions 先把最新 `main` 与目标标签推到 CNB，再调用 CNB OpenAPI 触发 `.cnb.yml` 中的 `api_trigger_mirror_release` 流水线并轮询等待完成；大文件传输完全在 CNB 构建机内网侧执行（使用 CNB 临时注入的 `$CNB_TOKEN`），避免跨境上传限速。
+  - CNB 侧增量拉取 CNB 尚未缓存的二进制包与 `.sig`（以及 `SHA256SUMS.txt`、`latest.json`），核对本地 SHA-256，重写 `latest.json` 下载前缀为 `https://cnb.cool/NIEEX/MailX/-/releases/download/<TAG>/` 并保留原 minisign 签名，同时更新 `SHA256SUMS.txt` 中 `latest.json` 对应行的摘要。
+  - 所有二进制包与 `.sig` 确认入库后，最后上传 `SHA256SUMS.txt` 与 `latest.json`；只有当该版本非 Pre-release 且等于 GitHub 当前 Latest 时，才在最后一步将 CNB Release 标记为 `make_latest`。若将原 Latest 改回 Pre-release、退回草稿或删除撤回，工作流会同步将其在 CNB 标记为 `prerelease` 并尝试把 CNB 上已存在的当前 GitHub Latest 恢复为 `latest`。
+
+## 11. 尚未覆盖（后续阶段）
 
 - **代码签名**：Windows Authenticode 尚未接入（开源项目可申请 SignPath Foundation 的免费签名，或购买 OV 证书）。macOS 已签名，但已签名安装包上的钥匙串首次授权仍需在真机按上一节确认。
 
-- **server**：并入 workspace 后与桌面端共用版本号和标签；在 `release.yml` 增加服务端二进制与容器镜像任务，镜像的 `latest` 与 `X.Y` 标签只给正式版。
+- **server 与 mobile**：`server/` 与 `mobile-ffi/` 已并入 workspace 共用版本号，但当前均处于测试 / 未发布阶段，尚未纳入桌面发版产物与面向用户的 `CHANGELOG.md`；待各自达到发布条件后，再在发布工作流中补充服务端二进制 / 容器镜像（`latest` 与 `X.Y` 标签只给正式版）及移动端构建产物。

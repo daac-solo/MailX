@@ -8,6 +8,7 @@ use std::fmt;
 
 use mail_parser::{Message, MessageParser, MessagePart, MimeHeaders, PartType};
 
+mod blocked_image;
 mod css;
 mod html;
 mod image_layout;
@@ -15,13 +16,14 @@ mod images;
 mod plain;
 mod quotes;
 
+pub(crate) use html::is_html_document;
 pub(crate) use html::plain_text as html_plain_text;
 pub(crate) use html::sanitize as sanitize_document;
 pub use quotes::fold_quotes;
 
 pub use html::{
     ResourceBinding, bind_numbered_resources, bind_resources, bind_resources_with_prefix,
-    is_allowed_link, prepare_autosize_html, remote_images,
+    data_image_at, is_allowed_link, prepare_autosize_html, remote_images,
 };
 
 /// Compute the CSP `'sha256-...'` source expression for a static host script.
@@ -36,13 +38,16 @@ pub fn csp_sha256_hash(script: &str) -> String {
 }
 pub use image_layout::RemoteImageRole;
 pub(crate) use image_layout::{RemoteImageSlot, remote_image_slots};
-pub(crate) use images::remote_raster_format;
 pub use images::{
-    InlineImage, MAX_REMOTE_IMAGE_OUTPUT_BYTES, decode_remote_raster, validate as validate_image,
-    validate_upload,
+    DecodedRgbaImage, InlineImage, MAX_REMOTE_IMAGE_OUTPUT_BYTES, decode_remote_raster,
+    decode_rgba, validate as validate_image, validate_upload,
+};
+pub(crate) use images::{
+    RemoteDecodeError, decode_remote_image, sniff_attachment_image_mime, sniff_upload_image_mime,
+    validate_cached_image,
 };
 
-pub const SANITIZER_VERSION: u32 = 7;
+pub const SANITIZER_VERSION: u32 = 9;
 pub const MAX_MESSAGE_BYTES: usize = 100 * 1024 * 1024;
 pub const MAX_BODY_BYTES: usize = 20 * 1024 * 1024;
 pub const MAX_MIME_DEPTH: usize = 30;
@@ -60,6 +65,8 @@ pub struct Rendered {
     pub remote_images_blocked: u32,
     pub truncated: bool,
     pub parts: Vec<RenderedPart>,
+    /// Sanitized `List-Unsubscribe` header extracted from raw MIME, if valid.
+    pub list_unsubscribe: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -98,6 +105,14 @@ impl std::error::Error for RenderError {}
 /// `message_id` identifies the owner's scope; actual URL authority and document
 /// tokens belong to the host, and never come from the message itself.
 pub fn render(raw: &[u8], message_id: &str) -> Result<Rendered, RenderError> {
+    render_stored(raw, message_id, false)
+}
+
+pub(crate) fn render_stored(
+    raw: &[u8],
+    message_id: &str,
+    allow_deferred_stubs: bool,
+) -> Result<Rendered, RenderError> {
     if message_id.is_empty() {
         return Err(RenderError::Protocol);
     }
@@ -105,19 +120,32 @@ pub fn render(raw: &[u8], message_id: &str) -> Result<Rendered, RenderError> {
     let entities = entities(&message)?;
     let mut truncated = false;
     let mut plain_text = collect_body(&message, false, &mut truncated);
+    // Some senders put a complete HTML document into the text/plain part, so
+    // that "plain text" is markup with no readable text of its own.
+    let plain_is_document = plain_text.as_deref().is_some_and(html::is_html_document);
     let mut raw_html = collect_body(&message, true, &mut truncated);
     if raw_html.is_none()
         && let Some(text) = plain_text.as_deref().filter(|text| !text.trim().is_empty())
     {
-        raw_html = Some(plain::to_html(text));
+        raw_html = Some(if plain_is_document {
+            text.to_owned()
+        } else {
+            plain::to_html(text)
+        });
     }
     let mut links = Vec::new();
     let mut remote_images_blocked = 0;
     let sanitized_html = raw_html.map(|body| {
+        // A document nested verbatim inside a `<pre>` (verification-code and
+        // notification templates often do this) reads as preformatted source;
+        // unwrap it so the real layout applies.
+        let body = html::unwrap_pre_wrapped_document(&body);
         let sanitized = html::sanitize(&body);
         links = sanitized.links;
         remote_images_blocked = sanitized.remote_images_blocked;
-        if plain_text.is_none() {
+        // Derive the readable text from the rendered document when there is no
+        // plain part, and when the plain part only carried HTML source.
+        if plain_text.is_none() || plain_is_document {
             let text = html::plain_text(&sanitized.html);
             plain_text = Some(truncate(text, &mut truncated));
         }
@@ -130,19 +158,43 @@ pub fn render(raw: &[u8], message_id: &str) -> Result<Rendered, RenderError> {
             continue;
         }
         let content_id = entity.part.content_id().map(normalize_cid);
-        let filename = entity.part.attachment_name().map(str::to_owned);
+        let mime_type = mime_type(entity.part);
+        let filename = part_filename(entity.part, &mime_type);
         references.push(html::PartReference {
             part_index: entity.index,
             content_id: content_id.clone(),
             filename: filename.clone(),
             content_location: entity.part.content_location().map(str::to_owned),
         });
+        let bytes = part_bytes(entity.part);
+        let mut size = bytes.len() as u64;
+        if allow_deferred_stubs
+            && bytes.is_empty()
+            && entity
+                .part
+                .content_disposition()
+                .is_some_and(|value| value.ctype().eq_ignore_ascii_case("attachment"))
+            && let Some(estimate) = entity
+                .part
+                .headers()
+                .iter()
+                .find(|header| {
+                    header
+                        .name()
+                        .eq_ignore_ascii_case("X-MailX-Deferred-Attachment")
+                })
+                .and_then(|header| header.value().as_text())
+                .and_then(|value| value.trim().parse::<u64>().ok())
+                .filter(|size| *size <= MAX_MESSAGE_BYTES as u64)
+        {
+            size = estimate;
+        }
         parts.push(RenderedPart {
             part_index: entity.index,
             content_id,
             filename,
-            mime_type: mime_type(entity.part),
-            size: part_bytes(entity.part).len() as u64,
+            mime_type,
+            size,
             is_inline: is_inline(entity.part),
         });
     }
@@ -151,6 +203,7 @@ pub fn render(raw: &[u8], message_id: &str) -> Result<Rendered, RenderError> {
     // the MIME tree is available; the result is an ordinary part slot.
     let sanitized_html =
         sanitized_html.map(|html| html::resolve_part_references(&html, &references));
+    let list_unsubscribe = crate::mail::unsubscribe::extract_list_unsubscribe(&message);
     Ok(Rendered {
         plain_text,
         sanitized_html,
@@ -158,6 +211,7 @@ pub fn render(raw: &[u8], message_id: &str) -> Result<Rendered, RenderError> {
         remote_images_blocked,
         truncated,
         parts,
+        list_unsubscribe,
     })
 }
 
@@ -167,10 +221,17 @@ pub fn render(raw: &[u8], message_id: &str) -> Result<Rendered, RenderError> {
 pub fn partial_text(raw: &[u8]) -> Result<String, RenderError> {
     let message = parse(raw)?;
     let mut truncated = false;
-    let text = match collect_body(&message, false, &mut truncated) {
-        Some(text) if !text.trim().is_empty() => text,
-        _ => collect_body(&message, true, &mut truncated)
-            .map(|body| html::plain_text(&html::sanitize(&body).html))
+    let plain = collect_body(&message, false, &mut truncated);
+    let plain_is_document = plain.as_deref().is_some_and(html::is_html_document);
+    let html_body = collect_body(&message, true, &mut truncated)
+        .or_else(|| plain_is_document.then(|| plain.clone()).flatten());
+    let text = match plain {
+        Some(text) if !plain_is_document && !text.trim().is_empty() => text,
+        _ => html_body
+            .map(|body| {
+                let body = html::unwrap_pre_wrapped_document(&body);
+                html::plain_text(&html::sanitize(&body).html)
+            })
             .unwrap_or_default(),
     };
     Ok(text.split_whitespace().collect::<Vec<_>>().join(" "))
@@ -313,12 +374,20 @@ pub fn attachment_contents(raw: &[u8]) -> Result<Vec<DecodedAttachment>, RenderE
     Ok(entities(&message)?
         .into_iter()
         .filter(listed_attachment)
-        .map(|entity| DecodedAttachment {
-            file_name: entity.part.attachment_name().map(str::to_owned),
-            mime_type: mime_type(entity.part),
-            bytes: part_bytes(entity.part).to_vec(),
+        .map(|entity| {
+            let mime_type = mime_type(entity.part);
+            DecodedAttachment {
+                file_name: part_filename(entity.part, &mime_type),
+                mime_type,
+                bytes: part_bytes(entity.part).to_vec(),
+            }
         })
         .collect())
+}
+
+fn part_filename(part: &mail_parser::MessagePart<'_>, mime_type: &str) -> Option<String> {
+    part.attachment_name()
+        .map(|name| crate::mail::filename::repair_folded_extension(name, mime_type))
 }
 
 pub(crate) fn parse(raw: &[u8]) -> Result<Message<'_>, RenderError> {
@@ -468,16 +537,22 @@ fn normalize_cid(cid: &str) -> String {
         .to_owned()
 }
 
+/// A part is an embedded resource only when the body can point at it: by a
+/// `Content-ID` (`cid:`), or by `Content-Location`, which some senders use for
+/// relative references. An `inline` label alone is not enough — clients also
+/// label ordinary image attachments inline, and hiding those loses the file.
+/// Such a part is listed as an attachment instead.
 fn is_inline(part: &MessagePart<'_>) -> bool {
-    if let Some(disposition) = part.content_disposition() {
-        if disposition.ctype().eq_ignore_ascii_case("attachment") {
-            return false;
-        }
-        if disposition.ctype().eq_ignore_ascii_case("inline") {
-            return true;
-        }
+    if let Some(disposition) = part.content_disposition()
+        && disposition.ctype().eq_ignore_ascii_case("attachment")
+    {
+        return false;
     }
-    part.content_id().is_some() || matches!(part.body, PartType::InlineBinary(_))
+    part.content_id()
+        .is_some_and(|id| !normalize_cid(id).is_empty())
+        || part
+            .content_location()
+            .is_some_and(|location| !location.trim().is_empty())
 }
 
 fn part_bytes<'a>(part: &'a MessagePart<'a>) -> &'a [u8] {

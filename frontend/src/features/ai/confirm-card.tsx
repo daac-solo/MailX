@@ -10,13 +10,13 @@ import { cn } from '@/lib/utils'
 import type { ConfirmStatus, SavedOutcome } from './chat-model'
 
 /** Which words the card uses: the action, narrowed by what exactly it changes. */
-type ConfirmKind = 'send' | 'retrySend' | 'cancelSend' | 'archive' | 'unarchive' | 'flags' | 'refresh' | 'draftCreate' | 'draftUpdate' | 'draftDelete'
+type ConfirmKind = 'send' | 'retrySend' | 'cancelSend' | 'archive' | 'unarchive' | 'flags' | 'tags' | 'refresh' | 'draftCreate' | 'draftUpdate' | 'draftDelete'
 
 function confirmKind({ details }: ConfirmationRequest): ConfirmKind {
   switch (details.type) {
     case 'send': return 'send'
     case 'outbox': return details.retry ? 'retrySend' : 'cancelSend'
-    case 'organize': return details.change.type === 'flags' ? 'flags' : details.change.type
+    case 'organize': return details.change.type
     case 'draft': return details.change.type === 'create' ? 'draftCreate' : details.change.type === 'delete' ? 'draftDelete' : 'draftUpdate'
   }
 }
@@ -49,6 +49,7 @@ function rows(details: ConfirmationDetails): { label: string; value: string; blo
         { label: field('emails'), value: t('ai:chat.confirm.emailCount', { count: details.count }) },
         ...(subjects.length > 0 ? [{ label: '', value: subjects.join('\n') + (more ? '\n…' : ''), block: true }] : []),
         ...(details.change.type === 'flags' ? [{ label: field('change'), value: flagChange(details.change.isRead, details.change.isStarred) }] : []),
+        ...(details.change.type === 'tags' ? [{ label: field('change'), value: tagChange(details.change.add, details.change.remove) }] : []),
       ]
     }
     case 'draft': return [
@@ -64,6 +65,15 @@ function flagChange(isRead: boolean | null, isStarred: boolean | null) {
     ...(isStarred === null ? [] : [t(isStarred ? 'ai:chat.confirm.change.star' : 'ai:chat.confirm.change.unstar')]),
   ]
   return parts.join(t('ai:chat.confirm.change.separator'))
+}
+
+function tagChange(addTags: string[], removeTags: string[]) {
+  const sep = t('ai:chat.confirm.change.separator')
+  const parts = [
+    ...(addTags.length > 0 ? [t('ai:chat.confirm.change.addTags', { tags: addTags.join(sep) })] : []),
+    ...(removeTags.length > 0 ? [t('ai:chat.confirm.change.removeTags', { tags: removeTags.join(sep) })] : []),
+  ]
+  return parts.join(sep)
 }
 
 function draftField(name: string) {
@@ -157,7 +167,7 @@ export function ConfirmCard({ request, status, onRespond, onAnswered, cardRef }:
             {rows(request.details).map((row, index) => (
               <div key={index} className="contents">
                 <dt className="text-muted-foreground">{row.label}</dt>
-                <dd className={cn('min-w-0 wrap-anywhere', row.block && 'line-clamp-4 whitespace-pre-line text-muted-foreground', !row.label && 'col-span-2 col-start-1')}>{row.value}</dd>
+                <dd className={cn('min-w-0 wrap-anywhere select-text', row.block && 'line-clamp-4 whitespace-pre-line text-muted-foreground', !row.label && 'col-span-2 col-start-1')}>{row.value}</dd>
               </div>
             ))}
           </dl>

@@ -163,7 +163,9 @@ impl Fixture {
                 is_flagged: mail.starred,
                 flags: vec![],
                 has_attachment: mail.attachment,
-                classification_hints: 0,
+                detected_category: crate::mail::MailCategory::Personal,
+                is_code_candidate: false,
+                list_unsubscribe: None,
             })
             .collect();
         self.service
@@ -221,7 +223,14 @@ impl Fixture {
 
     fn overview(&self, since_minutes_ago: Option<i64>) -> MailOverview {
         let since = since_minutes_ago.map(|minutes| at(self.now, minutes));
-        overview_at(&self.service, since.as_deref(), None, self.now).unwrap()
+        overview_at(
+            &self.service,
+            since.as_deref(),
+            None,
+            self.now,
+            &OverviewScope::default(),
+        )
+        .unwrap()
     }
 }
 
@@ -536,6 +545,71 @@ fn recent_attachments_list_known_names_newest_first() {
 }
 
 #[test]
+fn account_scope_applies_before_rankings_limits_and_activity_counts() {
+    let mut f = setup();
+    let work = f.put(
+        0,
+        "INBOX",
+        &[Mail {
+            starred: true,
+            attachment: true,
+            ..mail("Work attachment", 13)
+        }],
+    );
+    f.put(0, "Sent", &[mail("Work sent", 14)]);
+    let home: [Mail; 8] = std::array::from_fn(|_| Mail {
+        starred: true,
+        attachment: true,
+        ..mail("Home attachment", 1)
+    });
+    f.put(1, "INBOX", &home);
+    f.put(
+        1,
+        "Sent",
+        &[mail("Home sent", 2), mail("Another home sent", 3)],
+    );
+    let starts = day_starts();
+    let since = at(f.now, 60);
+    let overview = |ids| {
+        overview_at(
+            &f.service,
+            Some(&since),
+            Some(&starts),
+            f.now,
+            &OverviewScope::new(ids).unwrap(),
+        )
+        .unwrap()
+    };
+
+    let global = overview(None);
+    assert_eq!(global.new_mail.total, 9);
+    assert_eq!(global.new_mail.latest.len(), OVERVIEW_LATEST as usize);
+    assert!(global.new_mail.latest.iter().all(|mail| mail.id != work[0]));
+    let work_ids = [f.accounts[0].id.clone()];
+    let scoped = overview(Some(work_ids.as_slice()));
+    assert_eq!(scoped.new_mail.total, 1);
+    assert_eq!(scoped.new_mail.latest[0].id, work[0]);
+    assert_eq!(scoped.new_mail.senders[0].count, 1);
+    assert_eq!(scoped.starred_unread, 1);
+    assert!(scoped.unread_senders.is_empty());
+    assert_eq!(scoped.focused_unread[0].id, work[0]);
+    assert_eq!(scoped.recent_attachments[0].email.id, work[0]);
+    let activity = scoped.activity.unwrap();
+    assert_eq!(activity.today.unread, 1);
+    assert_eq!(activity.sent_last_week, 1);
+
+    let empty = overview(Some(&[]));
+    assert_eq!(empty.new_mail, NewMailOverview::default());
+    assert_eq!(empty.starred_unread, 0);
+    assert!(empty.focused_unread.is_empty() && empty.recent_attachments.is_empty());
+    let activity = empty.activity.unwrap();
+    assert_eq!(activity.today.unread, 0);
+    assert_eq!(activity.sent_last_week, 0);
+    assert!(activity.top_contacts.is_empty());
+    assert!(!activity.previous_week_complete);
+}
+
+#[test]
 fn query_rejects_unknown_fields_and_invalid_since() {
     assert!(
         serde_json::from_value::<MailOverviewQuery>(json!({"since": null, "now": "x"})).is_err()
@@ -656,7 +730,9 @@ impl Fixture {
                     is_flagged: false,
                     flags: vec![],
                     has_attachment: false,
-                    classification_hints: 0,
+                    detected_category: crate::mail::MailCategory::Personal,
+                    is_code_candidate: false,
+                    list_unsubscribe: None,
                 }
             })
             .collect();
@@ -722,10 +798,16 @@ impl Fixture {
     }
 
     fn activity(&self) -> OverviewActivity {
-        overview_at(&self.service, None, Some(&day_starts()), self.now)
-            .unwrap()
-            .activity
-            .unwrap()
+        overview_at(
+            &self.service,
+            None,
+            Some(&day_starts()),
+            self.now,
+            &OverviewScope::default(),
+        )
+        .unwrap()
+        .activity
+        .unwrap()
     }
 }
 
@@ -1058,6 +1140,7 @@ fn day_starts_are_validated() {
             &MailOverviewQuery {
                 since: None,
                 day_starts: Some(starts),
+                ..Default::default()
             },
             now,
         )
@@ -1099,5 +1182,94 @@ fn day_starts_are_validated() {
             .unwrap()
             .day_starts,
         None
+    );
+}
+
+#[test]
+fn priority_unread_and_blocked_exclusion_in_overview() {
+    let mut f = setup();
+    let vip = "vip@example.test";
+    let blocked = "blocked@example.test";
+    let normal = "normal@example.test";
+
+    let inbox_ids = f.put(
+        0,
+        "INBOX",
+        &[
+            Mail {
+                starred: true,
+                attachment: true,
+                ..mail("vip-unread", 5)
+            },
+            Mail {
+                read: true,
+                ..mail("vip-read", 6)
+            },
+            Mail {
+                starred: true,
+                attachment: true,
+                ..mail("blocked-unread", 4)
+            },
+            mail("normal-unread", 3),
+        ],
+    );
+    f.db.execute(
+        "UPDATE messages SET from_address = ?2 WHERE id IN (?1, ?3)",
+        params![inbox_ids[0], vip, inbox_ids[1]],
+    )
+    .unwrap();
+    f.db.execute(
+        "UPDATE messages SET from_address = ?2 WHERE id = ?1",
+        params![inbox_ids[2], blocked],
+    )
+    .unwrap();
+    f.db.execute(
+        "UPDATE messages SET from_address = ?2 WHERE id = ?1",
+        params![inbox_ids[3], normal],
+    )
+    .unwrap();
+    f.set_preview(&inbox_ids[0], "Your verification code is 111222.");
+    f.set_preview(&inbox_ids[2], "Your verification code is 999888.");
+
+    // Junk/Trash priority unread must not inflate inbox priority_unread.
+    let junk_ids = f.put(0, "Junk", &[mail("vip-junk", 2)]);
+    f.db.execute(
+        "UPDATE messages SET from_address = ?2 WHERE id = ?1",
+        params![junk_ids[0], vip],
+    )
+    .unwrap();
+
+    f.service
+        .set_sender_rule(
+            vip,
+            crate::mail::SenderRuleState {
+                is_priority: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    f.service
+        .set_sender_rule(
+            blocked,
+            crate::mail::SenderRuleState {
+                is_blocked: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    let overview = f.overview(Some(60));
+    assert_eq!(overview.priority_unread, 1);
+    assert_eq!(overview.starred_unread, 1);
+    assert_eq!(overview.new_mail.total, 3);
+    assert_eq!(overview.verification_codes.len(), 1);
+    assert_eq!(overview.verification_codes[0].email_id, inbox_ids[0]);
+    assert_eq!(overview.recent_attachments.len(), 1);
+    assert_eq!(overview.recent_attachments[0].email.id, inbox_ids[0]);
+    assert!(
+        overview
+            .unread_senders
+            .iter()
+            .all(|sender| sender.address != blocked)
     );
 }

@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { CircleArrowUp01Icon } from '@hugeicons/core-free-icons'
@@ -15,17 +16,45 @@ import { indicatorLabel } from './details'
 export function UpdateIndicator({ snapshot, onOpen }: { snapshot: UpdateSnapshot; onOpen: () => void }) {
   useTranslation()
   const label = indicatorLabel(snapshot)
-  if (!label) return null
+  const [lastVisible, setLastVisible] = useState<{ label: string; snapshot: UpdateSnapshot } | null>(
+    label ? { label, snapshot } : null,
+  )
+  if (label && (lastVisible?.label !== label || lastVisible?.snapshot !== snapshot)) {
+    setLastVisible({ label, snapshot })
+  }
+  const visible = Boolean(label)
+  const display = visible && label ? { label, snapshot } : lastVisible
+  if (!display) return null
+
   // A notify-only edition never downloads: it only ever shows the found state.
-  const phase = snapshot.canInstall ? snapshot.phase : 'available'
-  const percent = downloadPercent(snapshot)
+  const phase = display.snapshot.canInstall ? display.snapshot.phase : 'available'
+  const percent = downloadPercent(display.snapshot)
   const iconTone = phase === 'ready'
     ? 'text-emerald-600 dark:text-emerald-400'
     : phase === 'failed'
       ? 'text-destructive'
       : 'text-sky-600 dark:text-sky-400'
+  const overflowIcon = phase === 'downloading'
+    ? <ProgressRing percent={percent ?? 0} />
+    : <HugeiconsIcon icon={CircleArrowUp01Icon} strokeWidth={2} className={iconTone} />
+  const overflowDot = phase === 'failed' ? 'bg-destructive' : phase === 'ready' ? 'bg-emerald-500' : phase === 'available' ? 'bg-sky-500' : null
+  const overflowSeverity = phase === 'failed' ? 'error' : phase === 'ready' ? 'success' : 'info'
+
   return (
-    <TitleBarActions side="trailing" order={-1}>
+    <TitleBarActions
+      side="trailing"
+      order={-1}
+      visible={visible}
+      overflow={{
+        id: 'updater',
+        priority: 4,
+        label: display.label,
+        icon: overflowIcon,
+        dot: overflowDot,
+        dotSeverity: overflowSeverity,
+        onSelect: onOpen,
+      }}
+    >
       <Tooltip>
         <TooltipTrigger
           render={(
@@ -33,7 +62,7 @@ export function UpdateIndicator({ snapshot, onOpen }: { snapshot: UpdateSnapshot
               variant="ghost"
               size="icon-sm"
               className={phase === 'ready' ? 'bg-emerald-500/10 hover:bg-emerald-500/15 dark:bg-emerald-400/10 dark:hover:bg-emerald-400/15' : undefined}
-              aria-label={label}
+              aria-label={display.label}
               onClick={onOpen}
             />
           )}
@@ -49,7 +78,7 @@ export function UpdateIndicator({ snapshot, onOpen }: { snapshot: UpdateSnapshot
               </span>
             )}
         </TooltipTrigger>
-        <TooltipContent side="bottom">{label}</TooltipContent>
+        <TooltipContent side="bottom">{display.label}</TooltipContent>
       </Tooltip>
     </TitleBarActions>
   )

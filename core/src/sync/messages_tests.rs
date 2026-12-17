@@ -90,7 +90,9 @@ fn fixture_with(account_config: serde_json::Value, role: FolderRole) -> Fixture 
             | CoreEvent::AccountRemoved(_)
             | CoreEvent::MailStateChanged(_)
             | CoreEvent::SnoozeDue(_)
-            | CoreEvent::Backfill(_) => {}
+            | CoreEvent::Backfill(_)
+            | CoreEvent::E2eeSync(_)
+            | CoreEvent::BodyDownloadProgress(_) => {}
         }),
     });
     let token = WorkerToken {
@@ -653,11 +655,18 @@ async fn rejected_partial_fetch_is_not_committed_and_retries_cleanly() {
 }
 
 #[tokio::test]
-async fn vanished_uid_between_search_and_fetch_keeps_coverage_incomplete() {
+async fn missing_header_for_a_live_uid_keeps_coverage_incomplete() {
     let fixture = fixture();
     let mut first = commands(21, &[2, 3]);
     add_headers(&mut first, &[(3, "Survivor")]);
-    assert!(run(&fixture, first, false).await.is_err());
+    first.push((
+        "UID SEARCH UID 2".into(),
+        "* SEARCH 2\r\n{tag} OK searched\r\n".into(),
+    ));
+    assert!(matches!(
+        run(&fixture, first, false).await,
+        Err(SyncError::Imap(crate::imap::ImapError::Mailbox(_)))
+    ));
     let page = fixture
         .service
         .lock()
@@ -682,6 +691,213 @@ async fn vanished_uid_between_search_and_fetch_keeps_coverage_incomplete() {
             .coverage
             .headers_complete
     );
+}
+
+#[tokio::test]
+async fn stale_unread_search_uids_do_not_block_later_header_batches() {
+    let fixture = fixture();
+    let stale = (201..=400)
+        .map(|uid| uid.to_string())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut script = commands(21, &[2]);
+    script[2].1 =
+        "* STATUS INBOX (MESSAGES 202 UNSEEN 201 UIDNEXT 401 UIDVALIDITY 21)\r\n{tag} OK\r\n"
+            .into();
+    script[3].1 =
+        "* 202 EXISTS\r\n* OK [UIDVALIDITY 21] current\r\n* OK [UIDNEXT 401] next\r\n{tag} OK\r\n"
+            .into();
+    script.extend([
+        (
+            "UID SEARCH UNSEEN".into(),
+            format!("* SEARCH 50 {stale}\r\n{{tag}} OK searched\r\n"),
+        ),
+        (
+            "UID FETCH 201:400 (UID FLAGS INTERNALDATE".into(),
+            "{tag} OK no matching UIDs\r\n".into(),
+        ),
+        (
+            "UID SEARCH UID 201:400".into(),
+            "{tag} OK no matching UIDs\r\n".into(),
+        ),
+        (
+            "UID FETCH 2,50 (UID FLAGS INTERNALDATE".into(),
+            header(2, "Recent") + &header(50, "Older unread") + "{tag} OK fetched\r\n",
+        ),
+    ]);
+    run(&fixture, script, true).await.unwrap();
+    let service = fixture.service.lock().unwrap();
+    let page = service.list_emails(&EmailListQuery::default()).unwrap();
+    assert_eq!(page.items.len(), 2);
+    assert!(page.coverage.headers_complete);
+}
+
+#[tokio::test]
+async fn impossible_unread_search_is_filtered_before_the_limit_and_cached_flags_are_rechecked() {
+    let fixture = fixture();
+    let old_time = chrono::Utc::now() - chrono::Duration::days(90);
+    let mut seed = commands(21, &[60, 300]);
+    seed.push(fetched(&[
+        header_with(300, "Vanished", "", old_time),
+        header_with(60, "Read remotely", "", old_time),
+    ]));
+    run(&fixture, seed, true).await.unwrap();
+
+    let stale = (201..=1002)
+        .map(|uid| uid.to_string())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut script = commands(21, &[2]);
+    script[2].1 =
+        "* STATUS INBOX (MESSAGES 3 UNSEEN 1 UIDNEXT 1003 UIDVALIDITY 21)\r\n{tag} OK\r\n".into();
+    script[3].1 =
+        "* 3 EXISTS\r\n* OK [UIDVALIDITY 21] current\r\n* OK [UIDNEXT 1003] next\r\n{tag} OK\r\n"
+            .into();
+    script.extend([
+        (
+            "UID SEARCH UNSEEN".into(),
+            format!("* SEARCH 50 60 {stale}\r\n{{tag}} OK searched\r\n"),
+        ),
+        (
+            "UID SEARCH UID 50,60,201:698".into(),
+            // Both 50 and 60 still exist (2 candidates != STATUS UNSEEN 1),
+            // while 60 is actually \Seen remotely and 300 has vanished.
+            "* SEARCH 50 60\r\n{tag} OK searched\r\n".into(),
+        ),
+        (
+            "UID SEARCH UID 699:1002".into(),
+            "{tag} OK no matching UIDs\r\n".into(),
+        ),
+        (
+            "UID FETCH 2,50 (UID FLAGS INTERNALDATE".into(),
+            header_with(2, "Recent", "\\Seen", chrono::Utc::now())
+                + &header_with(50, "Older unread", "", old_time)
+                + "{tag} OK fetched\r\n",
+        ),
+        (
+            "UID FETCH 60,300 (UID FLAGS)".into(),
+            "* 1 FETCH (UID 60 FLAGS (\\Seen))\r\n{tag} OK flags\r\n".into(),
+        ),
+        (
+            "UID SEARCH UID 300".into(),
+            "{tag} OK no matching UIDs\r\n".into(),
+        ),
+    ]);
+    run(&fixture, script, true).await.unwrap();
+    let service = fixture.service.lock().unwrap();
+    let page = service.list_emails(&EmailListQuery::default()).unwrap();
+    assert_eq!(page.items.len(), 3);
+    assert!(
+        page.items
+            .iter()
+            .any(|item| item.subject == "Older unread" && !item.is_read)
+    );
+    assert!(
+        page.items
+            .iter()
+            .any(|item| item.subject == "Read remotely" && item.is_read)
+    );
+    assert!(page.items.iter().all(|item| item.subject != "Vanished"));
+    assert!(page.coverage.headers_complete);
+    assert_eq!(
+        service.mail_folders(&fixture.account_id).unwrap()[0].unread_count,
+        1
+    );
+}
+
+#[tokio::test]
+async fn rejected_uid_recheck_for_impossible_unread_search_still_syncs_ordinary_window() {
+    let fixture = fixture();
+    let mut script = commands(21, &[2]);
+    script[2].1 =
+        "* STATUS INBOX (MESSAGES 2 UNSEEN 1 UIDNEXT 300 UIDVALIDITY 21)\r\n{tag} OK\r\n".into();
+    script[3].1 =
+        "* 2 EXISTS\r\n* OK [UIDVALIDITY 21] current\r\n* OK [UIDNEXT 300] next\r\n{tag} OK\r\n"
+            .into();
+    script.extend([
+        (
+            "UID SEARCH UNSEEN".into(),
+            "* SEARCH 50 201 202\r\n{tag} OK searched\r\n".into(),
+        ),
+        (
+            "UID SEARCH UID 50,201:202".into(),
+            "{tag} NO UID search unsupported\r\n".into(),
+        ),
+        (
+            "UID FETCH 2 (UID FLAGS INTERNALDATE".into(),
+            header(2, "Recent") + "{tag} OK fetched\r\n",
+        ),
+    ]);
+    run(&fixture, script, true).await.unwrap();
+    let service = fixture.service.lock().unwrap();
+    let page = service.list_emails(&EmailListQuery::default()).unwrap();
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].subject, "Recent");
+    assert!(page.coverage.headers_complete);
+    assert_eq!(
+        service.mail_folders(&fixture.account_id).unwrap()[0].unread_count,
+        1
+    );
+}
+
+#[tokio::test]
+async fn status_fallback_impossible_unread_search_uses_filtered_count_within_exists() {
+    let fixture = fixture();
+    let old_time = chrono::Utc::now() - chrono::Duration::days(90);
+    let mut script = commands(21, &[2]);
+    script[2].1 =
+        "* STATUS \"???\" (MESSAGES 999 UNSEEN 888 UIDNEXT 999 UIDVALIDITY 999)\r\n{tag} OK\r\n"
+            .into();
+    script[3].1 =
+        "* 2 EXISTS\r\n* OK [UIDVALIDITY 21] current\r\n* OK [UIDNEXT 300] next\r\n{tag} OK\r\n"
+            .into();
+    script.insert(
+        4,
+        (
+            "UID SEARCH UNSEEN".into(),
+            "* SEARCH 50 201 202\r\n{tag} OK searched\r\n".into(),
+        ),
+    );
+    script.extend([
+        (
+            "UID SEARCH UID 50,201:202".into(),
+            "* SEARCH 50\r\n{tag} OK searched\r\n".into(),
+        ),
+        (
+            "UID FETCH 2,50 (UID FLAGS INTERNALDATE".into(),
+            header_with(2, "Recent", "\\Seen", chrono::Utc::now())
+                + &header_with(50, "Older unread", "", old_time)
+                + "{tag} OK fetched\r\n",
+        ),
+    ]);
+    run(&fixture, script, true).await.unwrap();
+    let service = fixture.service.lock().unwrap();
+    let page = service.list_emails(&EmailListQuery::default()).unwrap();
+    assert_eq!(page.items.len(), 2);
+    assert!(page.coverage.headers_complete);
+    let folder = &service.mail_folders(&fixture.account_id).unwrap()[0];
+    assert_eq!((folder.total_count, folder.unread_count), (2, 1));
+}
+
+#[tokio::test]
+async fn generation_change_during_header_recheck_keeps_coverage_incomplete() {
+    for response in [
+        "{tag} OK [UIDVALIDITY 22] new generation\r\n",
+        "* OK [UIDVALIDITY 22] new generation\r\n* SEARCH\r\n{tag} OK searched\r\n",
+    ] {
+        let fixture = fixture();
+        let mut script = commands(21, &[2, 3]);
+        add_headers(&mut script, &[(3, "Survivor")]);
+        script.push(("UID SEARCH UID 2".into(), response.into()));
+        assert!(matches!(
+            run(&fixture, script, false).await,
+            Err(SyncError::Imap(crate::imap::ImapError::Mailbox(ref message)))
+                if message == "UIDVALIDITY changed during UID search"
+        ));
+        let service = fixture.service.lock().unwrap();
+        let page = service.list_emails(&EmailListQuery::default()).unwrap();
+        assert!(!page.coverage.headers_complete);
+    }
 }
 
 #[tokio::test]
@@ -865,6 +1081,39 @@ fn authenticate_commands() -> Script {
 
 fn folder_commands(name: &str, validity: u32, uids: &[u32]) -> Script {
     let quoted = format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""));
+    if !crate::imap::atom_safe_mailbox(name) {
+        // A name that cannot travel as one atom is opened instead of asked for
+        // its status, exactly as the client does.
+        let search = uids
+            .iter()
+            .map(|uid| uid.to_string())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let mut script: Script = vec![
+            (
+                format!("EXAMINE {quoted}"),
+                format!(
+                    "* {} EXISTS\r\n* OK [UIDVALIDITY {validity}] generation\r\n* OK [UIDNEXT 100] next\r\n{{tag}} OK [READ-ONLY] examined\r\n",
+                    uids.len()
+                ),
+            ),
+            (
+                "UID SEARCH UNSEEN".into(),
+                "* SEARCH\r\n{tag} OK searched\r\n".into(),
+            ),
+            (
+                "UID SEARCH SINCE ".into(),
+                format!("* SEARCH {search}\r\n{{tag}} OK searched\r\n"),
+            ),
+        ];
+        if !uids.is_empty() {
+            script.push((
+                "UID SEARCH FLAGGED".into(),
+                "* SEARCH\r\n{tag} OK searched\r\n".into(),
+            ));
+        }
+        return script;
+    }
     let mut script: Script = commands(validity, uids).into_iter().skip(2).collect();
     script[0].0 = format!("STATUS {quoted} ");
     script[0].1 = script[0]
@@ -1079,12 +1328,18 @@ async fn every_completed_folder_rejection_continues_on_the_same_connection() {
             ));
         }
         let index = if rejected_step >= 3 { 4 } else { rejected_step };
-        inbox.truncate(index + 1);
+        // A rejected STATUS now falls back to EXAMINE for the same folder, so
+        // that case rejects both commands before the folder gives up.
+        let fallback = rejected_step == 0;
+        inbox.truncate(index + if fallback { 2 } else { 1 });
         inbox[index].1 = if rejected_step >= 3 {
             header(2, "Must not commit") + "{tag} NO private rejected contents\r\n"
         } else {
             "{tag} NO private rejected contents\r\n".into()
         };
+        if fallback {
+            inbox[index + 1].1 = "{tag} NO private rejected contents\r\n".into();
+        }
         script.extend(inbox);
         script.extend(folder_commands("Later", 21, &[2]));
         add_headers(&mut script, &[(2, "Later mail")]);
@@ -1138,6 +1393,237 @@ async fn every_completed_folder_rejection_continues_on_the_same_connection() {
     }
 }
 
+#[tokio::test]
+async fn a_rejected_folder_command_is_attributed_without_server_text() {
+    use crate::diagnostics::{DiagnosticEvent, DiagnosticSink};
+
+    let fixture = fixture();
+    let targets = replace_targets(&fixture, &[("INBOX", true)]);
+    let mut script = authenticate_commands();
+    let mut inbox = folder_commands("INBOX", 21, &[2]);
+    // STATUS and its EXAMINE fallback are both rejected, so the folder fails.
+    inbox.truncate(2);
+    inbox[0].1 = "{tag} NO private rejected contents\r\n".into();
+    inbox[1].1 = "{tag} BAD private rejected contents\r\n".into();
+    script.extend(inbox);
+    script.push(("LOGOUT".into(), "{tag} OK\r\n".into()));
+    let (session, server) = scripted_session(script).await;
+
+    let records = Arc::new(Mutex::new(Vec::new()));
+    let sink: DiagnosticSink = {
+        let records = records.clone();
+        Arc::new(move |event| records.lock().unwrap().push(event))
+    };
+    let diagnostics = crate::sync::diagnostics::RoundDiagnostics::new(sink, &fixture.token);
+    let result = sync_targets(
+        &fixture.shared,
+        &fixture.token,
+        targets,
+        session,
+        &mut FolderMemory::new(),
+        Some(&diagnostics),
+        || async { Err(ImapError::Timeout) },
+    )
+    .await;
+    assert!(matches!(result, Outcome::Partial(_)));
+    server.await.unwrap();
+
+    let records = records.lock().unwrap();
+    let [DiagnosticEvent::SyncFolderFailure { code, command, .. }] = records.as_slice() else {
+        panic!("expected one folder failure event, got {records:?}")
+    };
+    assert_eq!(*code, SyncFailureCode::FolderUnavailable);
+    assert_eq!(command.as_deref(), Some("EXAMINE"));
+    assert!(!format!("{records:?}").contains("private"));
+}
+
+#[tokio::test]
+async fn non_inbox_examine_rejection_keeps_account_synced_and_cools_down_until_reconcile_or_relist()
+{
+    use crate::diagnostics::{DiagnosticEvent, DiagnosticSink};
+
+    let fixture = fixture();
+    let targets = replace_targets(
+        &fixture,
+        &[("INBOX", true), ("ContainerA", true), ("ContainerB", true)],
+    );
+    assert_eq!(targets[0].1, "INBOX");
+    assert_eq!(targets[1].1, "ContainerA");
+    assert_eq!(targets[2].1, "ContainerB");
+
+    let mut memory = FolderMemory::new();
+    let records = Arc::new(Mutex::new(Vec::new()));
+    let sink: DiagnosticSink = {
+        let records = records.clone();
+        Arc::new(move |event| records.lock().unwrap().push(event))
+    };
+
+    // Round 1: INBOX syncs; ContainerA rejects STATUS and EXAMINE, ContainerB
+    // succeeds on STATUS and rejects EXAMINE. Account stays Outcome::Synced.
+    let mut round1 = authenticate_commands();
+    round1.extend(folder_commands("INBOX", 21, &[2]));
+    add_headers(&mut round1, &[(2, "Inbox mail")]);
+    let mut container_a = folder_commands("ContainerA", 22, &[]);
+    container_a.truncate(2);
+    container_a[0].1 = "{tag} NO private status refusal\r\n".into();
+    container_a[1].1 = "{tag} NO private examine refusal\r\n".into();
+    round1.extend(container_a);
+    let mut container_b = folder_commands("ContainerB", 23, &[]);
+    container_b.truncate(2);
+    container_b[1].1 = "{tag} BAD private examine refusal\r\n".into();
+    round1.extend(container_b);
+    round1.push(("LOGOUT".into(), "{tag} OK\r\n".into()));
+
+    let (session, server) = scripted_session(round1).await;
+    let diagnostics = crate::sync::diagnostics::RoundDiagnostics::new(sink.clone(), &fixture.token);
+    let result = sync_targets(
+        &fixture.shared,
+        &fixture.token,
+        targets.clone(),
+        session,
+        &mut memory,
+        Some(&diagnostics),
+        || async { panic!("completed rejection must not reconnect") },
+    )
+    .await;
+    assert!(matches!(result, Outcome::Synced));
+    server.await.unwrap();
+
+    {
+        let states = fixture.shared.states.lock().unwrap();
+        let state = &states[&fixture.account_id];
+        assert_eq!(state.folders[0].phase, FolderSyncPhase::Idle);
+        for index in [1, 2] {
+            assert_eq!(state.folders[index].phase, FolderSyncPhase::Failed);
+            assert_eq!(
+                state.folders[index].failure.as_ref().unwrap().code,
+                SyncFailureCode::FolderUnavailable
+            );
+        }
+    }
+    {
+        let records = records.lock().unwrap();
+        assert_eq!(records.len(), 2);
+        for event in records.iter() {
+            let DiagnosticEvent::SyncFolderFailure { code, command, .. } = event else {
+                panic!("expected SyncFolderFailure, got {event:?}")
+            };
+            assert_eq!(*code, SyncFailureCode::FolderUnavailable);
+            assert_eq!(command.as_deref(), Some("EXAMINE"));
+        }
+        assert!(!format!("{records:?}").contains("private"));
+    }
+
+    // Round 2 (same LIST cycle): begin_round resets phases to Waiting, then
+    // sync_targets skips both cooled-down folders without issuing any IMAP
+    // commands, emitting no extra diagnostics, and without bumping revisions.
+    records.lock().unwrap().clear();
+    fixture.shared.begin_round(&fixture.token);
+    let before = revision_total(&fixture.shared, &fixture.token);
+    let mut round2 = authenticate_commands();
+    let mut inbox_status = folder_commands("INBOX", 21, &[2]);
+    inbox_status.truncate(1);
+    round2.extend(inbox_status);
+    round2.push(("LOGOUT".into(), "{tag} OK\r\n".into()));
+
+    let (session, server) = scripted_session(round2).await;
+    let diagnostics = crate::sync::diagnostics::RoundDiagnostics::new(sink.clone(), &fixture.token);
+    let result = sync_targets(
+        &fixture.shared,
+        &fixture.token,
+        targets.clone(),
+        session,
+        &mut memory,
+        Some(&diagnostics),
+        || async { panic!("cooled-down folders must not reconnect") },
+    )
+    .await;
+    assert!(matches!(result, Outcome::Synced));
+    server.await.unwrap();
+
+    assert_eq!(revision_total(&fixture.shared, &fixture.token), before);
+    assert!(records.lock().unwrap().is_empty());
+    {
+        let states = fixture.shared.states.lock().unwrap();
+        let state = &states[&fixture.account_id];
+        assert_eq!(state.folders[0].phase, FolderSyncPhase::Idle);
+        for index in [1, 2] {
+            assert_eq!(state.folders[index].phase, FolderSyncPhase::Failed);
+            assert_eq!(
+                state.folders[index].failure.as_ref().unwrap().code,
+                SyncFailureCode::FolderUnavailable
+            );
+        }
+    }
+
+    // Round 3 (after LIST refresh or manual reconcile clears cooldown):
+    // both folders are probed again and recover once the server allows EXAMINE.
+    memory.clear_rejected_examine();
+    fixture.shared.begin_round(&fixture.token);
+    let mut round3 = authenticate_commands();
+    let mut inbox_status = folder_commands("INBOX", 21, &[2]);
+    inbox_status.truncate(1);
+    round3.extend(inbox_status);
+    round3.extend(folder_commands("ContainerA", 22, &[]));
+    round3.extend(folder_commands("ContainerB", 23, &[]));
+    round3.push(("LOGOUT".into(), "{tag} OK\r\n".into()));
+
+    let (session, server) = scripted_session(round3).await;
+    let result = sync_targets(
+        &fixture.shared,
+        &fixture.token,
+        targets,
+        session,
+        &mut memory,
+        None,
+        || async { Err(ImapError::Timeout) },
+    )
+    .await;
+    assert!(matches!(result, Outcome::Synced));
+    server.await.unwrap();
+
+    let states = fixture.shared.states.lock().unwrap();
+    let state = &states[&fixture.account_id];
+    assert!(
+        state
+            .folders
+            .iter()
+            .all(|folder| folder.phase == FolderSyncPhase::Idle && folder.failure.is_none())
+    );
+}
+
+#[tokio::test]
+async fn all_folders_rejected_without_inbox_still_reports_partial_failure() {
+    let fixture = fixture();
+    let targets = replace_targets(&fixture, &[("Archive", true), ("Notes", true)]);
+    let mut script = authenticate_commands();
+    for name in ["Archive", "Notes"] {
+        let mut cmds = folder_commands(name, 21, &[]);
+        cmds.truncate(2);
+        cmds[0].1 = "{tag} NO denied\r\n".into();
+        cmds[1].1 = "{tag} NO denied\r\n".into();
+        script.extend(cmds);
+    }
+    script.push(("LOGOUT".into(), "{tag} OK\r\n".into()));
+
+    let (session, server) = scripted_session(script).await;
+    let result = sync_targets(
+        &fixture.shared,
+        &fixture.token,
+        targets,
+        session,
+        &mut FolderMemory::new(),
+        None,
+        || async { Err(ImapError::Timeout) },
+    )
+    .await;
+    let Outcome::Partial(failure) = result else {
+        panic!("expected Outcome::Partial when zero folders succeeded");
+    };
+    assert_eq!(failure.code, SyncFailureCode::FolderUnavailable);
+    server.await.unwrap();
+}
+
 #[tokio::test(start_paused = true)]
 async fn broken_first_folder_reconnects_with_backoff_and_resumes_after_it() {
     let fixture = fixture();
@@ -1151,6 +1637,8 @@ async fn broken_first_folder_reconnects_with_backoff_and_resumes_after_it() {
         ));
         let (session, server) = scripted_session(first).await;
         let mut resumed = authenticate_commands();
+        // The folder that lost its connection is read again on the fresh one.
+        resumed.extend(folder_commands("INBOX", 21, &[]));
         resumed.extend(folder_commands("Later", 21, &[]));
         resumed.push(("LOGOUT".into(), "{tag} OK\r\n".into()));
         let mut remaining = Some(resumed);
@@ -1188,7 +1676,9 @@ async fn broken_first_folder_reconnects_with_backoff_and_resumes_after_it() {
             },
         )
         .await;
-        assert!(matches!(result, Outcome::Partial(_)));
+        // The retried folder synced on the fresh connection, so the round ends
+        // without an account failure.
+        assert!(matches!(result, Outcome::Synced));
         server.await.unwrap();
         let server = resume_server.lock().unwrap().take().unwrap();
         server.await.unwrap();
@@ -1196,11 +1686,182 @@ async fn broken_first_folder_reconnects_with_backoff_and_resumes_after_it() {
         assert_eq!(attempts.len(), 2);
         assert!(attempts[0].duration_since(start) >= Duration::from_secs(1));
         assert!(attempts[1].duration_since(attempts[0]) >= Duration::from_secs(2));
+        let states = fixture.shared.states.lock().unwrap();
+        let folders = &states[&fixture.account_id].folders;
+        assert_eq!(folders[0].phase, FolderSyncPhase::Idle);
+        assert_eq!(folders[1].phase, FolderSyncPhase::Idle);
+    }
+}
+
+#[tokio::test]
+async fn a_transient_protocol_failure_is_read_again_on_a_fresh_connection() {
+    use crate::diagnostics::{DiagnosticEvent, DiagnosticSink};
+
+    let fixture = fixture();
+    let targets = replace_targets(&fixture, &[("INBOX", true)]);
+    let records = Arc::new(Mutex::new(Vec::new()));
+    let sink: DiagnosticSink = {
+        let records = records.clone();
+        Arc::new(move |event| records.lock().unwrap().push(event))
+    };
+
+    // The first connection answers STATUS with something no client can use.
+    let mut first = authenticate_commands();
+    first.push((
+        "STATUS \"INBOX\" ".into(),
+        "* ??? not a response\r\n{tag} OK\r\n".into(),
+    ));
+    let (session, server) = scripted_session(first).await;
+
+    let mut resumed = authenticate_commands();
+    resumed.extend(folder_commands("INBOX", 21, &[]));
+    resumed.push(("LOGOUT".into(), "{tag} OK\r\n".into()));
+    let mut remaining = Some(resumed);
+    let resume_server = Arc::new(Mutex::new(None));
+
+    let diagnostics = crate::sync::diagnostics::RoundDiagnostics::new(sink.clone(), &fixture.token);
+    let result = sync_targets(
+        &fixture.shared,
+        &fixture.token,
+        targets,
+        session,
+        &mut FolderMemory::new(),
+        Some(&diagnostics),
+        || {
+            let script = remaining.take();
+            let resume_server = resume_server.clone();
+            async move {
+                match script {
+                    Some(script) => {
+                        let (session, server) = scripted_session(script).await;
+                        *resume_server.lock().unwrap() = Some(server);
+                        Ok(session)
+                    }
+                    None => Err(ImapError::Net(NetError::Connect("refused".into()))),
+                }
+            }
+        },
+    )
+    .await;
+    // The folder was read again on the fresh connection, so the round ends
+    // without an error to report.
+    assert!(matches!(result, Outcome::Synced));
+    server.await.unwrap();
+    let server = resume_server.lock().unwrap().take().unwrap();
+    server.await.unwrap();
+    {
+        let states = fixture.shared.states.lock().unwrap();
         assert_eq!(
-            fixture.shared.states.lock().unwrap()[&fixture.account_id].folders[1].phase,
+            states[&fixture.account_id].folders[0].phase,
             FolderSyncPhase::Idle
         );
     }
+    let records = records.lock().unwrap();
+    assert!(
+        !records.iter().any(|event| matches!(
+            event,
+            DiagnosticEvent::SyncFailure { .. } | DiagnosticEvent::SyncFolderFailure { .. }
+        )),
+        "{records:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_folder_failure_names_the_command_that_failed() {
+    use crate::diagnostics::{DiagnosticEvent, DiagnosticSink};
+
+    let fixture = fixture();
+    let targets = replace_targets(&fixture, &[("INBOX", true)]);
+    let records = Arc::new(Mutex::new(Vec::new()));
+    let sink: DiagnosticSink = {
+        let records = records.clone();
+        Arc::new(move |event| records.lock().unwrap().push(event))
+    };
+
+    // Both connections answer STATUS with something no client can use, so the
+    // folder really fails and the report has to name the operation.
+    let mut first = authenticate_commands();
+    first.push((
+        "STATUS \"INBOX\" ".into(),
+        "* ??? not a response\r\n{tag} OK\r\n".into(),
+    ));
+    let (session, server) = scripted_session(first).await;
+    let mut resumed = authenticate_commands();
+    resumed.push((
+        "STATUS \"INBOX\" ".into(),
+        "* ??? not a response\r\n{tag} OK\r\n".into(),
+    ));
+    let mut remaining = Some(resumed);
+    let resume_server = Arc::new(Mutex::new(None));
+
+    let diagnostics = crate::sync::diagnostics::RoundDiagnostics::new(sink.clone(), &fixture.token);
+    let result = sync_targets(
+        &fixture.shared,
+        &fixture.token,
+        targets,
+        session,
+        &mut FolderMemory::new(),
+        Some(&diagnostics),
+        || {
+            let script = remaining.take();
+            let resume_server = resume_server.clone();
+            async move {
+                match script {
+                    Some(script) => {
+                        let (session, server) = scripted_session(script).await;
+                        *resume_server.lock().unwrap() = Some(server);
+                        Ok(session)
+                    }
+                    None => Err(ImapError::Net(NetError::Connect("refused".into()))),
+                }
+            }
+        },
+    )
+    .await;
+    assert!(matches!(result, Outcome::Partial(_)));
+    server.await.unwrap();
+    let server = resume_server.lock().unwrap().take().unwrap();
+    server.await.unwrap();
+
+    let records = records.lock().unwrap();
+    let mut failures = records.iter().filter_map(|event| match event {
+        DiagnosticEvent::SyncFolderFailure { code, command, .. } => Some((*code, command)),
+        _ => None,
+    });
+    let (code, command) = failures.next().expect("a folder failure event");
+    assert_eq!(code, SyncFailureCode::Protocol);
+    assert_eq!(command.as_deref(), Some("STATUS"));
+    assert!(failures.next().is_none(), "{records:?}");
+}
+
+#[tokio::test]
+async fn a_folder_name_with_a_space_is_opened_instead_of_asked_for_its_status() {
+    // A server that echoes the requested name back without quoting it answers
+    // `* STATUS Deleted Messages (MESSAGES 0 ...)`, which no client can read
+    // back. Such a folder is opened directly, so it syncs instead of failing
+    // the account with a protocol error every round.
+    let fixture = fixture();
+    let targets = replace_targets(&fixture, &[("Deleted Messages", true)]);
+    let mut script = authenticate_commands();
+    script.extend(folder_commands("Deleted Messages", 21, &[]));
+    script.push(("LOGOUT".into(), "{tag} OK goodbye\r\n".into()));
+    let (session, server) = scripted_session(script).await;
+    let result = sync_targets(
+        &fixture.shared,
+        &fixture.token,
+        targets,
+        session,
+        &mut FolderMemory::new(),
+        None,
+        || async { panic!("a folder that opens directly must not reconnect") },
+    )
+    .await;
+    assert!(matches!(result, Outcome::Synced));
+    server.await.unwrap();
+    assert_eq!(
+        fixture.shared.states.lock().unwrap()[&fixture.account_id].folders[0].phase,
+        FolderSyncPhase::Idle
+    );
 }
 
 #[tokio::test]
@@ -1605,7 +2266,7 @@ fn accepted_sent_copy(fixture: &Fixture) -> String {
 }
 
 fn add_qq_sent_header(script: &mut Script, include_original: bool) {
-    let fields = "DATE SUBJECT FROM TO CC REPLY-TO MESSAGE-ID CONTENT-TYPE CONTENT-DISPOSITION IN-REPLY-TO REFERENCES X-OQ-MSGID";
+    let fields = "DATE SUBJECT FROM TO CC REPLY-TO MESSAGE-ID CONTENT-TYPE CONTENT-DISPOSITION IN-REPLY-TO REFERENCES LIST-UNSUBSCRIBE LIST-ID PRECEDENCE AUTO-SUBMITTED X-AUTO-RESPONSE-SUPPRESS X-OQ-MSGID";
     let original = if include_original {
         "X-OQ-MSGID: <original@vip.qq.com>\r\n"
     } else {
@@ -3094,4 +3755,108 @@ fn backfill_tasks_reports_known_total_while_other_folders_are_still_queued() {
     assert_eq!(tasks.len(), 1);
     assert_eq!(tasks[0].fetched, 200);
     assert_eq!(tasks[0].total, Some(585));
+}
+
+#[tokio::test]
+async fn interrupted_descending_batches_announce_each_committed_slice_and_seal_cursor() {
+    let fixture = fixture();
+    let now = chrono::Utc::now();
+    let highest_uid = |fixture: &Fixture| -> u32 {
+        let mut service = fixture.service.lock().unwrap();
+        let targets = service
+            .sync_folders(&fixture.account_id, &fixture.source)
+            .unwrap();
+        let target = crate::storage::messages::SyncTarget {
+            account_id: fixture.account_id.clone(),
+            mailbox_source_id: fixture.source.clone(),
+            folder_id: targets[0].0.clone(),
+            uid_validity: 21,
+        };
+        service
+            .ensure_generation(&target, "2026-01-01")
+            .unwrap()
+            .unwrap()
+            .highest_uid
+    };
+    let make_headers = |uids: std::ops::RangeInclusive<u32>| -> Vec<String> {
+        uids.rev()
+            .map(|uid| {
+                header_with(
+                    uid,
+                    &format!("M{uid}"),
+                    "",
+                    now - chrono::Duration::seconds(600 - i64::from(uid)),
+                )
+            })
+            .collect()
+    };
+
+    // Round 1: initial sync establishes cursor highest_uid = 10 with no notifications.
+    let mut first = commands(21, &[10]);
+    add_headers(&mut first, &[(10, "Seed")]);
+    run(&fixture, first, true).await.unwrap();
+    assert!(arrivals(&fixture).is_empty());
+    assert_eq!(highest_uid(&fixture), 10);
+
+    // Round 2: 250 new unread messages arrive (11..=260). Batch 1 (260..=61)
+    // commits and announces immediately; Batch 2 (60..=11) fails, keeping
+    // highest_uid pinned at 10 rather than leaping across the unfetched gap.
+    let round2_remote: Vec<u32> = (10..=260).collect();
+    let mut second = commands(21, &round2_remote);
+    second.push(fetched(&make_headers(61..=260)));
+    second.push(("UID FETCH ".into(), "{tag} NO transient failure\r\n".into()));
+    assert!(run(&fixture, second, false).await.is_err());
+
+    let found = arrivals(&fixture);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].count, 200);
+    assert_eq!(found[0].messages.first().unwrap().subject, "M260");
+    assert_eq!(found[0].messages.last().unwrap().subject, "M61");
+    assert_eq!(highest_uid(&fixture), 10);
+
+    // Round 3: 11..=30 disappeared remotely while 31..=60 remain. Resuming
+    // fetches and announces only 31..=60 (never re-announcing 61..=260) and
+    // seals highest_uid to 260.
+    let mut round3_remote = vec![10];
+    round3_remote.extend(31..=260);
+    let mut third = commands(21, &round3_remote);
+    third.push(fetched(&make_headers(31..=60)));
+    let mut round3_cached = vec![10];
+    round3_cached.extend(61..=260);
+    third.push(flags_of(&round3_cached));
+    run(&fixture, third, true).await.unwrap();
+
+    let found = arrivals(&fixture);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].count, 30);
+    assert_eq!(found[0].messages.first().unwrap().subject, "M60");
+    assert_eq!(found[0].messages.last().unwrap().subject, "M31");
+    assert_eq!(highest_uid(&fixture), 260);
+
+    // Round 4: another 240 new messages arrive (261..=500); Batch 1 (500..=301)
+    // commits while Batch 2 (300..=261) fails, leaving highest_uid at 260.
+    let mut round4_remote = vec![10];
+    round4_remote.extend(31..=500);
+    let mut fourth = commands(21, &round4_remote);
+    fourth.push(fetched(&make_headers(301..=500)));
+    fourth.push(("UID FETCH ".into(), "{tag} NO transient failure\r\n".into()));
+    assert!(run(&fixture, fourth, false).await.is_err());
+
+    let found = arrivals(&fixture);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].count, 200);
+    assert_eq!(highest_uid(&fixture), 260);
+
+    // Round 5: 261..=300 were expunged on another client before resume, so
+    // plan.fetch is empty. The already-resolved upper batch 301..=500 must
+    // still seal highest_uid to 500 without waiting for a future arrival.
+    let mut round5_remote = vec![10];
+    round5_remote.extend(31..=260);
+    round5_remote.extend(301..=500);
+    let mut fifth = commands(21, &round5_remote);
+    fifth.push(flags_of(&round5_remote));
+    run(&fixture, fifth, true).await.unwrap();
+
+    assert!(arrivals(&fixture).is_empty());
+    assert_eq!(highest_uid(&fixture), 500);
 }

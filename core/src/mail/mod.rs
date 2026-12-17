@@ -6,14 +6,31 @@ use ts_rs::TS;
 
 pub mod action_detect;
 pub mod action_items;
+pub mod body_source;
 pub mod calendar;
+pub mod category;
 pub(crate) mod compatibility;
 pub mod filename;
 pub mod fog_category;
 pub(crate) mod mbox;
 pub mod preview;
 pub mod render;
+pub mod tags;
+pub mod unsubscribe;
 pub mod verification_code;
+
+pub use body_source::{
+    BODY_TOKEN_LIFETIME, BodySource, DARK_BODY_CSS, body_dark_css, prune_body_tokens,
+    render_body_css,
+};
+pub use category::{
+    ArchiveInboxCategoryRequest, CategoryGroup, CategoryUnreadCounts, MailCategory,
+};
+pub use tags::{
+    CreateMailTagRequest, MAX_TAG_BATCH, MAX_TAG_NAME_CHARS, MailTag, ReorderMailTagsRequest,
+    SetEmailTagsOutcome, SetEmailTagsRequest, TAG_PRESET_COLORS, UpdateMailTagRequest,
+};
+pub use unsubscribe::EmailUnsubscribe;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -53,6 +70,16 @@ pub enum MarkReadScope {
     Archived { account_id: Option<String> },
     #[serde(rename_all = "camelCase")]
     UnifiedRole { role: FolderRole },
+    #[serde(rename_all = "camelCase")]
+    InboxCategory {
+        category: MailCategory,
+        account_id: Option<String>,
+        #[serde(default)]
+        #[ts(as = "Option<bool>", optional)]
+        focused_only: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    Tag { tag_id: String },
 }
 
 /// Result of a scope-level mark-all-as-read operation.
@@ -96,6 +123,128 @@ pub struct Folder {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "number")]
     pub snoozed_unread_count: Option<u32>,
+    /// `true` when child folders cannot be created under this folder (such as
+    /// IMAP `\NoInferiors`, flat servers without a hierarchy delimiter, Trash,
+    /// or provider-managed root containers).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub no_inferiors: bool,
+    /// `true` when a `FolderRole::Other` folder is provider-managed and must
+    /// not be renamed or deleted (for example Gmail's `[Gmail]` container).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub system_protected: bool,
+    /// `true` when the server marks this folder as a virtual summary view
+    /// (`\All`, `\Flagged`, `\Important`), so its unread count must not be
+    /// added to parent or account totals or shown as a folder unread badge.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub virtual_summary: bool,
+    /// `true` when the folder is a virtual mirror (`\Flagged`, `\Important`)
+    /// skipped during automatic background polling and synced on demand when
+    /// opened directly.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub on_demand_sync: bool,
+    /// `true` when this folder's effective `role` comes from a user-configured
+    /// special-folder override rather than server auto-detection.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub role_overridden: bool,
+    /// Zero-based position in the sidebar's Pinned section (`None` when not pinned).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub pinned_position: Option<u32>,
+    /// Optional custom display label in the sidebar's Pinned section.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pinned_alias: Option<String>,
+    /// `true` when hidden from the sidebar's default folder tree.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub hidden: bool,
+    /// `true` when automatic background sync is paused by the user (still syncs on demand when opened).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub sync_paused: bool,
+    /// Optional zero-based local display order among siblings under the same parent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub sort_order: Option<u32>,
+}
+
+/// Partial update to a folder's local sidebar preferences.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FolderPreferencePatch {
+    pub folder_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pinned: Option<bool>,
+    /// `Some("")` (or whitespace) clears the alias; non-empty sets a trimmed 1..=120 char alias.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pinned_alias: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub hidden: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sync_paused: Option<bool>,
+}
+
+/// One overridable special folder role (`archive`, `sent`, `drafts`, `junk`,
+/// `trash`) on an account, showing both its manual override and auto-detected
+/// server folder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderRoleEntry {
+    pub role: FolderRole,
+    pub override_folder_id: Option<String>,
+    pub detected_folder_id: Option<String>,
+    pub effective_folder_id: Option<String>,
+}
+
+/// All overridable special folder roles for one account's active mailbox source.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountFolderRoles {
+    pub account_id: String,
+    pub roles: Vec<FolderRoleEntry>,
+}
+
+/// How messages inside a deleted folder should be handled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum DeleteFolderStrategy {
+    /// Move all messages in the folder subtree into Trash before deleting the
+    /// folder (or remove only the label on providers that preserve messages).
+    MoveToTrash,
+    /// Permanently delete the folder subtree and all messages inside it.
+    Permanent,
+}
+
+/// Outcome of deleting a local or remote folder and its descendants.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderDeletion {
+    pub folder_id: String,
+    /// All deleted folder ids in the subtree, including `folder_id`.
+    pub deleted_folder_ids: Vec<String>,
+    /// Messages moved into Trash before removing the folder (0 for permanent
+    /// deletion or providers whose folder delete preserves messages).
+    #[ts(type = "number")]
+    pub moved_messages: u32,
+    pub trash_folder_id: Option<String>,
+}
+
+/// Outcome of emptying a Trash or Junk folder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderEmptyOutcome {
+    pub folder_id: String,
+    #[ts(type = "number")]
+    pub deleted_count: u32,
 }
 
 /// What saving copies of messages into a local folder produced.
@@ -151,15 +300,23 @@ pub struct EmailDeletion {
     pub skipped_ids: Vec<String>,
 }
 
-/// A scheduled move to another folder of the same account: the emails show
-/// in the target folder at once and move on the server once `undo_until`
-/// passes. Take it back with the batch id.
+/// A move to another folder of the same account: the emails show in the
+/// target folder at once. A server move waits for `undo_until` and can be
+/// taken back with the batch id; a move into a local folder is already done
+/// and has nothing to take back.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct EmailMove {
     pub batch_id: String,
-    /// RFC 3339, UTC.
+    /// RFC 3339, UTC. For a local move this is the moment it was carried out.
     pub undo_until: String,
+    /// Whether `undo_move` can still take the move back. False for a move
+    /// into a local folder, which happened at once.
+    pub undoable: bool,
+    /// How many restored messages the server no longer holds a copy of. They
+    /// are back in the inbox on this device only.
+    #[ts(type = "number")]
+    pub server_copies_gone: u32,
     /// Ids skipped by a `partial` request, in input order; always empty
     /// otherwise.
     pub skipped_ids: Vec<String>,
@@ -340,13 +497,24 @@ impl BodyRetention {
 
 impl OfflineState {
     /// Computes `(offline_state, local_only_unready_anomaly)` according to §4.3.
+    /// A partial body cache (`is_partial = true`) has readable body text/HTML
+    /// but defers large attachments, so it is not `OfflineReady` until the
+    /// complete RFC 5322 MIME payload is stored locally.
     pub(crate) const fn derive(
         body_state: BodyState,
+        is_partial: bool,
         body_failure: Option<BodyFailureCode>,
         sync_link_state: SyncLinkState,
     ) -> (Self, bool) {
         if matches!(body_state, BodyState::Ready) {
-            return (Self::OfflineReady, false);
+            if !is_partial {
+                return (Self::OfflineReady, false);
+            }
+            return match sync_link_state {
+                SyncLinkState::Linked => (Self::HeadersOnly, false),
+                SyncLinkState::Detached => (Self::BodyUnavailable, false),
+                SyncLinkState::LocalOnly => (Self::BodyUnavailable, true),
+            };
         }
         if matches!(sync_link_state, SyncLinkState::LocalOnly) {
             return (Self::BodyUnavailable, true);
@@ -443,6 +611,22 @@ pub struct EmailSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub snooze_pending: Option<bool>,
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub is_priority: bool,
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub is_blocked: bool,
+    #[serde(default)]
+    #[ts(as = "Option<MailCategory>", optional)]
+    pub category: MailCategory,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub category_group: Option<CategoryGroup>,
+    /// Local user tags attached to this message, ordered by tag `sort_order`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub tag_ids: Vec<String>,
     /// A server folder move of this message is queued and not yet confirmed.
     /// Internal only: never sent to the frontend; MCP folds it into its own
     /// `pendingChanges`.
@@ -470,6 +654,20 @@ pub struct EmailSummary {
 pub struct SenderGroup {
     /// Normalized (ASCII lowercase) sender address.
     pub address: String,
+    /// Trimmed sender display name when scoped to `(address + senderName)`;
+    /// `None` for address-wide rules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sender_name: Option<String>,
+    /// Effective display title (`customName` -> rule `senderName` ->
+    /// single-sender `from_name`, or `address` when multi-sender).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub display_name: Option<String>,
+    /// User-defined custom display name for this group, if set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub custom_name: Option<String>,
     #[ts(type = "number")]
     pub total: u32,
     #[ts(type = "number")]
@@ -482,13 +680,115 @@ pub struct SenderGroup {
 pub struct ContactAggregation {
     /// Normalized (ASCII lowercase) sender address.
     pub address: String,
-    /// Display name of the newest visible message from this address.
+    /// Display name of the newest visible message matching this rule.
     pub name: Option<String>,
-    /// Visible messages from this address in every account, outside junk and trash.
+    /// Trimmed sender display name when scoped to `(address + senderName)`;
+    /// `None` for address-wide rules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sender_name: Option<String>,
+    /// User-defined custom display name, if set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub custom_name: Option<String>,
+    /// Effective display title (`customName` -> `senderName` -> single-sender
+    /// `name`, or `address` when multi-sender).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub display_name: Option<String>,
+    /// True when the underlying `address` has multiple distinct non-empty sender names.
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub multi_sender_address: bool,
+    /// Visible messages matching this rule in every account, outside junk and trash.
     #[ts(type = "number")]
     pub message_count: u32,
     pub latest_received_at: Option<String>,
     pub created_at: String,
+}
+
+/// Lightweight snapshot of a contact aggregation rule returned for single-step undo.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedContactAggregation {
+    /// Normalized (ASCII lowercase) sender address.
+    pub address: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sender_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub custom_name: Option<String>,
+}
+
+/// Inspection summary for a sender address before choosing aggregation or contact-view scope.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ContactSenderPreview {
+    /// Normalized (ASCII lowercase) sender address.
+    pub address: String,
+    /// Up to five recent distinct non-empty display names seen on this address.
+    pub distinct_sender_names: Vec<String>,
+    /// Total distinct non-empty display names seen on this address (capped at 50).
+    #[ts(type = "number")]
+    pub distinct_sender_count: u32,
+    /// True when the address has multiple senders, existing sub-sender rules,
+    /// or matches a shared notification relay address with an individual sender name.
+    pub is_shared_address: bool,
+    /// Count of existing sub-sender (`address + senderName`) aggregation rules on this address.
+    #[ts(type = "number")]
+    pub existing_sub_rule_count: u32,
+    /// True if an address-wide aggregation rule currently exists on this address.
+    pub has_address_rule: bool,
+}
+
+/// Global priority, local block, category override, and main-list flags for one exact sender address.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SenderRuleState {
+    pub is_priority: bool,
+    pub is_blocked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub category_override: Option<MailCategory>,
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub show_in_main_list: bool,
+}
+
+/// A sender rule stored on this device, enriched with recent visible message counts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SenderRule {
+    /// Normalized (ASCII lowercase) exact sender address.
+    pub address: String,
+    /// Display name of the newest visible message from this address outside junk and trash.
+    pub name: Option<String>,
+    pub is_priority: bool,
+    pub is_blocked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub category_override: Option<MailCategory>,
+    #[serde(default)]
+    #[ts(as = "Option<MailCategory>", optional)]
+    pub detected_category: MailCategory,
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub show_in_main_list: bool,
+    /// Visible messages from this address in every account outside junk and trash.
+    #[ts(type = "number")]
+    pub message_count: u32,
+    pub latest_received_at: Option<String>,
+    pub updated_at: String,
+}
+
+/// Configured sender rules together with the user's own addresses that cannot be blocked.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SenderRulesSnapshot {
+    pub rules: Vec<SenderRule>,
+    /// Normalized (ASCII lowercase) addresses belonging to the user's accounts or aliases.
+    pub own_addresses: Vec<String>,
 }
 
 /// A recipient address offered while typing in the composer, built from mail
@@ -555,6 +855,18 @@ pub enum SnoozeScope {
     Include,
 }
 
+/// Which locally blocked senders' messages a list contains.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum BlockedScope {
+    /// Hide blocked senders' messages (default for ordinary views and text search).
+    Exclude,
+    /// Only blocked senders' messages (the Blocked view).
+    Only,
+    /// Include both blocked and non-blocked senders' messages (default in Junk/Trash).
+    Include,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct EmailListQuery {
@@ -581,10 +893,30 @@ pub struct EmailListQuery {
     pub keep_ids: Vec<String>,
     /// Match the local desired star state, including pending server writes.
     pub starred: Option<bool>,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub priority: Option<bool>,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub blocked: Option<BlockedScope>,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub category: Option<MailCategory>,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub focused_inbox: Option<bool>,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub tag_id: Option<String>,
     pub has_attachment: Option<bool>,
     /// Only messages from this sender address (case-insensitive). Local Sent
     /// copies match on the account's own address.
     pub from_address: Option<String>,
+    /// Optional sender display name filter paired with `from_address` (trimmed,
+    /// ASCII case-insensitive). Rejected when `from_address` is `None`.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub from_sender_name: Option<String>,
     /// Collapse messages of aggregated senders into one row each. Ignored in
     /// a text search and together with `from_address`.
     pub group_senders: bool,
@@ -645,6 +977,9 @@ pub struct SelectedEmail {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub snoozed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub tag_ids: Vec<String>,
 }
 
 /// The first messages of a list query, in list order; `truncated` says more
@@ -690,6 +1025,10 @@ pub struct EmailDetail {
     pub body: Option<EmailBody>,
     pub body_failure: Option<BodyFailureCode>,
     pub attachments: Vec<AttachmentSummary>,
+    /// Validated `List-Unsubscribe` targets when the message provides one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub unsubscribe: Option<EmailUnsubscribe>,
 }
 
 #[cfg(test)]

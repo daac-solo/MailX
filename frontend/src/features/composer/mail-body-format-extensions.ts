@@ -1,7 +1,9 @@
 import { Extension, Mark, Node, textblockTypeInputRule, type Command, type Editor } from '@tiptap/core'
-import { Selection } from '@tiptap/pm/state'
+import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
+import { Plugin, Selection } from '@tiptap/pm/state'
 import {
-  isMailColor, isMailFont, isMailFontSize, isMailHighlight, isMailTextAlign,
+  isMailColor, isMailFirstIndent, isMailFont, isMailFontSize, isMailHighlight, isMailIndent, isMailTextAlign,
+  MAIL_FIRST_INDENT, MAIL_MAX_INDENT, parseMailIndent,
   type MailColor, type MailFont, type MailFontSize, type MailHighlight, type MailTextAlign,
 } from './mail-body-format'
 
@@ -10,6 +12,15 @@ declare module '@tiptap/core' {
     mailTextAlign: {
       setMailTextAlign: (alignment: MailTextAlign) => ReturnType
       unsetMailTextAlign: () => ReturnType
+    }
+    mailBlockIndent: {
+      indentMailBlock: () => ReturnType
+      outdentMailBlock: () => ReturnType
+      unsetMailIndent: () => ReturnType
+    }
+    mailFirstIndent: {
+      toggleMailFirstIndent: () => ReturnType
+      unsetMailFirstIndent: () => ReturnType
     }
     mailColor: {
       setMailColor: (color: MailColor) => ReturnType
@@ -340,7 +351,140 @@ export const MailCodeBlock = Node.create({
   },
 })
 
-/** Tab / Shift+Tab list nesting while keeping focus movable outside lists. */
+function insideListItem(doc: ProseMirrorNode, pos: number): boolean {
+  const $pos = doc.resolve(pos)
+  for (let depth = $pos.depth; depth > 0; depth--) {
+    if ($pos.node(depth).type.name === 'listItem') return true
+  }
+  return false
+}
+
+function stepBlockIndent(delta: 1 | -1 | 0): Command {
+  return ({ tr, dispatch }) => {
+    const storedMarks = tr.storedMarks
+    let applicable = false
+    let changed = false
+    for (const range of tr.selection.ranges) {
+      tr.doc.nodesBetween(range.$from.pos, range.$to.pos, (node, position) => {
+        if (node.type.name !== 'paragraph' && node.type.name !== 'heading') return
+        if (insideListItem(tr.doc, position)) return
+        const current = isMailIndent(node.attrs.indent) ? node.attrs.indent : 0
+        if (delta === 1) {
+          if (current >= MAIL_MAX_INDENT) return
+          applicable = true
+          if (dispatch) {
+            tr.setNodeMarkup(position, undefined, { ...node.attrs, indent: current + 1 })
+            changed = true
+          }
+        } else if (delta === -1) {
+          if (current <= 0) return
+          applicable = true
+          if (dispatch) {
+            const next = current - 1
+            tr.setNodeMarkup(position, undefined, { ...node.attrs, indent: next > 0 ? next : null })
+            changed = true
+          }
+        } else {
+          applicable = true
+          if (dispatch && current > 0) {
+            tr.setNodeMarkup(position, undefined, { ...node.attrs, indent: null })
+            changed = true
+          }
+        }
+      })
+    }
+    if (changed && tr.selection.empty) tr.setStoredMarks(storedMarks)
+    return applicable
+  }
+}
+
+/**
+ * The two first-line commands. Only a top-level paragraph takes a first-line indent: a heading
+ * does not, and inside a list item the marker already starts the line.
+ */
+function stepFirstIndent(mode: 'toggle' | 'clear'): Command {
+  return ({ tr, dispatch }) => {
+    const storedMarks = tr.storedMarks
+    let applicable = false
+    let changed = false
+    for (const range of tr.selection.ranges) {
+      tr.doc.nodesBetween(range.$from.pos, range.$to.pos, (node, position) => {
+        if (node.type.name !== 'paragraph') return
+        if (insideListItem(tr.doc, position)) return
+        const current = isMailFirstIndent(node.attrs.firstIndent)
+        if (mode === 'clear' && !current) return
+        applicable = true
+        if (dispatch) {
+          tr.setNodeMarkup(position, undefined, {
+            ...node.attrs,
+            firstIndent: mode === 'toggle' && !current ? MAIL_FIRST_INDENT : null,
+          })
+          changed = true
+        }
+      })
+    }
+    if (changed && tr.selection.empty) tr.setStoredMarks(storedMarks)
+    return applicable
+  }
+}
+
+/** CSP-safe discrete block indentation (`data-indent="1..6"`) and first-line indent (`data-first-indent="1"`). */
+export const MailBlockIndent = Extension.create({
+  name: 'mailBlockIndent',
+  addGlobalAttributes() {
+    return [
+      {
+        types: ['paragraph', 'heading'],
+        attributes: {
+          indent: {
+            default: null,
+            parseHTML: (element) => element.closest('li') ? null : parseMailIndent(element.getAttribute('data-indent')),
+            renderHTML: (attributes) => isMailIndent(attributes.indent) ? { 'data-indent': String(attributes.indent) } : {},
+          },
+        },
+      },
+      {
+        types: ['paragraph'],
+        attributes: {
+          firstIndent: {
+            default: null,
+            parseHTML: (element) => element.closest('li') ? null : element.getAttribute('data-first-indent'),
+            renderHTML: (attributes) => isMailFirstIndent(attributes.firstIndent) ? { 'data-first-indent': MAIL_FIRST_INDENT } : {},
+          },
+        },
+      },
+    ]
+  },
+  addCommands() {
+    return {
+      indentMailBlock: () => stepBlockIndent(1),
+      outdentMailBlock: () => stepBlockIndent(-1),
+      unsetMailIndent: () => stepBlockIndent(0),
+      toggleMailFirstIndent: () => stepFirstIndent('toggle'),
+      unsetMailFirstIndent: () => stepFirstIndent('clear'),
+    }
+  },
+  addProseMirrorPlugins() {
+    return [new Plugin({
+      appendTransaction(transactions, _oldState, newState) {
+        if (!transactions.some((transaction) => transaction.docChanged)) return null
+        let tr: typeof newState.tr | null = null
+        newState.doc.descendants((node, pos) => {
+          if (node.type.name !== 'paragraph' && node.type.name !== 'heading') return
+          if (!insideListItem(newState.doc, pos)) return
+          const indent = isMailIndent(node.attrs.indent) ? node.attrs.indent : null
+          const firstIndent = isMailFirstIndent(node.attrs.firstIndent) ? node.attrs.firstIndent : null
+          if (indent === null && firstIndent === null) return
+          tr ??= newState.tr
+          tr.setNodeMarkup(pos, undefined, { ...node.attrs, indent: null, firstIndent: null })
+        })
+        return tr
+      },
+    })]
+  },
+})
+
+/** Tab / Shift+Tab list nesting (without trapping focus outside lists) plus Mod+]/[ block indent. */
 export const MailListIndent = Extension.create({
   name: 'mailListIndent',
   addKeyboardShortcuts() {
@@ -354,6 +498,21 @@ export const MailListIndent = Extension.create({
         if (!this.editor.isActive('listItem')) return false
         this.editor.commands.liftListItem('listItem')
         return true
+      },
+      'Mod-]': () => this.editor.isActive('listItem')
+        ? this.editor.commands.sinkListItem('listItem')
+        : this.editor.commands.indentMailBlock(),
+      'Mod-[': () => this.editor.isActive('listItem')
+        ? this.editor.commands.liftListItem('listItem')
+        : this.editor.commands.outdentMailBlock(),
+      Backspace: () => {
+        const { empty, $from } = this.editor.state.selection
+        if (!empty || $from.parentOffset !== 0 || this.editor.isActive('listItem')) return false
+        // At the start of a paragraph the first-line indent goes before the block indent,
+        // so one Backspace undoes the last thing the author applied.
+        if (isMailFirstIndent($from.parent.attrs.firstIndent)) return this.editor.commands.unsetMailFirstIndent()
+        if (!isMailIndent($from.parent.attrs.indent)) return false
+        return this.editor.commands.outdentMailBlock()
       },
     }
   },

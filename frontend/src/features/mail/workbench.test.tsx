@@ -64,8 +64,9 @@ describe('workbench', () => {
     render(withTitleBar(<Workbench client={client} />))
     await screen.findByRole('navigation', { name: '邮箱导航' })
     const toggle = screen.getByRole('button', { name: '收起侧边栏' })
+    const picker = await screen.findByRole('button', { name: '切换邮箱分组，当前为全部账号' })
     const refresh = screen.getByRole('button', { name: '立即同步全部账号' })
-    expect(within(toggle.parentElement!).getAllByRole('button')).toEqual([toggle, refresh])
+    expect(within(toggle.parentElement!).getAllByRole('button')).toEqual([toggle, picker, refresh])
 
     await userEvent.click(toggle)
     expect(screen.getByRole('button', { name: '展开侧边栏' })).toBeInTheDocument()
@@ -93,7 +94,9 @@ describe('workbench', () => {
 
   it('opens on the unified inbox across accounts and shows the selected message', async () => {
     const { list } = await renderWorkbench()
-    expect(screen.getByRole('heading', { name: '全部收件箱' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: '收件箱' })).toBeInTheDocument()
+    const header = screen.getByRole('heading', { name: '收件箱' }).parentElement!
+    expect(within(header).getByText('全部账号')).toBeInTheDocument()
     const rows = within(list).getAllByRole('listitem')
     // A view that spans accounts names each message's mailbox, after the sender.
     expect(within(list).getAllByText('工作邮箱').length).toBeGreaterThan(0)
@@ -149,7 +152,7 @@ describe('workbench', () => {
     render(withTitleBar(<Workbench client={client} />))
     await userEvent.click(await screen.findByRole('button', { name: '更多' }))
     await userEvent.click(screen.getByRole('button', { name: '已删除' }))
-    await screen.findByRole('heading', { name: '全部已删除' })
+    await screen.findByRole('heading', { name: '已删除' })
     const row = (await screen.findByText(message.subject)).closest<HTMLElement>('[role="listitem"]')!
     expect(row).not.toHaveAttribute('data-swipe-left') // local archive is inbox-only
     fireEvent(window, new CustomEvent('mailx:trackpad-phase', { detail: { phase: 'begin' } }))
@@ -179,7 +182,30 @@ describe('workbench', () => {
     expect(screen.queryByRole('list', { name: '邮件列表' })).not.toBeInTheDocument()
   })
 
-  it('keeps mail opened from the Unread view listed once read, until the view changes', async () => {
+  it('collects unread mail from both accounts, including rule folders and server archives', async () => {
+    const client = createMockClient()
+    const [archive] = (await client.listEmails(emailQuery({ folderRole: 'archive' }))).items
+    await client.setFlag(archive.id, 'read', false)
+    const [local, snoozed] = (await client.listEmails(emailQuery({ folderRole: 'inbox', unread: true }))).items
+    await client.archiveEmails([local.id])
+    await client.snoozeEmails([snoozed.id], new Date(Date.now() + 3600_000).toISOString())
+    render(withTitleBar(<Workbench client={client} />))
+    await screen.findByRole('list', { name: '邮件列表' })
+    await userEvent.click(screen.getByRole('button', { name: '未读' }))
+    const list = within(screen.getByRole('list', { name: '邮件列表' }))
+    expect(await list.findByText('合同续签的几点意见')).toBeInTheDocument()
+    expect(list.getByText(/您的行程单/)).toBeInTheDocument()
+    expect(list.getByText(archive.subject)).toBeInTheDocument()
+    expect(list.queryByText(/恭喜您获得/)).not.toBeInTheDocument()
+    expect(list.queryByText(local.subject)).not.toBeInTheDocument()
+    expect(list.queryByText(snoozed.subject)).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['inbox unread tab', 'tab'],
+    ['sidebar unread view', 'button'],
+  ] as const)('keeps mail opened from %s listed once read, until the view changes', async (_label, role) => {
+    const enter = () => userEvent.click(screen.getByRole(role, { name: '未读' }))
     const client = createMockClient()
     let writtenBack: Parameters<typeof client.onFlagWriteBack>[0] | undefined
     client.onFlagWriteBack = (listener) => { writtenBack = listener; return () => undefined }
@@ -187,8 +213,10 @@ describe('workbench', () => {
     render(withTitleBar(<Workbench client={client} />))
     const rows = () => within(screen.getByRole('list', { name: '邮件列表' })).getAllByRole('listitem')
     await screen.findByRole('list', { name: '邮件列表' })
-    await userEvent.click(screen.getByRole('tab', { name: '未读' }))
-    await waitFor(() => expect(rows().length).toBeGreaterThan(0))
+    await enter()
+    await waitFor(() => {
+      for (const row of rows()) expect(within(row).getByLabelText('未读')).toBeInTheDocument()
+    })
     const unreadCount = rows().length
     const first = rows()[0]
     const messageButton = first.querySelector('[data-email-id]')!
@@ -203,8 +231,8 @@ describe('workbench', () => {
     expect(rows()[0]).toHaveAttribute('aria-current', 'true')
 
     // Leaving the view lets it go.
-    await userEvent.click(screen.getByRole('tab', { name: '全部' }))
-    await userEvent.click(screen.getByRole('tab', { name: '未读' }))
+    await userEvent.click(role === 'tab' ? screen.getByRole('tab', { name: '全部' }) : within(screen.getByRole('navigation', { name: '邮箱导航' })).getAllByRole('button', { name: '收件箱' })[0])
+    await enter()
     await waitFor(() => expect(rows()).toHaveLength(unreadCount - 1))
   })
 

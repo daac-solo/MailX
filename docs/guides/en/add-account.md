@@ -28,18 +28,24 @@ Both sign in through your browser, so MailX never sees your password:
 - Choose **Outlook** for a personal `@outlook.com`, `@hotmail.com` or `@live.com` address.
 - Choose **Microsoft 365** for a work or school address.
 
-Click **Sign in in browser**, finish signing in on Microsoft's page, then return to MailX, give the mailbox a name and click **Done**. If MailX cannot open the mailbox, check that personal Outlook has client access turned on, or ask your organization's administrator whether third-party mail apps are allowed.
+Click **Sign in in browser**, finish signing in on Microsoft's page, then return to MailX, give the mailbox a name and click **Done**. You do not need to enable extra client toggles in Outlook web settings, and personal vs. work/school accounts are recognized automatically; new accounts follow MailX's application default network setting (including your system proxy). If MailX cannot open the mailbox:
+
+- For a personal Outlook account, make sure the Microsoft account has an active Outlook mailbox and check `account.live.com/activity` in case a recent sign-in needs confirmation.
+- If you use a proxy or VPN, make sure your network can reach Microsoft's sign-in and mail services.
+- For a work or school account, ask your organization's administrator to approve MailX's mail access.
 
 </details>
 
 <details>
 <summary><strong>Gmail</strong></summary>
 
+Both personal `@gmail.com` / `@googlemail.com` addresses and custom-domain work or school mailboxes hosted on Google Workspace (when your administrator allows third-party mail clients and app passwords) can use the **Gmail** entry:
+
 1. Turn on [2-Step Verification](https://support.google.com/accounts/answer/185839) for your Google Account.
 2. Create a 16-character password on Google's [App passwords](https://support.google.com/accounts/answer/185833) page.
-3. Choose **Gmail** in MailX, enter your full email address and paste that password (without spaces).
+3. Choose **Gmail** in MailX, enter your full email address and paste that password (without spaces). If the outgoing connection cannot connect on the default port `465`, open **Advanced settings** and switch the outgoing port to `587` with its matching security option.
 
-Changing your Google Account password turns off existing app passwords; generate a new one and update it in MailX. Note: accounts that use only security keys, Advanced Protection or certain work/school policies may not offer app passwords and cannot be added yet.
+Changing your Google Account password turns off existing app passwords; generate a new one and update it in MailX. Note: accounts that use only security keys, Advanced Protection, or work/school policies that disable app passwords cannot create app passwords and cannot be added yet.
 
 </details>
 
@@ -82,11 +88,68 @@ If Feishu or Lark hosts your company mailbox, choose **Feishu Mail (China)** or 
 </details>
 
 <details>
+<summary><strong>Alibaba Cloud Mail / Alibaba Mail (Enterprise)</strong></summary>
+
+Choose **Alibaba Cloud Mail** for an `@aliyun.com` address, or **Alibaba Mail (Enterprise)** for a custom organization domain hosted by Alibaba Mail:
+
+1. Sign in to webmail (`mail.aliyun.com` or `qiye.aliyun.com`) and make sure client access is enabled (for enterprise accounts, your administrator must allow third-party mail clients).
+2. If **third-party client security password** is turned on or enforced, open **Settings → Account & Security → Account Security** in webmail and generate a 16-character security password.
+3. Enter your full email address and password in MailX (use the 16-character security password when enabled). If your enterprise tenant uses Hong Kong, Singapore, or legacy `mxhichina.com` servers, update the hosts in **Advanced settings**.
+
+</details>
+
+<details>
+<summary><strong>Yahoo Mail (International)</strong></summary>
+
+Supports `@yahoo.com`, `@ymail.com`, `@rocketmail.com`, `@myyahoo.com` and international regional Yahoo domains (excludes Yahoo! JAPAN, which uses separate servers):
+
+1. Open [Yahoo Account Security](https://login.yahoo.com/account/security) in a regular browser window (avoid private browsing) and turn on two-step verification.
+2. Under **App passwords**, generate a 16-character app password.
+3. Enter your full email address and that 16-character app password in MailX, rather than your regular password. For Yahoo! JAPAN (`@yahoo.co.jp` / `@ymail.ne.jp`), choose **Manual setup** instead.
+
+</details>
+
+<details>
+<summary><strong>Yandex Mail / Yandex 360</strong></summary>
+
+Supports personal `@yandex.com`, `@yandex.ru`, `@ya.ru` addresses as well as custom organization domains hosted on Yandex 360:
+
+1. Sign in to Yandex Mail webmail (`mail.yandex.com`), open **Settings → Email clients**, enable external client access and app passwords, and save.
+2. Turn on two-factor authentication in Yandex ID, then open **Security → App passwords** and create a 16-character password for **Mail** (changing your main password revokes existing app passwords).
+3. Enter your full email address and that app password in MailX. If you need `imap.ya.ru` or another Yandex host, update it in **Advanced settings**.
+
+</details>
+
+<details>
 <summary><strong>Exchange (self-hosted)</strong></summary>
 
 For a company-hosted Exchange mailbox, choose **Exchange (self-hosted)**. Enter your email address and click **Find server**, or enter the server address from your administrator, then enter your login name (such as `DOMAIN\user`) and password. If you need a proxy, set it before clicking **Find server**.
 
 If the server certificate can't be verified (common with self-signed certificates), the login test also offers **View certificate**, and you can trust it for this account only. If the server only has an `http://` address, you can enter it; you'll be asked to confirm using no encryption before testing or saving.
+
+</details>
+
+<details>
+<summary><strong>Receive-only legacy mailboxes (POP3)</strong></summary>
+
+If your provider only offers POP3, choose **POP3** and enter the incoming server, port, encryption, username and password. A POP3 mailbox only receives by default: it cannot send, reply or forward, and it does not appear in the sender list. To send from it, turn on **Send with SMTP** in the form and fill in the outgoing server and password.
+
+Until you turn it on, the form keeps reminding you that the mailbox only receives. You can make it a sender later by editing the connection.
+
+POP3 works differently from IMAP, so it is worth knowing this before you rely on it:
+
+- **Downloading is saving.** Each message is downloaded whole to this computer, so opening it needs no network. MailX does not keep a separate snippet, so bookmarking, search and export all use the complete message already on this device.
+- **New mail is checked on a fixed rhythm.** POP3 has no push: MailX signs in and looks for new mail every 60 seconds while it is in front and every 10 minutes in the background, and checks at once when you return to it. The first download of an old mailbox goes message by message and can take a while.
+- **The folders are fixed.** The account has an Inbox, Sent and Trash, and cannot show other folders on the server the way IMAP does. Read and star state only changes on this computer and is not written back to the server.
+- **Organizing is local.** **Move to…** only moves messages into folders on this device, and it happens at once with no undo. Moving between accounts is still not supported.
+- **Changing the receiving server deletes mail that exists only here.** If messages in this account are only on this computer (for example, their server copies were deleted), MailX asks before switching to another receiving server, and the messages cannot be recovered after you confirm.
+
+**Server copy** (in the settings for an existing account): what happens to the server's copy after download — **Keep on server** (the default), **Delete after download**, or **Delete after a number of days**. The days are counted from the moment a message was first fully downloaded here, and changing the number takes effect at once. A deleted server copy cannot be recovered; mail already downloaded here is unaffected. If the server does not support `UIDL`, the settings remind you that deleting there may re-download messages or delete the wrong one.
+
+- **Delete the server copy when I delete it here**: unavailable while the policy keeps every copy, because then a local delete would have no server copy to remove. When on, deleting a message here (or emptying Trash) also deletes the same message on the server; a server without `UIDL` does not run this, so that it cannot delete the wrong message.
+- **Mark history as read on first sync**: off by default. When on, the end of this account's first complete sync marks the mail that was already on the server as read, once. Mail arriving afterwards keeps the state the server gave it. Once that first sync has finished, the option can no longer change anything. An old mailbox can arrive with a lot of unread mail on its first download; this option is for exactly that. Leave it off if you do not need it.
+
+Both the server-copy choices and the one-time option live under **Server copy** and **First sync** in the account's settings; click save when you are done.
 
 </details>
 
@@ -116,3 +179,6 @@ Open **Accounts** in the sidebar to adjust any mailbox:
 - **Per-account proxy**: each mailbox can have its own proxy. If the proxy cannot be reached, MailX stops rather than quietly connecting directly.
 - **Status indicators**: an amber exclamation mark means a temporary network issue that MailX will retry on its own; a red mark means sync has stopped — open the account to see why and how to fix it.
 - **Remove account**: click **Remove account** in red at the bottom left to remove the account and its local cache from this computer. Mail on your provider's server is not deleted.
+- **Server copy (POP3)**: keep mail on the server after download, delete it after download, or delete it after a number of days. A deleted server copy cannot be recovered; mail already downloaded here is unaffected.
+- **Delete the server copy when I delete it here (POP3)**: unavailable while the policy keeps every copy, because then a local delete would have no server copy to remove.
+- **Mark history as read on first sync (POP3)**: off by default. When on, the end of this account's first complete sync marks the mail that was already on the server as read, once. Mail arriving afterwards keeps the state the server gave it. Once that first sync has finished, the option can no longer change anything.

@@ -57,7 +57,7 @@ fn remote_cache_key(binding: &BodyBinding, url: &str) -> String {
     // Account revision includes route and proxy policy changes. Never reuse the
     // previous global URL cache after introducing delegated proxy DNS.
     format!(
-        "remote-v2:{}:{}:{}:{url}",
+        "remote-v3:{}:{}:{}:{url}",
         binding.identity.account_id,
         binding.identity.mailbox_source_id,
         binding.identity.account_revision,
@@ -154,7 +154,7 @@ impl BodyBinding {
         // Recheck identity even on a cached lookup. Parsing happens once per
         // document, outside the account-service lock, only after an image request.
         let html = {
-            let service = core.accounts()?;
+            let service = core.read_accounts()?;
             check(&service, self)?;
             if let Some(slots) = self.remote_slots.get() {
                 return Ok(slots);
@@ -191,14 +191,28 @@ fn internal() -> AppError {
     AppError::new(ErrorCode::Internal)
 }
 
-pub(super) fn check(service: &AccountService, binding: &BodyBinding) -> Result<(), AppError> {
-    if binding.sanitizer_version != SANITIZER_VERSION
-        || service.body_stamp(&binding.identity)?.as_ref()
-            != Some(&(binding.raw.clone(), binding.sanitizer_version))
+pub(super) fn check_stamp(
+    service: &AccountService,
+    binding: &BodyBinding,
+) -> Result<StoredBlob, AppError> {
+    if binding.sanitizer_version != SANITIZER_VERSION {
+        return Err(missing());
+    }
+    let Some((current, version, upgraded_from)) =
+        service.body_stamp_with_upgrade(&binding.identity)?
+    else {
+        return Err(missing());
+    };
+    if version != binding.sanitizer_version
+        || (current != binding.raw && upgraded_from.as_ref() != Some(&binding.raw))
     {
         return Err(missing());
     }
-    Ok(())
+    Ok(current)
+}
+
+pub(super) fn check(service: &AccountService, binding: &BodyBinding) -> Result<(), AppError> {
+    check_stamp(service, binding).map(|_| ())
 }
 
 /// `None` requests one local sanitizer refresh; missing/invisible bodies fail.
@@ -214,9 +228,19 @@ fn read_links(
         }
         check(service, binding)?;
     }
-    let (raw, sanitizer_version) = service.body_stamp(&identity)?.ok_or_else(missing)?;
+    let Some((raw, sanitizer_version)) = service.body_stamp(&identity)? else {
+        return if binding.is_some() {
+            Err(missing())
+        } else {
+            Ok(None)
+        };
+    };
     if sanitizer_version != SANITIZER_VERSION {
-        return Ok(None);
+        return if binding.is_some() {
+            Err(missing())
+        } else {
+            Ok(None)
+        };
     }
     let links = service.body_links(&identity)?.ok_or_else(missing)?;
     // Dropping an invalid item would renumber every subsequent link. Reject the
@@ -251,7 +275,7 @@ impl MailxCore {
             let email_id = email_id.clone();
             let binding = binding.clone();
             tokio::task::spawn_blocking(move || {
-                read_links(&*core.accounts()?, &email_id, binding.as_ref())
+                read_links(&*core.read_accounts()?, &email_id, binding.as_ref())
             })
         };
         if let Some(links) = read().await.map_err(|_| internal())?? {
@@ -267,7 +291,7 @@ impl MailxCore {
         self.bodies.refresh(email_id.clone()).await?;
         let core = self.clone();
         tokio::task::spawn_blocking(move || {
-            let service = core.accounts()?;
+            let service = core.read_accounts()?;
             let identity = service.body_identity(&email_id)?;
             let body = service.body_cache(&identity)?.ok_or_else(missing)?;
             if body.sanitizer_version != SANITIZER_VERSION {
@@ -297,10 +321,10 @@ impl MailxCore {
     ) -> Result<BodyDocument, AppError> {
         let core = self.clone();
         tokio::task::spawn_blocking(move || {
-            let service = core.accounts()?;
-            check(&service, &binding)?;
+            let service = core.read_accounts()?;
+            let current_raw = check_stamp(&service, &binding)?;
             let body = service.body_cache(&binding.identity)?.ok_or_else(missing)?;
-            if body.raw != binding.raw || body.sanitizer_version != binding.sanitizer_version {
+            if body.raw != current_raw || body.sanitizer_version != binding.sanitizer_version {
                 return Err(missing());
             }
             Ok(BodyDocument {
@@ -320,7 +344,7 @@ impl MailxCore {
         let core = self.clone();
         tokio::task::spawn_blocking(move || {
             let (blobs, raw, part) = {
-                let service = core.accounts()?;
+                let service = core.read_accounts()?;
                 check(&service, &binding)?;
                 let (raw, part) = service
                     .body_part(&binding.identity, &content_id)?
@@ -331,7 +355,7 @@ impl MailxCore {
             let raw = blobs.read(&raw)?;
             let image =
                 render::inline_image(&raw, part.part_index, &content_id).map_err(|_| missing())?;
-            check(&*core.accounts()?, &binding)?;
+            check(&*core.read_accounts()?, &binding)?;
             Ok(image)
         })
         .await
@@ -348,7 +372,7 @@ impl MailxCore {
         let core = self.clone();
         tokio::task::spawn_blocking(move || {
             let (blobs, raw, part) = {
-                let service = core.accounts()?;
+                let service = core.read_accounts()?;
                 check(&service, &binding)?;
                 let (raw, part) = service
                     .body_attachment(&binding.identity, part_index)?
@@ -357,11 +381,67 @@ impl MailxCore {
             };
             let raw = blobs.read(&raw)?;
             let image = render::inline_image_at(&raw, part.part_index).map_err(|_| missing())?;
-            check(&*core.accounts()?, &binding)?;
+            check(&*core.read_accounts()?, &binding)?;
             Ok(image)
         })
         .await
         .map_err(|_| internal())?
+    }
+
+    /// Returns the original `http(s)` URL for a remote image slot strictly from
+    /// the local sanitized cache without making any network request.
+    pub async fn body_remote_image_url(
+        &self,
+        binding: BodyBinding,
+        index: usize,
+    ) -> Result<String, AppError> {
+        let core = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let slots = binding.remote_slots(&core)?;
+            let url = slots
+                .get(index)
+                .map(|slot| slot.url.clone())
+                .ok_or_else(missing)?;
+            let parsed = url::Url::parse(&url).map_err(|_| missing())?;
+            if !matches!(parsed.scheme(), "http" | "https")
+                || parsed.host_str().is_none()
+                || !parsed.username().is_empty()
+                || parsed.password().is_some()
+                || url.chars().any(char::is_control)
+            {
+                return Err(missing());
+            }
+            Ok(url)
+        })
+        .await
+        .map_err(|_| internal())?
+    }
+
+    /// Best-effort original filename for a MIME inline part, used to suggest a
+    /// save-as filename for body images.
+    pub async fn body_part_filename(
+        &self,
+        binding: BodyBinding,
+        cid: Option<String>,
+        part_index: Option<usize>,
+    ) -> Option<String> {
+        let core = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let service = core.read_accounts().ok()?;
+            check(&service, &binding).ok()?;
+            if let Some(cid) = cid {
+                let (_, part) = service.body_part(&binding.identity, &cid).ok()??;
+                return part.filename;
+            }
+            if let Some(index) = part_index {
+                let (_, part) = service.body_attachment(&binding.identity, index).ok()??;
+                return part.filename;
+            }
+            None
+        })
+        .await
+        .ok()
+        .flatten()
     }
 
     pub async fn body_remote_image(
@@ -422,7 +502,7 @@ impl MailxCore {
     ) -> Result<Vec<RemoteImageStatus>, AppError> {
         let core = self.clone();
         tokio::task::spawn_blocking(move || {
-            check(&*core.accounts()?, &binding)?;
+            check(&*core.read_accounts()?, &binding)?;
             let cache = binding.remote_images.lock().map_err(|_| internal())?;
             if cache.released {
                 return Err(missing());
@@ -441,7 +521,7 @@ impl MailxCore {
     pub async fn body_retry_images(&self, binding: BodyBinding) -> Result<BodyBinding, AppError> {
         let core = self.clone();
         tokio::task::spawn_blocking(move || {
-            check(&*core.accounts()?, &binding)?;
+            check(&*core.read_accounts()?, &binding)?;
             let mut cache = binding.remote_images.lock().map_err(|_| internal())?;
             if cache.released || *binding.remote_cancelled.borrow() {
                 return Err(missing());
@@ -510,7 +590,14 @@ impl MailxCore {
         };
         let _request = request.lock().await;
         if let Some(image) = binding.cached_remote_image(&url).map_err(unavailable)? {
-            check(&*self.accounts().map_err(unavailable)?, binding).map_err(unavailable)?;
+            let service = self.accounts().map_err(unavailable)?;
+            check(&service, binding).map_err(unavailable)?;
+            if service
+                .is_message_sender_blocked(&binding.identity.message_id)
+                .map_err(unavailable)?
+            {
+                return Err(ImageFetchError::Cancelled);
+            }
             return Ok(image);
         }
         if let Some(error) = binding
@@ -524,7 +611,14 @@ impl MailxCore {
         }
         let cache_key = remote_cache_key(binding, &url);
         if let Some(image) = self.images.get(&cache_key, REMOTE_IMAGE_TTL) {
-            check(&*self.accounts().map_err(unavailable)?, binding).map_err(unavailable)?;
+            let service = self.accounts().map_err(unavailable)?;
+            check(&service, binding).map_err(unavailable)?;
+            if service
+                .is_message_sender_blocked(&binding.identity.message_id)
+                .map_err(unavailable)?
+            {
+                return Err(ImageFetchError::Cancelled);
+            }
             binding.cache_remote_image(url, &image)?;
             return Ok(image);
         }
@@ -533,6 +627,12 @@ impl MailxCore {
         let route = tokio::task::spawn_blocking(move || {
             let service = core.accounts().map_err(unavailable)?;
             check(&service, &saved).map_err(unavailable)?;
+            if service
+                .is_message_sender_blocked(&saved.identity.message_id)
+                .map_err(unavailable)?
+            {
+                return Err(ImageFetchError::Cancelled);
+            }
             service
                 .image_route(&saved.identity.account_id)
                 .map_err(|error| match error {
@@ -555,7 +655,16 @@ impl MailxCore {
                 return Err(error);
             }
         };
-        check(&*self.accounts().map_err(unavailable)?, binding).map_err(unavailable)?;
+        {
+            let service = self.accounts().map_err(unavailable)?;
+            check(&service, binding).map_err(unavailable)?;
+            if service
+                .is_message_sender_blocked(&binding.identity.message_id)
+                .map_err(unavailable)?
+            {
+                return Err(ImageFetchError::Cancelled);
+            }
+        }
         binding.cache_remote_image(url, &image)?;
         self.images.put(&cache_key, &image);
         Ok(image)
@@ -571,7 +680,7 @@ impl MailxCore {
     ) -> Result<String, AppError> {
         let core = self.clone();
         tokio::task::spawn_blocking(move || {
-            let service = core.accounts()?;
+            let service = core.read_accounts()?;
             let identity = service.body_identity(&email_id)?;
             if let Some(binding) = binding {
                 if binding.email_id() != email_id {

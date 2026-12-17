@@ -6,25 +6,21 @@ import { Add01Icon, Delete02Icon, Edit02Icon, FolderExportIcon, MailUpload01Icon
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
 import { ErrorNotice } from '@/components/error-notice'
-import {
-  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
-  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
+import { toast } from '@/components/ui/toast'
 import { Button } from '@/components/ui/button'
 import { Delayed } from '@/components/ui/delayed'
 import { Spinner } from '@/components/ui/spinner'
-import { Switch } from '@/components/ui/switch'
 import { buildFolderTree, type FolderNode } from '@/features/mail/folder-tree'
 import { folderLabel } from '@/features/mail/mailbox'
 import { LocalFolderDialog } from '@/features/mail/local-folder-dialog'
+import { DeleteFolderDialog, EmptyFolderDialog } from '@/features/mail/folder-dialogs'
 import { ROLE_ICONS } from '@/features/mail/sidebar-shared'
 import { loadMailTree } from '@/features/mail/mail-tree'
 import { exportLocalFolder, importIntoLocalFolder } from '@/features/mail/local-folder-actions'
 import type { Folder } from '@/generated/accounts'
 import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
-import { SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow, SettingsSaveError } from './settings-layout'
-import { useSettings, useUpdateAppearance } from './settings-queries'
+import { SettingsGroup, SettingsLoadError, SettingsPage } from './settings-layout'
 
 type Listed = { folder: Folder; depth: number }
 
@@ -40,13 +36,11 @@ function listFolders(nodes: FolderNode[], depth = 0): Listed[] {
 export function LocalFoldersPane({ client }: { client: MailxClient }) {
   useTranslation(['settings', 'mail'])
   const queryClient = useQueryClient()
-  const settings = useSettings(client)
-  const updateAppearance = useUpdateAppearance(client)
-  const showOfflineMarker = settings.data?.settings.appearance.showOfflineMarker ?? true
   const [creating, setCreating] = useState(false)
+  const [creatingParent, setCreatingParent] = useState<Folder | null>(null)
   const [renaming, setRenaming] = useState<Folder | null>(null)
   const [removing, setRemoving] = useState<Folder | null>(null)
-  const [busy, setBusy] = useState(false)
+  const [emptying, setEmptying] = useState<Folder | null>(null)
   const [busyFolder, setBusyFolder] = useState<string | null>(null)
   const [problem, setProblem] = useState<unknown>(null)
   const tree = useQuery({ queryKey: mailKeys.tree(), queryFn: () => loadMailTree(client) })
@@ -73,25 +67,11 @@ export function LocalFoldersPane({ client }: { client: MailxClient }) {
   // still invites the first one; Trash is listed with the folders once they exist.
   const hasUserFolders = rows.some(({ folder }) => folder.role !== 'trash')
   const createButton = (
-    <Button variant="outline" size="sm" onClick={() => { setProblem(null); setCreating(true) }}>
+    <Button variant="outline" size="sm" onClick={() => { setProblem(null); setCreatingParent(null); setCreating(true) }}>
       <HugeiconsIcon icon={Add01Icon} strokeWidth={2} />
       {t('mail:localFolderCreate')}
     </Button>
   )
-
-  const deleteFolder = async () => {
-    if (!removing) return
-    setBusy(true)
-    try {
-      await client.deleteLocalFolder(removing.id)
-      await refresh()
-    } catch (cause) {
-      setProblem(cause)
-    } finally {
-      setBusy(false)
-      setRemoving(null)
-    }
-  }
 
   const importInto = async (folder: Folder) => {
     setProblem(null)
@@ -137,9 +117,28 @@ export function LocalFoldersPane({ client }: { client: MailxClient }) {
                   <HugeiconsIcon icon={ROLE_ICONS[folder.role]} className="size-4 shrink-0 text-muted-foreground" />
                   <span className="min-w-0 flex-1 truncate text-sm">{folderLabel(folder)}</span>
                   {folder.role === 'trash' ? (
-                    <span className="text-xs text-muted-foreground">{t('settings:localFolderSystem')}</span>
+                    <>
+                      <span className="text-xs text-muted-foreground">{t('settings:localFolderSystem')}</span>
+                      <Button
+                        variant="ghost" size="icon-sm"
+                        aria-label={t('settings:localFolderEmptyTrashLabel', { name: folderLabel(folder) })}
+                        disabled={folder.countsKnown && folder.totalCount === 0}
+                        onClick={() => { setProblem(null); setEmptying(folder) }}
+                      >
+                        <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} />
+                      </Button>
+                    </>
                   ) : (
                     <>
+                      {!folder.noInferiors && (
+                        <Button
+                          variant="ghost" size="icon-sm"
+                          aria-label={t('settings:localFolderNewSubfolderLabel', { name: folderLabel(folder) })}
+                          onClick={() => { setProblem(null); setCreatingParent(folder); setCreating(true) }}
+                        >
+                          <HugeiconsIcon icon={Add01Icon} strokeWidth={2} />
+                        </Button>
+                      )}
                       <Button
                         variant="ghost" size="icon-sm"
                         aria-label={t('settings:localFolderImportLabel', { name: folderLabel(folder) })}
@@ -181,36 +180,21 @@ export function LocalFoldersPane({ client }: { client: MailxClient }) {
         {problem != null && <ErrorNotice message={t('mail:localFolderFailed')} detail={errorText(problem)} />}
       </SettingsGroup>
 
-      <SettingsGroup title={t('settings:offlineMarkerGroup')}>
-        <SettingsRow label={t('settings:offlineMarker')} description={t('settings:offlineMarkerHint')} htmlFor="appearance.showOfflineMarker">
-          <Switch
-            id="appearance.showOfflineMarker"
-            checked={showOfflineMarker}
-            disabled={!settings.data}
-            onCheckedChange={(showOfflineMarker) => updateAppearance.mutate({ showOfflineMarker })}
-          />
-        </SettingsRow>
-        {settings.isError && (
-          <ErrorNotice
-            message={t('settings:readFailed')}
-            detail={errorText(settings.error)}
-            actionLabel={t('settings:retry')}
-            onAction={() => void settings.refetch()}
-            actionDisabled={settings.isFetching}
-          />
-        )}
-        <SettingsSaveError update={updateAppearance} fields={['showOfflineMarker']} />
-      </SettingsGroup>
-
       {creating && (
         <LocalFolderDialog
           open
           title={t('mail:localFolderCreateTitle')}
-          description={t('mail:localFoldersHint')}
+          description={creatingParent
+            ? t('mail:folderCreateUnder', { parent: folderLabel(creatingParent) })
+            : t('mail:localFoldersHint')}
           submitLabel={t('mail:localFolderCreate')}
-          onClose={() => setCreating(false)}
+          onClose={() => { setCreating(false); setCreatingParent(null) }}
           onSubmit={async (name) => {
-            await client.createLocalFolder(name)
+            if (creatingParent) {
+              await client.createLocalFolder(name, creatingParent.id)
+            } else {
+              await client.createLocalFolder(name)
+            }
             await refresh()
           }}
         />
@@ -228,20 +212,35 @@ export function LocalFoldersPane({ client }: { client: MailxClient }) {
           }}
         />
       )}
-      <AlertDialog open={removing !== null} onOpenChange={(open) => !open && setRemoving(null)}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('mail:localFolderDeleteTitle', { name: removing ? folderLabel(removing) : '' })}</AlertDialogTitle>
-            <AlertDialogDescription>{t('mail:localFolderDeleteHint')}</AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={busy}>{t('mail:cancel')}</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" disabled={busy} onClick={() => void deleteFolder()}>
-              {t('mail:localFolderDelete')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      {removing && (
+        <DeleteFolderDialog
+          open
+          folder={removing}
+          hasSubfolders={folders.some((row) => row.parentId === removing.id)}
+          hasTrash={folders.some((row) => row.role === 'trash' && row.selectable)}
+          onClose={() => setRemoving(null)}
+          onConfirm={async (strategy) => {
+            if (strategy === 'moveToTrash') {
+              await client.deleteLocalFolder(removing.id)
+            } else {
+              await client.deleteFolder(removing.id, strategy)
+            }
+            await refresh()
+          }}
+        />
+      )}
+      {emptying && (
+        <EmptyFolderDialog
+          open
+          folder={emptying}
+          onClose={() => setEmptying(null)}
+          onConfirm={async () => {
+            await client.emptyFolder(emptying.id)
+            toast.success(t('mail:folderEmptied', { name: folderLabel(emptying) }))
+            await refresh()
+          }}
+        />
+      )}
     </SettingsPage>
   )
 }

@@ -33,14 +33,19 @@ async function setup({ bodyHtml = '<p></p>', kind = 'new' as DraftKind, usable =
   let send: (event: unknown) => void = () => undefined
   client.onAssistantEvent.mockImplementation((listener) => { send = listener as never; return () => undefined })
   const started: ComposeTask[] = []
-  client.composeAssistStart.mockImplementation(async (_draftId, task) => { started.push(task); return snapshot() })
+  let pendingStart: Promise<RunSnapshot> | null = null
+  client.composeAssistStart.mockImplementation((_draftId, task) => {
+    started.push(task)
+    pendingStart = Promise.resolve(snapshot())
+    return pendingStart
+  })
   const handle: { current: MailBodyEditorHandle | null } = { current: null }
   const view = render(<MailBodyEditor client={client} draft={draft(bodyHtml, kind)} handleRef={handle} />)
   /** Like the host: the run is under way before its events arrive. */
   const emit = async (...kinds: { runId: string; seq: number; kind: unknown }[]) => {
     await waitFor(() => expect(client.composeAssistStart).toHaveBeenCalled())
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20))
+      await pendingStart
       for (const kind of kinds) send(kind)
     })
   }
@@ -238,6 +243,101 @@ describe('writing help', () => {
       expect(answerText(editor, sample)).toBe('步骤：\necho one\n\necho two\n\n---\n\n完成')
     } finally {
       editor.destroy()
+    }
+  })
+
+  it('keeps a list in one list when the model separates its items with blank lines', async () => {
+    const { Editor } = await import('@tiptap/core')
+    const { mailEditorOptions } = await import('../mail-body-editor-schema')
+    const { answerHtml } = await import('./compose-ai')
+    const editor = new Editor({ ...mailEditorOptions(), content: '<p></p>' })
+    try {
+      // One list: the numbering belongs to the list, not to a `start` a client may ignore.
+      const html = answerHtml(editor, '1. 康复训练\n\n2. 交流\n\n3. 专业\n4. 行政\n5. 五年')
+      expect(html).toBe('<ol><li><p>康复训练</p></li><li><p>交流</p></li><li><p>专业</p></li><li><p>行政</p></li><li><p>五年</p></li></ol>')
+      expect(html).not.toContain('start=')
+      // A paragraph between two lists ends the first, so the lists stay apart.
+      expect(answerHtml(editor, '- 甲\n\n- 乙\n\n说明\n\n- 丙')).toBe(
+        '<ul><li><p>甲</p></li><li><p>乙</p></li></ul><p></p><p>说明</p><p></p><ul><li><p>丙</p></li></ul>',
+      )
+    } finally {
+      editor.destroy()
+    }
+  })
+
+  it('opens the AI menu non-modally, dismisses open toolbar popups, and closes on Escape', async () => {
+    await setup({ bodyHtml: '<p>你好</p>' })
+    // Open a MailFormatToolbar popup first (Paragraph style), then interact with AI 写作 in leadingSlot.
+    fireEvent.click(screen.getByRole('button', { name: /段落样式/ }))
+    expect(await screen.findByRole('menu', { name: '段落样式' })).toBeInTheDocument()
+
+    const aiButton = screen.getByRole('button', { name: 'AI 写作' })
+    fireEvent.pointerDown(aiButton)
+    fireEvent.click(aiButton)
+
+    await waitFor(() => expect(screen.queryByRole('menu', { name: '段落样式' })).not.toBeInTheDocument())
+    expect(await screen.findByRole('menuitem', { name: '起草…' })).toBeInTheDocument()
+    // Non-modal menu never mounts a full-window InternalBackdrop over the frameless title bar.
+    expect(document.querySelectorAll('[role="presentation"][data-base-ui-inert]')).toHaveLength(0)
+
+    fireEvent.keyDown(window, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('menuitem', { name: '起草…' })).not.toBeInTheDocument())
+  })
+
+  it('places the first-line selection bubble below the selection instead of over the toolbar and hides it when the toolbar menu opens', async () => {
+    const { body, handle } = await setup({ bodyHtml: '<p>第一行文字</p>' })
+    const surface = body.parentElement as HTMLElement
+    vi.spyOn(surface, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 150, 600, 300))
+    const editorView = (body as HTMLElement & { editor?: { view: { coordsAtPos: (pos: number) => { left: number; right: number; top: number; bottom: number } } } }).editor?.view
+    if (editorView) {
+      vi.spyOn(editorView, 'coordsAtPos').mockReturnValue({ left: 28, right: 90, top: 158, bottom: 178 })
+    }
+
+    fireEvent.focus(body)
+    await act(async () => { handle.current?.setSelection({ from: 1, to: 6 }) })
+    const bubble = await screen.findByRole('toolbar', { name: 'AI 写作工具' })
+    expect(parseFloat(bubble.style.top)).toBeGreaterThanOrEqual(152)
+
+    fireEvent.click(screen.getByRole('button', { name: 'AI 写作' }))
+    await screen.findByRole('menuitem', { name: '起草…' })
+    expect(screen.queryByRole('toolbar', { name: 'AI 写作工具' })).not.toBeInTheDocument()
+  })
+
+  it('keeps focus on the prompt textarea after opening Draft from the AI menu', async () => {
+    const frames: FrameRequestCallback[] = []
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+      frames.push(callback)
+      return frames.length
+    })
+    try {
+      await setup({ bodyHtml: '<p>草稿内容</p>' })
+      fireEvent.click(screen.getByRole('button', { name: 'AI 写作' }))
+      fireEvent.click(await screen.findByRole('menuitem', { name: '起草…' }))
+      const prompt = await screen.findByRole('textbox', { name: '起草要求' })
+      act(() => {
+        for (const frame of frames.splice(0)) frame(0)
+      })
+      expect(document.activeElement).toBe(prompt)
+    } finally {
+      rafSpy.mockRestore()
+    }
+  })
+
+  it('isolates an unexpected ComposeAi failure under FailureBoundary so composing keeps working', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    try {
+      const client = testClient([exampleAccount()])
+      client.composeAssistState.mockResolvedValue({ usable: true, consented: true, service: 'OpenAI' })
+      client.onAssistantEvent.mockImplementation(() => {
+        throw new Error('compose ai crash')
+      })
+      render(<MailBodyEditor client={client} draft={draft('<p>还能继续写信</p>')} />)
+      const body = await screen.findByRole('textbox', { name: '正文' }, { timeout: 5000 })
+      expect(body).toHaveTextContent('还能继续写信')
+      expect(screen.getByRole('button', { name: '粗体' })).toBeEnabled()
+      await waitFor(() => expect(client.reportUiFailure).toHaveBeenCalledWith('assistant'))
+    } finally {
+      errorSpy.mockRestore()
     }
   })
 })

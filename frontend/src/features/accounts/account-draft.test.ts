@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { changeDraft, changeDraftServer, draftServer, draftToConnection, draftToRoute, initialDraft } from './account-draft'
 import { exampleAccount } from './test-fixtures'
-import { FEISHU_PROVIDER, GMAIL_PROVIDER, ICLOUD_PROVIDER, LARK_PROVIDER, MAIL_139_PROVIDER, NETEASE_126_PROVIDER, NETEASE_163_PROVIDER, NETEASE_YEAH_PROVIDER, QQ_PROVIDER, SINA_PROVIDER, type MailProvider } from './providers'
+import { ALIYUN_PROVIDER, ALIYUN_QIYE_PROVIDER, FEISHU_PROVIDER, GMAIL_PROVIDER, ICLOUD_PROVIDER, LARK_PROVIDER, MAIL_139_PROVIDER, NETEASE_126_PROVIDER, NETEASE_163_PROVIDER, NETEASE_YEAH_PROVIDER, QQ_PROVIDER, SINA_PROVIDER, YAHOO_PROVIDER, YANDEX_PROVIDER, type MailProvider } from './providers'
 import { MailxClientError } from '@/lib/mailx-client'
 
 describe('login username defaults', () => {
@@ -62,6 +62,19 @@ describe('new provider address and server boundaries', () => {
     { provider: SINA_PROVIDER, address: 'Mailbox@SINA.CN', imap: 'imap.sina.cn', smtp: 'smtp.sina.cn' },
     { provider: FEISHU_PROVIDER, address: 'Team.Member+Ops@Mail.Example.COM', imap: 'imap.feishu.cn', smtp: 'smtp.feishu.cn' },
     { provider: LARK_PROVIDER, address: 'Team.Member+Ops@Mail.Example.COM', imap: 'imap.larksuite.com', smtp: 'smtp.larksuite.com' },
+    { provider: ALIYUN_PROVIDER, address: 'Mailbox@ALIYUN.COM', imap: 'imap.aliyun.com', smtp: 'smtp.aliyun.com' },
+    { provider: ALIYUN_QIYE_PROVIDER, address: 'Team.Member+Ops@Mail.Example.COM', imap: 'imap.qiye.aliyun.com', smtp: 'smtp.qiye.aliyun.com' },
+    { provider: YAHOO_PROVIDER, address: 'Mailbox@YAHOO.COM', imap: 'imap.mail.yahoo.com', smtp: 'smtp.mail.yahoo.com' },
+    { provider: YAHOO_PROVIDER, address: 'user@YMAIL.COM', imap: 'imap.mail.yahoo.com', smtp: 'smtp.mail.yahoo.com' },
+    { provider: YAHOO_PROVIDER, address: 'user@rocketmail.com', imap: 'imap.mail.yahoo.com', smtp: 'smtp.mail.yahoo.com' },
+    { provider: YAHOO_PROVIDER, address: 'user@myyahoo.com', imap: 'imap.mail.yahoo.com', smtp: 'smtp.mail.yahoo.com' },
+    { provider: YAHOO_PROVIDER, address: 'user@yahoo.co.uk', imap: 'imap.mail.yahoo.com', smtp: 'smtp.mail.yahoo.com' },
+    { provider: YAHOO_PROVIDER, address: 'user@yahoo.com.tw', imap: 'imap.mail.yahoo.com', smtp: 'smtp.mail.yahoo.com' },
+    { provider: YAHOO_PROVIDER, address: 'user@yahoo.fr', imap: 'imap.mail.yahoo.com', smtp: 'smtp.mail.yahoo.com' },
+    { provider: YANDEX_PROVIDER, address: 'Mailbox@YANDEX.COM', imap: 'imap.yandex.com', smtp: 'smtp.yandex.com' },
+    { provider: YANDEX_PROVIDER, address: 'user@yandex.ru', imap: 'imap.yandex.com', smtp: 'smtp.yandex.com' },
+    { provider: YANDEX_PROVIDER, address: 'user@ya.ru', imap: 'imap.yandex.com', smtp: 'smtp.yandex.com' },
+    { provider: YANDEX_PROVIDER, address: 'Team.Member+Ops@Mail.Example.COM', imap: 'imap.yandex.com', smtp: 'smtp.yandex.com' },
   ])('resolves $address for $provider.id without rewriting the login or credential', ({ provider, address, imap, smtp }) => {
     const draft = presetDraft(provider, ` ${address} `)
     expect(draftToConnection(draft, null, provider)).toMatchObject({
@@ -78,7 +91,53 @@ describe('new provider address and server boundaries', () => {
     )
   })
 
-  describe.each([FEISHU_PROVIDER, LARK_PROVIDER])('$id organization addresses', (provider) => {
+  it.each(['sub.aliyun.com', 'aliyun.com.example.com', 'evil-aliyun.com', 'aliyun.com.', 'example.com'])('rejects the out-of-scope Aliyun domain %s', (domain) => {
+    expect(() => draftToConnection(presetDraft(ALIYUN_PROVIDER, `me@${domain}`), null, ALIYUN_PROVIDER)).toThrow(
+      expect.objectContaining({ failure: expect.objectContaining({ code: 'validation', field: 'emailAddress' }) }),
+    )
+  })
+
+  it('allows overriding regional hosts on Alibaba Mail (Enterprise)', () => {
+    let draft = presetDraft(ALIYUN_QIYE_PROVIDER, 'member@company.example')
+    draft = changeDraftServer(draft, 'imap', 'host', 'imaphk.qiye.aliyun.com')
+    draft = changeDraftServer(draft, 'smtp', 'host', 'smtphk.qiye.aliyun.com')
+    expect(draftToConnection(draft, null, ALIYUN_QIYE_PROVIDER)).toMatchObject({
+      providerId: 'aliyun-qiye',
+      imap: { host: 'imaphk.qiye.aliyun.com', port: 993, tls: 'implicit', username: 'member@company.example' },
+      smtp: { host: 'smtphk.qiye.aliyun.com', port: 465, tls: 'implicit', username: 'member@company.example' },
+    })
+  })
+
+  it.each(['yahoo.co.jp', 'yahoo.jp', 'ymail.ne.jp'])('explicitly rejects Yahoo! JAPAN domain %s with dedicated guidance', (domain) => {
+    expect(() => draftToConnection(presetDraft(YAHOO_PROVIDER, `me@${domain}`), null, YAHOO_PROVIDER)).toThrow(
+      expect.objectContaining({
+        failure: expect.objectContaining({
+          code: 'validation',
+          field: 'emailAddress',
+          message: expect.stringContaining('Yahoo! JAPAN'),
+        }),
+      }),
+    )
+  })
+
+  it.each(['sub.yahoo.com', 'yahoo.evil.com', 'yahoo.com.example.com', 'yahoo.com.jp', 'evil-yahoo.com', 'yahoo.com.', 'att.net', 'example.com'])('rejects the out-of-scope Yahoo domain %s', (domain) => {
+    expect(() => draftToConnection(presetDraft(YAHOO_PROVIDER, `me@${domain}`), null, YAHOO_PROVIDER)).toThrow(
+      expect.objectContaining({ failure: expect.objectContaining({ code: 'validation', field: 'emailAddress' }) }),
+    )
+  })
+
+  it('allows overriding regional hosts on Yandex Mail', () => {
+    let draft = presetDraft(YANDEX_PROVIDER, 'member@yandex.com')
+    draft = changeDraftServer(draft, 'imap', 'host', 'imap.ya.ru')
+    draft = changeDraftServer(draft, 'smtp', 'host', 'smtp.ya.ru')
+    expect(draftToConnection(draft, null, YANDEX_PROVIDER)).toMatchObject({
+      providerId: 'yandex',
+      imap: { host: 'imap.ya.ru', port: 993, tls: 'implicit', username: 'member@yandex.com' },
+      smtp: { host: 'smtp.ya.ru', port: 465, tls: 'implicit', username: 'member@yandex.com' },
+    })
+  })
+
+  describe.each([FEISHU_PROVIDER, LARK_PROVIDER, ALIYUN_QIYE_PROVIDER, YANDEX_PROVIDER])('$id organization addresses', (provider) => {
     it.each(['me@-company.com', 'me@company-.com', 'me@company..com', 'me@company.com/path', 'me@company.com:443', 'me@example.test@company.com', 'me\u0085@company.com', `me@${'a'.repeat(64)}.com`])('rejects a malformed address: %s', (address) => {
       expect(() => draftToConnection(presetDraft(provider, address), null, provider)).toThrow(
         expect.objectContaining({ failure: expect.objectContaining({ code: 'validation', field: 'emailAddress' }) }),
@@ -226,14 +285,20 @@ describe('iCloud provider domain and credential boundaries', () => {
 })
 
 describe('Gmail provider domain and credential boundaries', () => {
-  it.each(['sub.gmail.com', 'gmail.com.evil', 'evilgmail.com', 'google.com', 'googlemail.com.evil', 'example.com'])('rejects %s before submitting a credential', (domain) => {
+  it.each(['me@-company.com', 'me@company-.com', 'me@company..com', 'me@company.com/path', 'me@company.com:443', 'me@example.test@company.com', 'me\u0085@company.com', `me@${'a'.repeat(64)}.com`])('rejects malformed address %s before submitting a credential', (address) => {
     const draft = initialDraft(null, GMAIL_PROVIDER)
-    draft.emailAddress = `synthetic@${domain}`
+    draft.emailAddress = address
     draft.sharedPassword.value = 'abcdefghijklmnop'
-    expect(() => draftToConnection(draft, null, GMAIL_PROVIDER)).toThrow(MailxClientError)
+    try {
+      draftToConnection(draft, null, GMAIL_PROVIDER)
+      expect.fail('Malformed Gmail address was accepted')
+    } catch (cause) {
+      expect(cause).toBeInstanceOf(MailxClientError)
+      expect((cause as MailxClientError).failure).toMatchObject({ code: 'validation', field: 'emailAddress' })
+    }
   })
 
-  it.each(['Synthetic@GMAIL.com', 'synthetic@googlemail.com'])('fills full-address logins for %s and keeps the app password as entered', (emailAddress) => {
+  it.each(['Synthetic@GMAIL.com', 'synthetic@googlemail.com', 'Team.Member+Ops@workspace.example'])('fills full-address logins for %s and keeps the app password as entered', (emailAddress) => {
     const draft = initialDraft(null, GMAIL_PROVIDER)
     draft.emailAddress = emailAddress
     draft.sharedPassword.value = 'abcd efgh ijkl mnop'
@@ -242,6 +307,20 @@ describe('Gmail provider domain and credential boundaries', () => {
       imap: { host: 'imap.gmail.com', port: 993, tls: 'implicit', username: emailAddress },
       smtp: { host: 'smtp.gmail.com', port: 465, tls: 'implicit', username: emailAddress },
       authentication: { kind: 'password', mode: 'shared', password: { action: 'replace', value: 'abcd efgh ijkl mnop' } },
+    })
+  })
+
+  it('preserves explicit SMTP port and STARTTLS overrides for a new Gmail Workspace account', () => {
+    let draft = initialDraft(null, GMAIL_PROVIDER)
+    draft.emailAddress = 'member@workspace.example'
+    draft.sharedPassword.value = 'abcdefghijklmnop'
+    draft = changeDraftServer(draft, 'smtp', 'port', '587')
+    draft = changeDraftServer(draft, 'smtp', 'tls', 'startTls')
+    expect(draftServer(draft, 'smtp', GMAIL_PROVIDER)).toMatchObject({ host: 'smtp.gmail.com', port: '587', tls: 'startTls' })
+    expect(draftToConnection(draft, null, GMAIL_PROVIDER)).toMatchObject({
+      providerId: 'gmail', emailAddress: 'member@workspace.example',
+      imap: { host: 'imap.gmail.com', port: 993, tls: 'implicit', username: 'member@workspace.example' },
+      smtp: { host: 'smtp.gmail.com', port: 587, tls: 'startTls', username: 'member@workspace.example' },
     })
   })
 })
@@ -284,10 +363,10 @@ describe('network route input boundary', () => {
 })
 
 describe('sign-in route', () => {
-  it('has a route but needs no address, servers or passwords', () => {
+  it('defaults a new account to the application route and needs no address, servers or passwords', () => {
     const draft = initialDraft(null)
-    expect(draftToRoute(draft)).toEqual({ kind: 'direct' })
-    expect(draftToRoute({ ...draft, routeKind: 'inherit' })).toEqual({ kind: 'inherit' })
+    expect(draftToRoute(draft)).toEqual({ kind: 'inherit' })
+    expect(draftToRoute({ ...draft, routeKind: 'direct' })).toEqual({ kind: 'direct' })
   })
 
   it('carries a custom proxy, with its login, into sign-in', () => {

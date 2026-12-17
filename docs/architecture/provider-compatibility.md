@@ -15,9 +15,11 @@
 
 发现有证据的服务商行为偏差时，优先在服务商模块中解释，并按需增加中立扩展点。遵循标准行为的账号继续使用默认策略，无需为新增前端预设建立空模块。通用主流程描述“需要什么结果”，服务商实现描述“怎样从该服务商的响应得到结果”。前端的服务商入口、图标与账号显示资料不是证明服务器行为的证据。
 
-新浪免费邮、飞书邮箱（中国版）和 Lark 邮箱（国际版）均沿用标准协议策略。新浪 IMAP 端点只提供 rustls 不支持的旧式套件，经通用的 TLS 回退连接，见[第 7 节](#7-连接-tls-实现)。新浪按地址后缀选择预先登记的端点；飞书与 Lark 接受企业自有域名，但分别使用用户所选服务商的固定端点。失败时不向另一个服务提交凭证，已有账号也不因地址后缀被重新归类。不以品牌标识在 core 中改变已发送副本、同步或连接路由。端点、凭证与范围见[接入评估](../reference/mail-provider-preset-candidates.md)。
+新浪免费邮、飞书邮箱（中国版）、Lark 邮箱（国际版）、阿里云邮箱、阿里企业邮箱、Yahoo 邮箱（国际版）和 Yandex 邮箱均沿用标准协议策略。新浪 IMAP 端点只提供 rustls 不支持的旧式套件，经通用的 TLS 回退连接，见[第 7 节](#7-连接-tls-实现)。新浪按地址后缀选择预先登记的端点；飞书与 Lark 接受企业自有域名，但分别使用用户所选服务商的固定端点；阿里云邮箱（`aliyun`）精确匹配 `@aliyun.com` 并预填 `imap.aliyun.com:993` / `smtp.aliyun.com:465`，阿里企业邮箱（`aliyun-qiye`）接受企业自定义域名并默认预填 `imap.qiye.aliyun.com:993` / `smtp.qiye.aliyun.com:465`（允许在高级设置改为香港/海外/旧版节点）；Yahoo 邮箱（`yahoo`）匹配国际版 Yahoo 域（`@yahoo.com`、`@ymail.com`、`@rocketmail.com`、`@myyahoo.com` 及常见国际地区后缀，显式排除 `@yahoo.co.jp` / `@yahoo.jp` / `@ymail.ne.jp`）并预填 `imap.mail.yahoo.com:993` / `smtp.mail.yahoo.com:465`；Yandex 邮箱（`yandex`）接受个人域与 Yandex 360 自定义域名并默认预填 `imap.yandex.com:993` / `smtp.yandex.com:465`（允许在高级设置改为 `imap.ya.ru` 等节点）。失败时不向另一个服务提交凭证，已有账号也不因地址后缀被重新归类。不以品牌标识在 core 中改变已发送副本、同步或连接路由；此外，通用 IMAP 文件夹角色识别（`core/src/sync/folders.rs`）已按品牌中立规则覆盖 `\Spam` 属性以及顶层 `Bulk` / `Bulk Mail` 与常见俄文系统目录名（`Отправленные`、`Черновики`、`Удаленные` / `Удалённые`、`Спам`、`Архив`）的兜底识别，不建立 Yahoo 或 Yandex 专属模块。端点、凭证与范围见[接入评估](../reference/mail-provider-preset-candidates.md)。
 
 无匹配时省略 SEARCH 响应（iCloud 在有邮件的目录里即如此）的容错属于通用 IMAP 同步规则：匹配的 tagged OK 视作无匹配，只有搜索期间 UIDVALIDITY 变化时仍按失败处理。规则适用于各 IMAP 端点，不建立 iCloud 专属模块，详见[邮件同步](mail-sync.md)。
+
+同步对每个文件夹先读 `STATUS`；服务器以完整 `NO`/`BAD` 拒绝该命令时，改为直接打开文件夹（`EXAMINE`）读取计数与未读 UID，只有打开也失败才判定该文件夹同步失败。部分服务商只拒绝 `STATUS` 而允许打开文件夹，另一些企业邮箱（如阿里企业邮箱、遵循 RFC 4314 ACL 的服务端）会在 `LIST` 中返回未标 `\Noselect` 的层级容器或仅可见不可读目录，对 `STATUS` 与 `EXAMINE` 均返回完整 `NO`/`BAD`。对非 `INBOX` 目录的这类拒绝，通用主流程将失败隔离到该目录自身的 `FolderSyncState`（`folderUnavailable`）并在当前 `LIST` 周期内冷却跳过，直到下次目录刷新或手动同步再重探，不拖累账号整体同步状态与轮询节奏；这同样是通用 IMAP 容错，不建立服务商专属模块。协议类与目录拒绝类的文件夹失败会在诊断日志中记录客户端构建的命令动词与文件夹别名，不记录文件夹名称或服务商原文。
 
 ## 2. 共同约束
 
@@ -46,13 +48,16 @@ SMTP 接受发送后保留本机快照，IMAP 同步到服务器副本后再对�
 | `policy_key` | 标识当前兼容策略及版本，判断缓存头部是否需要重新处理 |
 | `extra_header_fields` | 声明标准邮件头之外需要获取的字段，由既有 IMAP 头部通道按账号路由读取 |
 | `original_message_id` | 从已获取的头部提取并校验原始邮件标识；没有确定证据时返回空 |
+| `folder_delete_preserves_messages` | 标识该服务商删除 IMAP 文件夹是否仅移除标签而保留原邮件（默认 `false`；Gmail 为 `true`） |
+| `is_protected_namespace_folder` | 标识服务商托管命名空间容器（如 `[Gmail]` / `[Google Mail]` 及其子路径），禁止在其下建子目录、重命名或删除 |
+| `uses_overlapping_label_folders` | 标识该 IMAP 端点的多个文件夹映射自同一底层邮件库（同一封邮件以标签投影到多个目录，`\Seen` / `\Flagged` 与移入废纸篓跨标签共享；默认 `false`，Gmail 为 `true`） |
 | 会话线索（`In-Reply-To`、`References`） | 不是服务商扩展点：这两个标准头部属于所有端点的基础头部集合，由 `parse_header` 解析后随头部入库，供会话归并使用（`storage/conversations.rs`）。引入时两种策略的 `policy_key` 都升到 v2（`default:v2`、`qq:v2`），已缓存邮件因此按下文补抓一次；归并只在同一账号内进行，不依据服务商品牌分支 |
 
 策略根据实际 IMAP 连接端点选择。未知端点采用标准默认实现，不请求服务商扩展头部，也不启用其他服务商的规则；不能只凭账号邮箱后缀、UI 的 `providerId` 或用户选择的图标启动兼容行为。
 
 iCloud 预设的 `imap.mail.me.com` 端点当前沿用标准默认策略，以原生 `Message-ID` 对账；没有已验证的 iCloud 专属身份规则，也未建立空的 iCloud 兼容模块。iCloud 无匹配时省略 SEARCH 响应，由上文的通用规则处理。若真实账号显示出协议或副本差异，再按本页边界补充证据与适配，不能将品牌分支散入同步、发送或存储主流程。
 
-Gmail 预设的 `imap.gmail.com` 端点同样沿用标准默认策略。Gmail 以标签模拟文件夹，同一封邮件可出现在多个 IMAP 文件夹，删除、归档和已发送副本的实际语义尚待真实账号验证；有证据后再按本页边界决定是否增加兼容规则，见 [Gmail 接入评估](../reference/gmail-integration.md#待验证的-gmail-语义)。
+Gmail 模块位于 `core/src/providers/gmail.rs`，仅对实际 IMAP 主机名精确等于 `imap.gmail.com` 或 `imap.googlemail.com` 的账号启用（不区分 ASCII 大小写），头部 `policy_key` 仍保持 `default:v2`（不触发既有缓存重抓）。Gmail 以标签模拟文件夹，模块通过 `folder_delete_preserves_messages() = true` 声明删除用户文件夹时仅移除标签而无需先把邮件移入 `[Gmail]/Trash`（邮件保留在 All Mail 中），通过 `is_protected_namespace_folder` 保护 `[Gmail]` 与 `[Google Mail]` 命名空间容器及其系统子路径不被用户新建子目录、重命名或删除，并通过 `uses_overlapping_label_folders() = true` 声明重叠标签模型：主流程据此在跨目录视图与全选（未读、星标、全文搜索、联系人、标签、MCP）中按同账号、同来源与非空 `Message-ID` 合并展示一份代表副本（优先级：`INBOX` > 自定义目录 > `\All` > `Sent`，不合并无 `Message-ID`、同目录多 UID 或会话回复），并在本地标已读/星标与删除落盘时联动更新同源兄弟副本（仍仅向服务器发单次写回）。此外，带标准 `\All` / `\Flagged` / `\Important` 属性的虚拟汇总目录在所有 IMAP 账号上统一不计入未读总数，`\Flagged` / `\Important` 镜像目录跳过后台自动轮询与回填并在用户直接打开时按需同步。其余归档和已发送副本语义持续按真实账号验证演进，见 [Gmail 接入评估](../reference/gmail-integration.md#待验证的-gmail-语义)。
 
 ### 3.2 QQ 邮箱
 
@@ -89,12 +94,13 @@ QQ 模块位于 `core/src/providers/qq.rs`，仅对实际 IMAP 主机名精确�
 
 Microsoft 的全部知识（客户端 ID、端点、主机、声明、错误码）只在这个文件及其测试里，经 `providers/oauth.rs` 列出；`auth/`、同步、发信与存储保持品牌中立，前端和桌面宿主只通过 `providerId` 与既有命令访问。
 
-- **两个条目，共用一个公共客户端。** `microsoft-personal`（界面“Outlook”）使用 `/consumers/` 端点，SMTP 为 `smtp-mail.outlook.com:587` STARTTLS；`microsoft-work`（界面“Microsoft 365 / Exchange”）使用 `/organizations/` 端点，SMTP 为 `smtp.office365.com:587` STARTTLS。两者 IMAP 都是 `outlook.office365.com:993` 隐式 TLS，登录名为邮箱地址。回调为 `http://127.0.0.1:{port}`，无路径（注册项 `redirectPath` 为空）。
-- **一枚 token 同时用于 IMAP 与 SMTP。** scope 为 `offline_access openid profile email https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send`，不设 resource；授权请求带 `prompt=select_account` 与 `login_hint`。
-- **身份验证。** 先用通用 `id_token` 解析（`aud`、`exp`、`nonce`），再要求 `iss` 等于 `https://login.microsoftonline.com/{tid}/v2.0`，`tid` 与 `oid` 为标准写法的 GUID。个人条目要求 `tid` 为消费者租户 `9188040d-6c67-4c5b-b112-36a304b66dad`，工作条目要求其他租户；入错条目返回 `oauthUsePersonalEntry` / `oauthUseOrganizationEntry`，提示改用对应入口。绑定主体为 `{tid}/{oid}`，issuer 取 `iss`。邮箱地址不用先输入：`check` 返回候选地址（先 `email`，没有再 `preferred_username`，须长得像邮箱），它只是可变提示；`prove_mailbox` 以 XOAUTH2 登录本条目受信 IMAP 端点，成功才算邮箱确认。候选地址被拒或不存在时，由用户填写地址再求证一次，失败返回 `oauthMailboxRefused`。
-- **管理员关闭 SMTP AUTH。** 仅 SMTP `535` 且增强状态 `5.7.139` 归为“管理员已关闭此协议”。IMAP 只返回通用的 `NO AUTHENTICATE failed`，无法区分，不猜测，也不分类。
+- **两个入口，默认走 Microsoft Graph，同时兼容旧版 IMAP/SMTP 注册项。** `microsoft-personal`（界面“Outlook”）与 `microsoft-work`（界面“Microsoft 365”）的新登录注册项为 `microsoft-personal-graph-v1` / `microsoft-work-graph-v1`，统一使用 `https://login.microsoftonline.com/common/oauth2/v2.0/{authorize,token,devicecode}` 与 `MailEndpointPolicy::Graph { graph_base_url: "https://graph.microsoft.com/v1.0" }`，创建 `MailBackend::Graph`（`backend: "graph"`）账号。旧版已保存的 `microsoft-personal-v1`（`/consumers/` + `smtp-mail.outlook.com:587`）与 `microsoft-work-v1`（`/organizations/` + `smtp.office365.com:587`）IMAP/SMTP 注册项保留在 `legacy_providers()` 中，通过 `providers::oauth::lookup_registration` 继续支持刷新令牌、策略校验与重新授权。回调均为 `http://127.0.0.1:{port}`，无路径（`redirectPath` 为空）。
+- **作用域与权限。** 新 Graph 注册项请求 `offline_access openid profile email https://graph.microsoft.com/User.Read https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send`，不设 `resource`；授权请求带 `prompt=select_account` 与 `login_hint`。旧版 IMAP/SMTP 兼容注册项沿用 `https://outlook.office.com/IMAP.AccessAsUser.All` 与 `https://outlook.office.com/SMTP.Send`。
+- **身份验证与自动归类。** 先用通用 `id_token` 解析（`aud`、`exp`、`nonce`），要求 `iss` 等于 `https://login.microsoftonline.com/{tid}/v2.0`，`tid` 与 `oid` 为标准写法的 GUID，绑定主体为 `{tid}/{oid}`。新 Graph 登录中，`MicrosoftGraphVerifier::check` 沿账号路由调用 `GET /v1.0/me?$select=mail,userPrincipalName,otherMails` 并过滤 `#EXT#` 合成 UPN 作为候选地址，随后在 `finalize_exchange`（仅新账号、非重新授权）按 `tid == 9188040d-6c67-4c5b-b112-36a304b66dad` 自动归类为 `microsoft-personal-graph-v1` 或 `microsoft-work-graph-v1`；`prove_mailbox` 调用 `GET /v1.0/me/mailFolders/inbox?$select=id` 证明邮箱可用。旧版 IMAP/SMTP 账号重新授权沿用 `MicrosoftLegacyVerifier` 与 IMAP XOAUTH2 求证。
+- **Microsoft Graph 收发与安全边界（`core/src/graph/`）。** 所有请求经账号路由与 rustls 发送，Bearer 令牌严格锁定 `base_url` 同源（跨源 `@odata.nextLink` / `@odata.deltaLink` 立即拒绝）；401 经 `ProtocolCredential::reject()` 至多触发一次刷新重试；文件夹通过 `$batch`（带单请求回退）解析系统角色，邮件经 `/messages/delta` 增量同步（遇到 `410 Gone` / `syncStateNotFound` 仅重置游标并保留 `graph_items` 本地 UID 映射），正文按需流式拉取 `GET /me/messages/{id}/$value`；发信对 Base64 `<= 4 MiB` 邮件走 `POST /me/sendMail`（`text/plain` 原始 MIME 并按信封补写 `Bcc:`），对超大附件非 OpenPGP 邮件走草稿 + `createUploadSession` + 320 KiB 对齐分片 `PUT`（仅允许受信任微软 HTTPS 主机且严禁附带 `Authorization` 头，发前失败自动清理草稿）。
+- **管理员关闭 SMTP AUTH（仅旧版 IMAP/SMTP）。** 仅 SMTP `535` 且增强状态 `5.7.139` 归为“管理员已关闭此协议”。
 - **Windows 凭据大小。** Microsoft refresh token 常超过 1000 个字符，Windows 由桌面端与服务商无关的分条目包装存放，见[凭据库](secret-vault.md#7-oauth-凭证的大小限制)。
-- **尚未用真实账号验证。** 以上规则由受控测试和 Microsoft 文档支撑；授权、IMAP / SMTP 收发、IDLE 与各类租户策略下的实际表现仍待真实账号确认，见[验证指引](../development/validation.md)和[接入评估](../reference/microsoft-integration.md)。
+- **自动化验证与实测边界。** Graph 协议客户端、OAuth 自动归类、旧版兼容、增量同步、写回与大附件分片上传均有本地回环 Mock 自动化测试覆盖；真实微软个人/组织租户各组合的实测情况见[验证指引](../development/validation.md)和[接入评估](../reference/microsoft-integration.md)。
 
 ## 5. 自建 Exchange 与 EWS
 
@@ -114,7 +120,7 @@ EWS 使用共用账号路由、SecretStore、消息缓存和发送队列。协�
 
 邮件协议连接默认使用 rustls，证书按操作系统信任库验证（`core/src/net/mod.rs`）。rustls 有意不实现有限域 DHE 和静态 RSA 密钥交换。少数服务器只提供这两类套件（例如新浪与 139 邮箱的 IMAP），rustls 与其没有共同的协议参数。这类连接改由系统 TLS 完成：macOS 为 Secure Transport，Windows 为 SChannel，Linux 为 OpenSSL。这是与服务商无关的通用规则，core 中没有按服务商或主机名登记的 TLS 例外。
 
-IMAP 与 SMTP 建连时按以下规则选择（`net::with_tls_fallback`）：
+IMAP、SMTP 与 POP3 建连时按以下规则选择（`net::with_tls_fallback`）：
 
 1. 先用 rustls。仅当握手因协商失败而终止——服务器回 `handshake_failure`、`insufficient_security`、`protocol_version` 告警，或 rustls 判定对方不兼容（`PeerIncompatible`）——才从建立连接开始用系统 TLS 重试一次，STARTTLS 的明文阶段也重新进行。证书错误、超时、连接中断、代理失败和其他握手错误都不重试。
 2. 结果按端点（小写主机名、端口）记在进程内存中，不持久化。重试成功的端点在本次运行内直接使用系统 TLS，正文连接、IDLE 和重连不再先失败一次；重试失败不记录，下次仍从 rustls 开始。
@@ -129,3 +135,27 @@ IMAP 与 SMTP 建连时按以下规则选择（`net::with_tls_fallback`）：
 - Linux 安装包因此依赖系统 `libssl3`（DEB `libssl3t64 | libssl3`，RPM `libssl.so.3()(64bit)`）。
 
 Windows 上能否回退成功取决于系统启用的套件。Windows 11 默认启用静态 RSA（`TLS_RSA_*`），未启用 `TLS_DHE_RSA_*`，与上述服务器协商的是静态 RSA，没有前向保密。Windows Server 2022 起默认只启用 TLS 1.3 与 ECDHE 套件，这类服务器在其上无法连接；手动禁用静态 RSA 的客户端也是如此。若 Windows 11 日后默认禁用静态 RSA 而服务器仍未支持 ECDHE，需要改用其他 TLS 实现。真实端点的检查方式见[验证指引](../development/validation.md)。
+
+## 8. POP3 服务商差异与已知限制
+
+<a id="pop3-provider-differences"></a>
+
+POP3 是独立邮件协议后端（`core/src/pop3/`），按账号的实际连接类型分派，不是依据品牌或邮箱后缀激活的 IMAP 兼容规则；入口是「POP3」，与手动 IMAP/SMTP 分开。协议差异集中在这几处，主流程不出现品牌分支：
+
+- **身份依赖服务器能力。** 有 `UIDL` 时以它作为服务器邮件的稳定编号；`CAPA` 未声明、或声明了但命令被拒时，先按「未探测到不支持」继续尝试，命令确认拒绝后才记为 `supports_uidl = 0`，改用 `TOP <n> 0` 信头加 `LIST` 尺寸的确定性指纹。探测结果只写 `supports_uidl` / `supports_top`，不改写用户已选的删服策略。没有 `TOP` 的服务器无法只读信头：指纹模式下既算不出身份，也不为取头部而读整封正文，这些邮件每轮被直接跳过，不建立本地行也不记账；有 `UIDL` 时超大邮件同样取不到信头，只记一条 `body_skipped` 账本，不建立无正文的本地行。
+- **删除是两段确认。** `DELE` 只在 `QUIT` 时由服务器提交，MailX 在下一轮的列表里确认后才把账本记为已删除；中途断线或 `QUIT` 失败时服务器回滚，账本退回待删除。没有 `UIDL` 时按天删除仍跨轮执行（每轮用指纹重新匹配，`DELE` 只用本轮序号），但「本机删除时也删除服务器副本」不执行：没有稳定编号时无法跨轮确认为同一封。
+- **收信即完整落盘。** 每封 `RETR` 全文写入本机后才是本机邮件；没有按需正文、部分抓取或历史回填。超过 100 MiB 的邮件只取信头并标为 `tooLarge`，不进入删除队列。
+- **服务商适配点目前只有标准默认。** 邮件头按收信主机选择既有兼容策略（与 IMAP 使用同一张表），但 POP3 没有扩展头部补抓通道，也没有已发送文件夹、服务器文件夹、标记写回或服务器移动，因此 QQ 等品牌的已发送副本规则、目录命名规则都不适用于 POP3 账号。尚未为任何 POP3 服务商登记专属规则；遇到有证据的差异时按本文边界新增，不把品牌判断散进同步、存储或发送主流程。
+
+已知限制：
+
+- 只支持 `USER` / `PASS`。没有 APOP、`SASL` / `AUTH` 或 OAuth，因此只能用密码类凭证；不加密时密码与邮件明文传输，确认文案必须说明。
+- 没有 IDLE，新邮件按前台 60 秒、后台 10 分钟的轮次发现；老邮箱首轮要逐封下载，可能持续较长时间，期间仍然只有一条连接。
+- 没有服务器文件夹与服务器移动；预置的「已发送」「已删除」是本机文件夹，`local-sent:` 副本也只在本机。
+- 已读与星标只改本机，不写回服务器，其他客户端看不到。
+- 没有发送服务器时账号只收信，不能回复、转发或出现在发信地址列表；配置 SMTP 后才可以发信。
+- 删除天数从该邮件首次完整拉取的时间算起，与邮件的 `Date` 头无关；修改天数立即按新值计算，不需要重新同步。
+- 同一封邮件被服务器重新编号（UIDL 漂移）且新旧数量一致时按 `(Message-ID, size)` 合并；仅一方有 `Message-ID` 或尺寸不同则视为新邮件，可能重复下载。
+- 服务器证书、TLS 套件与代理规则与其他邮件协议相同，见第 7 节与[网络与安全](network-security.md)；POP3 的 `STLS` 必须由服务器声明，否则按不支持处理。
+
+真实 POP3 服务商的支持情况（`UIDL` / `TOP` / `STLS`、单封大小限制、删除后的网页端表现）尚未手测，验收方法见[验证指引](../development/validation.md#pop3-validation)。

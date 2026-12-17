@@ -11,11 +11,16 @@ mod deletions;
 pub(crate) mod draft_connection;
 mod drafts;
 pub(crate) mod ews;
+pub(crate) mod graph;
 mod identities;
 mod moves;
 pub(crate) mod oauth;
 pub(crate) mod oauth_sessions;
+mod openpgp;
+mod openpgp_send;
 pub(crate) mod outbox;
+mod read_pool;
+pub(crate) use read_pool::{DEFAULT_READ_POOL_SIZE, ReadServiceGuard, ReadServicePool};
 pub(crate) mod received_as;
 mod removal;
 pub(crate) mod sent_copies;
@@ -61,33 +66,70 @@ pub(crate) fn lock_service(service: &Mutex<AccountService>) -> MutexGuard<'_, Ac
     })
 }
 
+type OAuthManagers =
+    Arc<std::sync::Mutex<std::collections::HashMap<String, Arc<crate::auth::TokenManager>>>>;
+type OAuthRegistrations =
+    Arc<std::sync::RwLock<std::collections::HashMap<String, crate::auth::ProviderRegistration>>>;
+type RetiredOAuthManagers = Arc<std::sync::Mutex<Vec<(String, Arc<crate::auth::TokenManager>)>>>;
+#[cfg(test)]
+type TrustedOAuthTestProviders =
+    Arc<std::sync::RwLock<std::collections::HashMap<String, oauth::TestProviderPolicy>>>;
+
+#[derive(Clone, Debug)]
+struct DefaultRouteState {
+    route: crate::settings::DefaultNetworkRoute,
+    revision: u32,
+}
+
+impl Default for DefaultRouteState {
+    fn default() -> Self {
+        Self {
+            route: crate::settings::DefaultNetworkRoute::default(),
+            revision: 1,
+        }
+    }
+}
+
 /// Synchronous application service. Hosts must run it off their UI/event thread.
 /// Opening owns the data-directory lock until this service is dropped.
 pub struct AccountService {
     storage: Storage,
-    pub(crate) diagnostics: Option<crate::diagnostics::DiagnosticSink>,
+    pub(crate) diagnostics: crate::diagnostics::SharedDiagnosticSink,
     secrets: Arc<dyn SecretStore>,
-    oauth_managers:
-        std::sync::Mutex<std::collections::HashMap<String, Arc<crate::auth::TokenManager>>>,
-    oauth_registrations: std::collections::HashMap<String, crate::auth::ProviderRegistration>,
-    retired_oauth_managers: std::sync::Mutex<Vec<(String, Arc<crate::auth::TokenManager>)>>,
-    oauth_shutdown: bool,
+    default_route: Arc<std::sync::RwLock<DefaultRouteState>>,
+    oauth_managers: OAuthManagers,
+    oauth_registrations: OAuthRegistrations,
+    retired_oauth_managers: RetiredOAuthManagers,
+    oauth_shutdown: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(test)]
-    trusted_oauth_test_providers: std::collections::HashMap<String, oauth::TestProviderPolicy>,
+    trusted_oauth_test_providers: TrustedOAuthTestProviders,
 }
 
 impl AccountService {
+    pub(crate) fn storage(&self) -> &Storage {
+        &self.storage
+    }
+
+    pub(crate) fn storage_mut(&mut self) -> &mut Storage {
+        &mut self.storage
+    }
+
     pub fn open(path: &Path, secrets: Arc<dyn SecretStore>) -> Result<Self, AppError> {
+        let storage = Storage::open(path)?;
+        let diagnostics = storage.diagnostics.clone();
         let mut service = Self {
-            storage: Storage::open(path)?,
-            diagnostics: None,
+            storage,
+            diagnostics,
             secrets,
-            oauth_managers: std::sync::Mutex::new(std::collections::HashMap::new()),
-            oauth_registrations: std::collections::HashMap::new(),
-            retired_oauth_managers: std::sync::Mutex::new(Vec::new()),
-            oauth_shutdown: false,
+            default_route: Arc::new(std::sync::RwLock::new(DefaultRouteState::default())),
+            oauth_managers: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            oauth_registrations: Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
+            retired_oauth_managers: Arc::new(std::sync::Mutex::new(Vec::new())),
+            oauth_shutdown: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             #[cfg(test)]
-            trusted_oauth_test_providers: std::collections::HashMap::new(),
+            trusted_oauth_test_providers: Arc::new(std::sync::RwLock::new(
+                std::collections::HashMap::new(),
+            )),
         };
         service.recover()?;
         // POP3 has no folder commands, so its container is repaired before any
@@ -96,14 +138,107 @@ impl AccountService {
         Ok(service)
     }
 
+    pub(crate) fn open_read_only_sibling(path: &Path, primary: &Self) -> Result<Self, AppError> {
+        Ok(Self {
+            storage: primary.storage.open_read_only_sibling(path)?,
+            diagnostics: primary.diagnostics.clone(),
+            secrets: primary.secrets.clone(),
+            default_route: primary.default_route.clone(),
+            oauth_managers: primary.oauth_managers.clone(),
+            oauth_registrations: primary.oauth_registrations.clone(),
+            retired_oauth_managers: primary.retired_oauth_managers.clone(),
+            oauth_shutdown: primary.oauth_shutdown.clone(),
+            #[cfg(test)]
+            trusted_oauth_test_providers: primary.trusted_oauth_test_providers.clone(),
+        })
+    }
+
+    pub(crate) fn default_route(&self) -> crate::settings::DefaultNetworkRoute {
+        self.default_route
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .route
+            .clone()
+    }
+
+    pub(crate) fn default_route_revision(&self) -> u32 {
+        self.default_route
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .revision
+    }
+
+    /// Updates the global default route used by `RouteConfig::Inherit` accounts.
+    /// Returns `true` when the route actually changed (advancing `default_route_revision`).
+    pub fn set_default_route(&self, route: crate::settings::DefaultNetworkRoute) -> bool {
+        let mut state = self
+            .default_route
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.route == route {
+            return false;
+        }
+        state.route = route;
+        state.revision = state.revision.saturating_add(1);
+        true
+    }
+
+    /// Advances `default_route_revision` (for example after changing the global proxy password).
+    pub(crate) fn bump_default_route_revision(&self) {
+        let mut state = self
+            .default_route
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.revision = state.revision.saturating_add(1);
+    }
+
+    /// Resolves the active application default route into a `NetRoute`.
+    /// When a custom proxy username is configured, the password must be present
+    /// in `SecretStore` or `PlanError::CredentialMissing` is returned.
+    pub(crate) fn resolve_default_net_route(
+        &self,
+        for_images: bool,
+    ) -> Result<crate::net::NetRoute, sync_plan::PlanError> {
+        let route = self.default_route();
+        let password = if route.needs_password() {
+            let value = self
+                .secrets
+                .get(crate::settings::NETWORK_PROXY_PASSWORD_SECRET)?
+                .ok_or(sync_plan::PlanError::CredentialMissing)?;
+            Some(value)
+        } else {
+            None
+        };
+        Ok(route.net_route(password, for_images))
+    }
+
+    pub(crate) fn resolve_default_net_route_app(
+        &self,
+        for_images: bool,
+    ) -> Result<crate::net::NetRoute, AppError> {
+        self.resolve_default_net_route(for_images)
+            .map_err(|error| match error {
+                sync_plan::PlanError::CredentialMissing => AppError::new(ErrorCode::SecretMissing),
+                sync_plan::PlanError::Account(app) => app,
+                _ => AppError::new(ErrorCode::Internal),
+            })
+    }
+
     /// Ensures the on-demand local container exists and returns its account id.
     pub fn ensure_local_account(&mut self) -> Result<String, AppError> {
         self.storage.ensure_local_account()
     }
 
     pub(crate) fn set_diagnostics(&mut self, sink: Option<crate::diagnostics::DiagnosticSink>) {
-        self.diagnostics = sink.clone();
         self.storage.set_diagnostics(sink);
+    }
+
+    pub(crate) fn prune_retired_blobs(
+        &self,
+        min_age_secs: i64,
+        limit: usize,
+    ) -> Result<usize, AppError> {
+        self.storage.prune_retired_blobs(min_age_secs, limit)
     }
 
     pub fn list(&self) -> Result<Vec<Account>, AppError> {
@@ -221,6 +356,9 @@ impl AccountService {
                 }
             }
         }
+        if matches!(account.route, RouteConfig::Inherit) {
+            account.default_route_revision = Some(self.default_route_revision());
+        }
         if let RouteConfig::Custom {
             authentication: Some(auth),
             ..
@@ -302,7 +440,22 @@ impl AccountService {
         let (mut snapshot, writes) = self.build(request.connection, profile, Some(&old))?;
         snapshot.local_folder_source_policy = request.local_folder_source_policy;
         snapshot.confirm_authoritative_destroy = request.confirm_authoritative_destroy;
-        if old.account.mailbox_source_id != snapshot.account.mailbox_source_id {
+        let source_changed = old.account.mailbox_source_id != snapshot.account.mailbox_source_id;
+        // The first-sync stamp is a record of a completed round, not input, so
+        // validation drops it. Report what storage actually keeps: the same
+        // save writes it back untouched, and only a new mailbox source clears
+        // it. Otherwise a settings save would make the spent one-time option
+        // look available again.
+        if let MailConnection::Pop3 { pop3, .. } = &mut snapshot.account.connection {
+            pop3.initial_sync_completed_at = if source_changed {
+                None
+            } else {
+                self.storage
+                    .pop3_connection(&request.account_id)?
+                    .and_then(|stored| stored.pop3.initial_sync_completed_at)
+            };
+        }
+        if source_changed {
             self.storage.check_source_switch_guard(
                 &old.account.id,
                 &old.account.mailbox_source_id,
@@ -340,6 +493,75 @@ impl AccountService {
         self.recover()?;
         self.storage
             .update_profile(&request.account_id, &request.profile, &now())?;
+        self.get(&request.account_id)
+    }
+
+    /// Replaces only the network route of a non-local account (IMAP/SMTP, OAuth2,
+    /// POP3 or EWS) without touching mail credentials or endpoints. Advances
+    /// `revision` and `route_revision`; callers must restart workers.
+    pub fn update_route(
+        &mut self,
+        mut request: UpdateAccountRouteRequest,
+    ) -> Result<Account, AppError> {
+        validate_uuid(&request.account_id, "accountId")?;
+        validate_route(&mut request.route)?;
+        self.recover()?;
+        let old = self.storage.load(&request.account_id)?;
+        if matches!(old.account.connection, MailConnection::Local { .. })
+            || matches!(
+                old.account.authentication,
+                AccountAuthenticationSummary::Local
+            )
+        {
+            return Err(AppError::new(ErrorCode::Unsupported));
+        }
+        if old.account.revision != request.expected_revision {
+            return Err(AppError::new(ErrorCode::Conflict));
+        }
+        let mut writes = vec![];
+        let (route, proxy_secret) =
+            self.build_route(&old.account.id, request.route, Some(&old), &mut writes)?;
+        let route_changed = old.account.route != route
+            || old.proxy_secret.as_ref().map(|v| &v.secret_ref)
+                != proxy_secret.as_ref().map(|v| &v.secret_ref)
+            || old.proxy_secret.as_ref().map(|v| v.generation)
+                != proxy_secret.as_ref().map(|v| v.generation)
+            || !writes.is_empty();
+        let route_revision = if route_changed {
+            next_version(old.account.route_revision)?
+        } else {
+            old.account.route_revision
+        };
+        let mut account = old.account.clone();
+        account.revision = next_version(old.account.revision)?;
+        account.default_route_revision =
+            matches!(route, RouteConfig::Inherit).then_some(self.default_route_revision());
+        account.route = route;
+        account.route_revision = route_revision;
+        account.updated_at = now();
+        let snapshot = Snapshot {
+            account,
+            profiles: old.profiles.clone(),
+            proxy_secret,
+            graph_base_url: old.graph_base_url.clone(),
+            local_folder_source_policy: LocalFolderSourcePolicy::default(),
+            confirm_authoritative_destroy: false,
+        };
+        let current_refs = snapshot.refs();
+        let journal = Journal {
+            id: new_id(),
+            expected_revision: Some(request.expected_revision),
+            new_refs: writes.iter().map(|w| w.0.clone()).collect(),
+            retired_refs: old
+                .refs()
+                .into_iter()
+                .filter(|key| !current_refs.contains(key))
+                .collect(),
+            snapshot: snapshot.into(),
+            create_request: None,
+            applied: false,
+        };
+        self.commit(journal, writes)?;
         self.get(&request.account_id)
     }
 
@@ -452,7 +674,7 @@ impl AccountService {
                 TrustEndpoint::pop3(pop3),
                 smtp.as_ref().map(|smtp| TrustEndpoint::mail("smtp", smtp)),
             ),
-            MailConnection::Local { .. } => {
+            MailConnection::Graph { .. } | MailConnection::Local { .. } => {
                 return Err(AppError::new(ErrorCode::Unsupported));
             }
         };
@@ -472,7 +694,9 @@ impl AccountService {
                             .clone()
                             .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?,
                     ],
-                    backend::MailBackend::Pop3 | backend::MailBackend::Local => {
+                    backend::MailBackend::Pop3
+                    | backend::MailBackend::Graph
+                    | backend::MailBackend::Local => {
                         return Err(AppError::new(ErrorCode::Unsupported));
                     }
                 };
@@ -494,7 +718,9 @@ impl AccountService {
                             smtp: profile.summary(smtp),
                         })
                     }
-                    backend::MailBackend::Pop3 | backend::MailBackend::Local => {
+                    backend::MailBackend::Pop3
+                    | backend::MailBackend::Graph
+                    | backend::MailBackend::Local => {
                         return Err(AppError::new(ErrorCode::Unsupported));
                     }
                 };
@@ -603,11 +829,8 @@ impl AccountService {
             mailbox_source_id: source,
             authentication,
             connection: config.connection,
-            default_route_revision: if matches!(route, RouteConfig::Inherit) {
-                Some(1)
-            } else {
-                None
-            },
+            default_route_revision: matches!(route, RouteConfig::Inherit)
+                .then_some(self.default_route_revision()),
             route,
             route_revision,
             connection_status: ConnectionStatus::Unverified,
@@ -621,6 +844,7 @@ impl AccountService {
                 account,
                 profiles,
                 proxy_secret,
+                graph_base_url: None,
                 local_folder_source_policy: LocalFolderSourcePolicy::default(),
                 confirm_authoritative_destroy: false,
             },
@@ -856,6 +1080,7 @@ fn same_mailbox_source(a: &MailConnection, b: &MailConnection) -> bool {
         (MailConnection::Pop3 { pop3: a, .. }, MailConnection::Pop3 { pop3: b, .. }) => {
             a.host == b.host && a.port == b.port && a.username == b.username
         }
+        (MailConnection::Graph { .. }, MailConnection::Graph { .. }) => true,
         (MailConnection::Local { .. }, MailConnection::Local { .. }) => true,
         _ => false,
     }
@@ -1035,6 +1260,10 @@ fn validate_pop3_endpoint(
     connection: &mut Pop3Connection,
     default_username: &str,
 ) -> Result<(), AppError> {
+    // The first-sync completion stamp is a record of a sync round, not a
+    // setting: whatever a client sends is dropped, and the stored stamp is
+    // what the account reports.
+    connection.initial_sync_completed_at = None;
     validate_host(&mut connection.host, "pop3.host")?;
     if connection.port == 0 {
         return Err(AppError::validation("pop3.port"));
@@ -1068,6 +1297,16 @@ fn validate_pop3_endpoint(
                 return Err(AppError::validation("pop3.leaveOnServerDays"));
             }
         }
+    }
+    // "Keep everything on the server" and "delete there when I delete here"
+    // contradict each other. Refuse the pair rather than save a switch the
+    // account would never act on.
+    if connection.leave_on_server == LeaveOnServerPolicy::KeepForever
+        && connection.delete_on_server_when_deleted_locally
+    {
+        return Err(AppError::validation(
+            "pop3.deleteOnServerWhenDeletedLocally",
+        ));
     }
     Ok(())
 }
@@ -1183,6 +1422,11 @@ fn validate_connection(config: &mut ConnectionInput) -> Result<(), AppError> {
         ) {
             return Err(AppError::validation("authentication"));
         }
+    }
+    if matches!(config.connection, MailConnection::Graph { .. })
+        && !matches!(config.authentication, AuthenticationInput::OAuth2 { .. })
+    {
+        return Err(AppError::validation("authentication"));
     }
     validate_route(&mut config.route)?;
     if let AuthenticationInput::Password { credentials } = &config.authentication {
@@ -1312,6 +1556,34 @@ fn canonical_config(
         canonical["syncWindow"] = serde_json::json!(sync_window);
     }
     encode(&canonical)
+}
+
+/// Periodically reclaims retired, unreferenced MIME/attachment blobs in small
+/// non-blocking batches so long-running desktop and self-hosted runtimes do not
+/// wait for a process restart to free disk space.
+pub(crate) fn spawn_retired_blob_pruner(
+    service: &std::sync::Arc<std::sync::Mutex<AccountService>>,
+    runtime: &tokio::runtime::Handle,
+) -> tokio::task::AbortHandle {
+    const INTERVAL: std::time::Duration = std::time::Duration::from_secs(600);
+    const MIN_AGE_SECS: i64 = 300;
+    const BATCH_LIMIT: usize = 100;
+    let weak = std::sync::Arc::downgrade(service);
+    let task = runtime.spawn(async move {
+        loop {
+            tokio::time::sleep(INTERVAL).await;
+            let Some(service) = weak.upgrade() else {
+                return;
+            };
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Ok(service) = service.try_lock() {
+                    let _ = service.prune_retired_blobs(MIN_AGE_SECS, BATCH_LIMIT);
+                }
+            })
+            .await;
+        }
+    });
+    task.abort_handle()
 }
 
 #[cfg(test)]

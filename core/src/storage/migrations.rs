@@ -398,9 +398,91 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     },
     Migration {
         version: 60,
-        description: "fog mode classification hints and sender category overrides",
-        required_tables: &["messages", "sender_category_overrides"],
-        sql: include_str!("migrations/0060_fog_classification.sql"),
+        description: "POP3 first-sync history read marking",
+        required_tables: &["pop3_connections"],
+        sql: include_str!("migrations/0060_pop3_first_sync.sql"),
+    },
+    Migration {
+        version: 61,
+        description: "global sender priority and local block rules",
+        required_tables: &["sender_rules"],
+        sql: include_str!("migrations/0061_sender_rules.sql"),
+    },
+    Migration {
+        version: 62,
+        description: "smart mail category classification and main-list sender preferences",
+        required_tables: &["sender_rules", "messages"],
+        sql: include_str!("migrations/0062_mail_categories.sql"),
+    },
+    Migration {
+        version: 63,
+        description: "local mail tags and message bindings",
+        required_tables: &["mail_tags", "message_tags"],
+        sql: include_str!("migrations/0063_mail_tags.sql"),
+    },
+    Migration {
+        version: 64,
+        description: "list-unsubscribe header column on messages",
+        required_tables: &["messages"],
+        sql: include_str!("migrations/0064_list_unsubscribe.sql"),
+    },
+    Migration {
+        version: 65,
+        description: "end-to-end encrypted configuration sync metadata tables",
+        required_tables: &[
+            "e2ee_sync_state",
+            "e2ee_sync_records",
+            "e2ee_sync_passthrough",
+            "e2ee_sync_pending",
+            "e2ee_sync_blob_cache",
+        ],
+        sql: include_str!("migrations/0065_e2ee_sync.sql"),
+    },
+    Migration {
+        version: 66,
+        description: "contact aggregation sender scopes and custom display names",
+        required_tables: &["contact_aggregations", "messages"],
+        sql: include_str!("migrations/0066_contact_aggregation_scopes.sql"),
+    },
+    Migration {
+        version: 67,
+        description: "OpenPGP key manager",
+        required_tables: &[
+            "openpgp_keys",
+            "openpgp_key_addresses",
+            "openpgp_sender_keys",
+        ],
+        sql: include_str!("migrations/0067_openpgp_keys.sql"),
+    },
+    Migration {
+        version: 68,
+        description: "upgrade pre-network direct account and sync routes to inherit",
+        required_tables: &["network_routes", "e2ee_sync_state"],
+        sql: include_str!("migrations/0068_account_route_inherit.sql"),
+    },
+    Migration {
+        version: 69,
+        description: "Microsoft Graph connections, item mappings, and delta cursors",
+        required_tables: &["graph_connections", "graph_items", "graph_folder_cursors"],
+        sql: include_str!("migrations/0069_microsoft_graph.sql"),
+    },
+    Migration {
+        version: 70,
+        description: "partial message body cache",
+        required_tables: &["message_bodies"],
+        sql: include_str!("migrations/0070_partial_message_bodies.sql"),
+    },
+    Migration {
+        version: 71,
+        description: "per-account special folder role overrides",
+        required_tables: &["folders", "account_folder_role_overrides"],
+        sql: include_str!("migrations/0071_folder_role_overrides.sql"),
+    },
+    Migration {
+        version: 72,
+        description: "local sidebar folder preferences and ordering",
+        required_tables: &["folders", "folder_preferences"],
+        sql: include_str!("migrations/0072_folder_preferences.sql"),
     },
 ];
 
@@ -449,17 +531,101 @@ pub(crate) fn apply(db: &mut Connection, migrations: &[Migration]) -> Result<(),
     // These connection settings are part of the storage contract and are set
     // before migration work starts. The directory lock held by Storage::open
     // prevents another MailX process from racing this change.
+    // Pending schema migrations run under FULL; steady-state operation uses
+    // WAL + synchronous=NORMAL to avoid redundant per-commit WAL fsyncs while
+    // irreversible external side-effect barriers elevate temporarily to FULL
+    // via `with_durable_synchronous_ref` / `with_durable_synchronous_mut`.
     db.pragma_update(None, "journal_mode", "WAL")?;
-    db.pragma_update(None, "synchronous", "FULL")?;
 
     let applied = user_version;
-    for migration in migrations
+    let has_pending = migrations
         .iter()
-        .filter(|migration| migration.version > applied)
-    {
-        apply_one(db, *migration)?;
+        .any(|migration| migration.version > applied);
+    if has_pending {
+        db.pragma_update(None, "synchronous", "FULL")?;
+        for migration in migrations
+            .iter()
+            .filter(|migration| migration.version > applied)
+        {
+            apply_one(db, *migration)?;
+        }
     }
+    db.pragma_update(None, "synchronous", "NORMAL")?;
     Ok(())
+}
+
+/// Temporarily elevates a top-level autocommit WAL connection to
+/// `PRAGMA synchronous = FULL` around an irreversible external side-effect
+/// barrier, restoring the previous synchronous level on drop.
+///
+/// Rejects calls when a transaction is already open (`!db.is_autocommit()`)
+/// so a durability barrier can never silently downgrade to `NORMAL`.
+pub(crate) fn with_durable_synchronous_ref<T>(
+    db: &Connection,
+    op: impl FnOnce(&Connection) -> Result<T, AppError>,
+) -> Result<T, AppError> {
+    struct DurableSyncGuardRef<'a> {
+        db: &'a Connection,
+        previous_synchronous: i64,
+    }
+    impl Drop for DurableSyncGuardRef<'_> {
+        fn drop(&mut self) {
+            if !self.db.is_autocommit() {
+                let _ = self.db.execute_batch("ROLLBACK");
+            }
+            let _ = self
+                .db
+                .pragma_update(None, "synchronous", self.previous_synchronous);
+        }
+    }
+
+    if !db.is_autocommit() {
+        return Err(AppError::new(ErrorCode::Internal));
+    }
+    let previous_synchronous: i64 = db.pragma_query_value(None, "synchronous", |row| row.get(0))?;
+    if previous_synchronous != 2 {
+        db.pragma_update(None, "synchronous", "FULL")?;
+    }
+    let guard = DurableSyncGuardRef {
+        db,
+        previous_synchronous,
+    };
+    op(guard.db)
+}
+
+/// Mutable counterpart to [`with_durable_synchronous_ref`] for callers that
+/// open a `rusqlite::Transaction` via `&mut Connection`.
+pub(crate) fn with_durable_synchronous_mut<T>(
+    db: &mut Connection,
+    op: impl FnOnce(&mut Connection) -> Result<T, AppError>,
+) -> Result<T, AppError> {
+    struct DurableSyncGuardMut<'a> {
+        db: &'a mut Connection,
+        previous_synchronous: i64,
+    }
+    impl Drop for DurableSyncGuardMut<'_> {
+        fn drop(&mut self) {
+            if !self.db.is_autocommit() {
+                let _ = self.db.execute_batch("ROLLBACK");
+            }
+            let _ = self
+                .db
+                .pragma_update(None, "synchronous", self.previous_synchronous);
+        }
+    }
+
+    if !db.is_autocommit() {
+        return Err(AppError::new(ErrorCode::Internal));
+    }
+    let previous_synchronous: i64 = db.pragma_query_value(None, "synchronous", |row| row.get(0))?;
+    if previous_synchronous != 2 {
+        db.pragma_update(None, "synchronous", "FULL")?;
+    }
+    let guard = DurableSyncGuardMut {
+        db,
+        previous_synchronous,
+    };
+    op(guard.db)
 }
 
 fn validate_manifest(migrations: &[Migration]) -> Result<(), AppError> {
@@ -991,7 +1157,7 @@ mod tests {
     fn drafts_migration_applies_to_a_fresh_database() {
         let (_directory, mut db) = open_db();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 60);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 72);
         let columns: Vec<String> = db
             .prepare("SELECT name FROM pragma_table_info('drafts')")
             .unwrap()
@@ -1907,7 +2073,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
                 .unwrap(),
-            60
+            72
         );
     }
 
@@ -2134,7 +2300,7 @@ mod tests {
         // the same file: the second run must see both tables and do nothing.
         apply(&mut db, &manifest_up_to(58)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 60);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 72);
         for table in ["pop3_connections", "pop3_uidl_state"] {
             assert!(
                 db.query_row(
@@ -2330,6 +2496,566 @@ mod tests {
     }
 
     #[test]
+    fn openpgp_migration_cascades_addresses_and_sender_keys() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(66)).unwrap();
+        apply(&mut db, MIGRATIONS).unwrap();
+        assert_eq!(MIGRATIONS.last().unwrap().version, 72);
+        db.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        db.execute(
+            "INSERT INTO openpgp_keys(fingerprint, public_key, imported_at, updated_at)
+             VALUES ('AB', x'00', '2026-12-08T00:00:00.000Z', '2026-12-08T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+        // A secret key needs its secret reference, and the reverse.
+        assert!(
+            db.execute(
+                "INSERT INTO openpgp_keys(fingerprint, public_key, secret_key, imported_at, updated_at)
+                 VALUES ('CD', x'00', x'00', '2026-12-08T00:00:00.000Z', '2026-12-08T00:00:00.000Z')",
+                [],
+            )
+            .is_err()
+        );
+        db.execute(
+            "INSERT INTO openpgp_key_addresses(address, fingerprint) VALUES ('me@example.test', 'AB')",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO openpgp_sender_keys(address, fingerprint, updated_at)
+             VALUES ('me@example.test', 'AB', '2026-12-08T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+        db.execute("DELETE FROM openpgp_keys WHERE fingerprint = 'AB'", [])
+            .unwrap();
+        for table in ["openpgp_key_addresses", "openpgp_sender_keys"] {
+            let count: i64 = db
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(count, 0, "{table}");
+        }
+    }
+
+    #[test]
+    fn sender_rules_migration_adds_table_indexes_and_exclusion_check() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(60)).unwrap();
+        apply(&mut db, MIGRATIONS).unwrap();
+        assert_eq!(MIGRATIONS.last().unwrap().version, 72);
+        db.execute(
+            "INSERT INTO sender_rules(address, is_priority, is_blocked, updated_at)
+             VALUES ('vip@example.test', 1, 0, '2026-12-07T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+        assert!(
+            db.execute(
+                "INSERT INTO sender_rules(address, is_priority, is_blocked, updated_at)
+                 VALUES ('both@example.test', 1, 1, '2026-12-07T00:00:00.000Z')",
+                [],
+            )
+            .is_err(),
+            "sender cannot be both priority and blocked"
+        );
+        for index in ["idx_sender_rules_priority", "idx_sender_rules_blocked"] {
+            let count: i64 = db
+                .query_row(
+                    "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = ?1",
+                    [index],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 1, "missing index {index}");
+        }
+        apply(&mut db, MIGRATIONS).unwrap();
+    }
+
+    #[test]
+    fn migration_62_adds_mail_categories_and_backfills_messages() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(61)).unwrap();
+        db.execute(
+            "INSERT INTO accounts(id,revision,display_name,color,sender_name,use_provider_icon,
+                sync_window,email_address,provider_id,mailbox_source_id,created_at,updated_at)
+             VALUES ('a',1,'A','#ffffff','A',0,'days30','a@example.com',NULL,'source','2026-12-07','2026-12-07')",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO folders(id,account_id,mailbox_source_id,remote_name,name,role,selectable,
+                attributes,unread_count,total_count,synced_at,origin)
+             VALUES ('inbox','a','source','INBOX','INBOX','inbox',1,'[]',0,0,'2026-12-07','remote')",
+            [],
+        )
+        .unwrap();
+        let insert = |id: &str, uid: i64, from: &str, subject: &str| {
+            db.execute(
+                "INSERT INTO messages(id,account_id,mailbox_source_id,folder_id,uid_validity,uid,
+                    subject,from_address,to_addresses,cc_addresses,reply_to_addresses,received_at,
+                    is_read,is_flagged,flags,has_attachment,remote_state,updated_at)
+                 VALUES (?1,'a','source','inbox',1,?2,?3,?4,'[]','[]','[]','2026-12-07T00:00:00.000Z',
+                    0,0,'[]',0,'present','2026-12-07T00:00:00.000Z')",
+                rusqlite::params![id, uid, subject, from],
+            )
+            .unwrap();
+        };
+        insert("m1", 1, "alice@example.com", "Lunch tomorrow?");
+        insert("m2", 2, "notifications@github.com", "[MailX] PR #420");
+        insert(
+            "m3",
+            3,
+            "author@example.substack.com",
+            "Weekly Engineering Digest",
+        );
+        insert("m4", 4, "auth@service.example", "Your login code is 123456");
+
+        apply(&mut db, MIGRATIONS).unwrap();
+        assert_eq!(MIGRATIONS.last().unwrap().version, 72);
+
+        let fetch = |id: &str| -> (String, i64) {
+            db.query_row(
+                "SELECT detected_category, is_code_candidate FROM messages WHERE id = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap()
+        };
+        assert_eq!(fetch("m1"), ("personal".to_owned(), 0));
+        assert_eq!(fetch("m2"), ("notifications".to_owned(), 0));
+        assert_eq!(fetch("m3"), ("newsletters".to_owned(), 0));
+        assert_eq!(fetch("m4"), ("notifications".to_owned(), 1));
+
+        for index in ["sender_rules_categories", "messages_detected_category"] {
+            let count: i64 = db
+                .query_row(
+                    "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = ?1",
+                    [index],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 1, "missing index {index}");
+        }
+
+        // Invalid category value is rejected by CHECK constraint.
+        assert!(
+            db.execute(
+                "INSERT INTO sender_rules(address, category_override, updated_at)
+                 VALUES ('bad@example.com', 'invalid', '2026-12-07T00:00:00.000Z')",
+                [],
+            )
+            .is_err()
+        );
+        apply(&mut db, MIGRATIONS).unwrap();
+    }
+
+    #[test]
+    fn migration_63_adds_mail_tags_and_message_tags() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(62)).unwrap();
+        apply(&mut db, MIGRATIONS).unwrap();
+        assert_eq!(MIGRATIONS.last().unwrap().version, 72);
+        db.execute(
+            "INSERT INTO mail_tags(id, name, color, sort_order, created_at, updated_at)
+             VALUES ('11111111-1111-4111-8111-111111111111', 'To reply', '#d97706', 0, '2026-12-08T00:00:00.000Z', '2026-12-08T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+        assert!(
+            db.execute(
+                "INSERT INTO mail_tags(id, name, color, sort_order, created_at, updated_at)
+                 VALUES ('22222222-2222-4222-8222-222222222222', 'Bad Color', 'red', 1, '2026-12-08T00:00:00.000Z', '2026-12-08T00:00:00.000Z')",
+                [],
+            )
+            .is_err(),
+            "color CHECK must reject non-hex colors"
+        );
+        apply(&mut db, MIGRATIONS).unwrap();
+    }
+
+    #[test]
+    fn migration_64_adds_list_unsubscribe_column() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(63)).unwrap();
+        apply(&mut db, MIGRATIONS).unwrap();
+        assert_eq!(MIGRATIONS.last().unwrap().version, 72);
+        let has_column: bool = db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name = 'list_unsubscribe')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(has_column);
+        apply(&mut db, MIGRATIONS).unwrap();
+    }
+
+    #[test]
+    fn migration_65_creates_e2ee_sync_tables() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(64)).unwrap();
+        apply(&mut db, MIGRATIONS).unwrap();
+        assert_eq!(MIGRATIONS.last().unwrap().version, 72);
+        for table in [
+            "e2ee_sync_state",
+            "e2ee_sync_records",
+            "e2ee_sync_passthrough",
+            "e2ee_sync_pending",
+            "e2ee_sync_blob_cache",
+        ] {
+            let exists: i64 = db
+                .query_row(
+                    "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                    [table],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(exists, 1, "missing table {table}");
+        }
+        apply(&mut db, MIGRATIONS).unwrap();
+    }
+
+    #[test]
+    fn migration_66_upgrades_contact_aggregations_with_scopes_and_custom_names() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(65)).unwrap();
+        db.execute(
+            "INSERT INTO contact_aggregations(address, created_at) VALUES ('alice@example.test', '2026-12-01T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+        apply(&mut db, MIGRATIONS).unwrap();
+        assert_eq!(MIGRATIONS.last().unwrap().version, 72);
+        let preserved: (String, String, Option<String>, Option<String>, String) = db
+            .query_row(
+                "SELECT address, sender_name_key, sender_name, custom_name, created_at
+                 FROM contact_aggregations WHERE address = 'alice@example.test'",
+                [],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            preserved,
+            (
+                "alice@example.test".into(),
+                String::new(),
+                None,
+                None,
+                "2026-12-01T00:00:00.000Z".into(),
+            )
+        );
+        // Sub-sender row and custom name are accepted.
+        db.execute(
+            "INSERT INTO contact_aggregations(address, sender_name_key, sender_name, custom_name, created_at)
+             VALUES ('notifications@github.com', 'dependabot[bot]', 'dependabot[bot]', 'Dependabot', '2026-12-02T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+        // CHECK rejects non-null sender_name when sender_name_key is empty.
+        assert!(
+            db.execute(
+                "INSERT INTO contact_aggregations(address, sender_name_key, sender_name, custom_name, created_at)
+                 VALUES ('bad1@example.test', '', 'Alice', NULL, '2026-12-02T00:00:00.000Z')",
+                [],
+            )
+            .is_err()
+        );
+        // CHECK rejects null sender_name when sender_name_key is non-empty.
+        assert!(
+            db.execute(
+                "INSERT INTO contact_aggregations(address, sender_name_key, sender_name, custom_name, created_at)
+                 VALUES ('bad2@example.test', 'alice', NULL, NULL, '2026-12-02T00:00:00.000Z')",
+                [],
+            )
+            .is_err()
+        );
+        // CHECK rejects empty string custom_name.
+        assert!(
+            db.execute(
+                "INSERT INTO contact_aggregations(address, sender_name_key, sender_name, custom_name, created_at)
+                 VALUES ('bad3@example.test', '', NULL, '', '2026-12-02T00:00:00.000Z')",
+                [],
+            )
+            .is_err()
+        );
+        apply(&mut db, MIGRATIONS).unwrap();
+    }
+
+    #[test]
+    fn migration_68_upgrades_pre_network_direct_routes_and_preserves_custom_and_post_migration_direct()
+     {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(67)).unwrap();
+        db.execute_batch(
+            "INSERT INTO accounts(id, revision, display_name, email_address, mailbox_source_id, created_at, updated_at)
+             VALUES
+               ('direct_acct', 4, 'Direct', 'direct@example.test', 'src-d', 't', 't'),
+               ('custom_acct', 5, 'Custom', 'custom@example.test', 'src-c', 't', 't'),
+               ('inherit_acct', 1, 'Inherit', 'inherit@example.test', 'src-i', 't', 't');
+             INSERT INTO network_routes(account_id, revision, kind)
+             VALUES
+               ('direct_acct', 2, 'direct'),
+               ('inherit_acct', 1, 'inherit');
+             INSERT INTO network_routes(account_id, revision, kind, proxy_kind, host, port, dns, image_proxy_dns)
+             VALUES ('custom_acct', 3, 'custom', 'socks5', '127.0.0.1', 1080, 'proxy', 1);
+             INSERT INTO e2ee_sync_state(singleton, device_id, config_json, last_hlc)
+             VALUES (1, 'dev-1', '{\"autoSync\":true,\"route\":{\"kind\":\"direct\"}}', '0');",
+        )
+        .unwrap();
+
+        apply(&mut db, MIGRATIONS).unwrap();
+        assert_eq!(MIGRATIONS.last().unwrap().version, 72);
+
+        let direct_route: (u32, String) = db
+            .query_row(
+                "SELECT revision, kind FROM network_routes WHERE account_id = 'direct_acct'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(direct_route, (2, "inherit".into()));
+        let direct_acct_rev: u32 = db
+            .query_row(
+                "SELECT revision FROM accounts WHERE id = 'direct_acct'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(direct_acct_rev, 4);
+
+        let custom_route: (u32, String, Option<String>, Option<u16>, i64) = db
+            .query_row(
+                "SELECT revision, kind, host, port, image_proxy_dns FROM network_routes WHERE account_id = 'custom_acct'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            custom_route,
+            (3, "custom".into(), Some("127.0.0.1".into()), Some(1080), 1)
+        );
+
+        let inherit_route: (u32, String) = db
+            .query_row(
+                "SELECT revision, kind FROM network_routes WHERE account_id = 'inherit_acct'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(inherit_route, (1, "inherit".into()));
+
+        let sync_cfg: (String, i64) = db
+            .query_row(
+                "SELECT json_extract(config_json, '$.route.kind'), json_extract(config_json, '$.autoSync')
+                 FROM e2ee_sync_state WHERE singleton = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(sync_cfg, ("inherit".into(), 1));
+
+        // Explicit 'direct' selections saved after migration 68 must stay 'direct'.
+        db.execute_batch(
+            "UPDATE network_routes SET kind = 'direct' WHERE account_id = 'direct_acct';
+             UPDATE e2ee_sync_state
+             SET config_json = '{\"autoSync\":true,\"route\":{\"kind\":\"direct\"}}'
+             WHERE singleton = 1;",
+        )
+        .unwrap();
+        apply(&mut db, MIGRATIONS).unwrap();
+        let after_acct: String = db
+            .query_row(
+                "SELECT kind FROM network_routes WHERE account_id = 'direct_acct'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(after_acct, "direct");
+        let after_sync: String = db
+            .query_row(
+                "SELECT json_extract(config_json, '$.route.kind') FROM e2ee_sync_state WHERE singleton = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(after_sync, "direct");
+
+        // A configured custom sync proxy in e2ee_sync_state is preserved untouched.
+        let (_proxy_dir, mut proxy_db) = open_db();
+        apply(&mut proxy_db, &manifest_up_to(67)).unwrap();
+        proxy_db
+            .execute(
+                "INSERT INTO e2ee_sync_state(singleton, device_id, config_json, last_hlc)
+                 VALUES (1, 'dev-2', '{\"route\":{\"kind\":\"proxy\",\"proxyKind\":\"socks5\",\"host\":\"127.0.0.1\",\"port\":1080,\"username\":\"\"}}', '0')",
+                [],
+            )
+            .unwrap();
+        apply(&mut proxy_db, MIGRATIONS).unwrap();
+        let preserved_proxy: (String, i64) = proxy_db
+            .query_row(
+                "SELECT json_extract(config_json, '$.route.kind'), json_extract(config_json, '$.route.port')
+                 FROM e2ee_sync_state WHERE singleton = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(preserved_proxy, ("proxy".into(), 1080));
+    }
+
+    #[test]
+    fn partial_body_migration_upgrades_v69_schema() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(69)).unwrap();
+        apply(&mut db, MIGRATIONS).unwrap();
+        assert_eq!(MIGRATIONS.last().unwrap().version, 72);
+        let (not_null, default): (bool, String) = db
+            .query_row(
+                "SELECT [notnull], dflt_value FROM pragma_table_info('message_bodies')
+                 WHERE name = 'is_partial'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert!(not_null);
+        assert_eq!(default, "0");
+        for column in ["upgraded_from_sha256", "upgraded_from_size"] {
+            let exists: bool = db
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pragma_table_info('message_bodies') WHERE name = ?1)",
+                    [column],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(exists, "expected column {column} on message_bodies");
+        }
+        apply(&mut db, MIGRATIONS).unwrap();
+    }
+
+    #[test]
+    fn folder_role_overrides_migration_upgrades_v70_schema() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(70)).unwrap();
+        db.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        db.execute(
+            "INSERT INTO accounts(
+                id, revision, display_name, email_address, mailbox_source_id,
+                created_at, updated_at
+             ) VALUES (
+                'acct-71', 1, 'Work', 'a@example.test', 'src-71',
+                '2026-12-16T00:00:00.000Z', '2026-12-16T00:00:00.000Z'
+             )",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO folders(
+                id, account_id, mailbox_source_id, remote_name, name, role, selectable,
+                attributes, unread_count, total_count, synced_at, origin
+             ) VALUES (
+                'f-arch', 'acct-71', 'src-71', 'Archive', 'Archive', 'archive', 1,
+                '[\"\\\\Archive\"]', 0, 0, '2026-12-16T00:00:00.000Z', 'remote'
+             )",
+            [],
+        )
+        .unwrap();
+        apply(&mut db, &manifest_up_to(71)).unwrap();
+        let detected: Option<String> = db
+            .query_row(
+                "SELECT detected_role FROM folders WHERE id = 'f-arch'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(detected.as_deref(), Some("archive"));
+        db.execute(
+            "INSERT INTO account_folder_role_overrides(account_id, mailbox_source_id, role, folder_id, updated_at)
+             VALUES ('acct-71', 'src-71', 'archive', 'f-arch', '2026-12-16T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+        db.execute("DELETE FROM folders WHERE id = 'f-arch'", [])
+            .unwrap();
+        let remaining: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM account_folder_role_overrides WHERE account_id = 'acct-71'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(remaining, 0);
+        apply(&mut db, MIGRATIONS).unwrap();
+    }
+
+    #[test]
+    fn folder_preferences_migration_upgrades_v71_schema() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(71)).unwrap();
+        db.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        db.execute(
+            "INSERT INTO accounts(
+                id, revision, display_name, email_address, mailbox_source_id,
+                created_at, updated_at
+             ) VALUES (
+                'acct-72', 1, 'Work', 'a@example.test', 'src-72',
+                '2026-12-16T00:00:00.000Z', '2026-12-16T00:00:00.000Z'
+             )",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO folders(
+                id, account_id, mailbox_source_id, remote_name, name, role, selectable,
+                attributes, unread_count, total_count, synced_at, origin, detected_role
+             ) VALUES (
+                'f-72', 'acct-72', 'src-72', 'Projects/Tech', 'Tech', 'other', 1,
+                '[]', 0, 0, '2026-12-16T00:00:00.000Z', 'remote', 'other'
+             )",
+            [],
+        )
+        .unwrap();
+        apply(&mut db, MIGRATIONS).unwrap();
+        assert_eq!(MIGRATIONS.last().unwrap().version, 72);
+        db.execute(
+            "INSERT INTO folder_preferences(folder_id, pinned_position, pinned_alias, hidden, sync_paused, sort_order, updated_at)
+             VALUES ('f-72', 0, 'Tech', 1, 1, 2, '2026-12-16T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+        // Empty alias is rejected by CHECK constraint.
+        assert!(
+            db.execute(
+                "UPDATE folder_preferences SET pinned_alias = '   ' WHERE folder_id = 'f-72'",
+                [],
+            )
+            .is_err()
+        );
+        // Deleting the folder cascades to folder_preferences.
+        db.execute("DELETE FROM folders WHERE id = 'f-72'", [])
+            .unwrap();
+        let remaining: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM folder_preferences WHERE folder_id = 'f-72'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(remaining, 0);
+        // Re-applying migrations on an up-to-date schema is idempotent.
+        apply(&mut db, MIGRATIONS).unwrap();
+    }
+
+    #[test]
     fn manifest_must_start_at_one_and_be_contiguous() {
         let (_directory, mut db) = open_db();
         let invalid = [Migration {
@@ -2342,5 +3068,151 @@ mod tests {
             apply(&mut db, &invalid).unwrap_err().code,
             ErrorCode::StorageIncompatible
         );
+    }
+
+    #[test]
+    fn apply_and_storage_open_enable_wal_with_synchronous_normal() {
+        let (directory, mut db) = open_db();
+        apply(&mut db, MIGRATIONS).unwrap();
+        let journal_mode: String = db
+            .pragma_query_value(None, "journal_mode", |row| row.get(0))
+            .unwrap();
+        let synchronous: i64 = db
+            .pragma_query_value(None, "synchronous", |row| row.get(0))
+            .unwrap();
+        assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+        assert_eq!(synchronous, 1, "expected PRAGMA synchronous = NORMAL (1)");
+        drop(db);
+
+        let storage = crate::storage::Storage::open(directory.path()).unwrap();
+        let open_sync: i64 = storage
+            .db
+            .pragma_query_value(None, "synchronous", |row| row.get(0))
+            .unwrap();
+        assert_eq!(open_sync, 1);
+    }
+
+    #[test]
+    fn durable_synchronous_guard_elevates_to_full_and_restores_normal() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, &test_manifest()).unwrap();
+        let read_sync = |conn: &Connection| -> i64 {
+            conn.pragma_query_value(None, "synchronous", |row| row.get(0))
+                .unwrap()
+        };
+        assert_eq!(read_sync(&db), 1);
+
+        let observed = with_durable_synchronous_ref(&db, |conn| Ok(read_sync(conn))).unwrap();
+        assert_eq!(observed, 2, "expected FULL (2) inside durable ref barrier");
+        assert_eq!(read_sync(&db), 1, "expected NORMAL (1) restored after Ok");
+
+        let observed_mut =
+            with_durable_synchronous_mut(&mut db, |conn| Ok(read_sync(conn))).unwrap();
+        assert_eq!(
+            observed_mut, 2,
+            "expected FULL (2) inside durable mut barrier"
+        );
+        assert_eq!(
+            read_sync(&db),
+            1,
+            "expected NORMAL (1) restored after mut Ok"
+        );
+
+        let err = with_durable_synchronous_ref::<()>(&db, |conn| {
+            assert_eq!(read_sync(conn), 2);
+            Err(AppError::new(ErrorCode::Conflict))
+        })
+        .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Conflict);
+        assert_eq!(read_sync(&db), 1, "expected NORMAL (1) restored after Err");
+
+        let err_mut = with_durable_synchronous_mut::<()>(&mut db, |conn| {
+            assert_eq!(read_sync(conn), 2);
+            Err(AppError::new(ErrorCode::Conflict))
+        })
+        .unwrap_err();
+        assert_eq!(err_mut.code, ErrorCode::Conflict);
+        assert_eq!(
+            read_sync(&db),
+            1,
+            "expected NORMAL (1) restored after mut Err"
+        );
+
+        // Nested autocommit re-entrancy must keep FULL until the outer guard drops.
+        with_durable_synchronous_ref(&db, |outer| {
+            assert_eq!(read_sync(outer), 2);
+            with_durable_synchronous_ref(outer, |inner| {
+                assert_eq!(read_sync(inner), 2);
+                Ok(())
+            })?;
+            assert_eq!(
+                read_sync(outer),
+                2,
+                "inner guard must not prematurely downgrade outer FULL barrier"
+            );
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(read_sync(&db), 1);
+
+        // Open transactions must be rejected rather than silently downgraded to NORMAL.
+        let tx = db.transaction().unwrap();
+        assert_eq!(
+            with_durable_synchronous_ref(&tx, |_| Ok(()))
+                .unwrap_err()
+                .code,
+            ErrorCode::Internal
+        );
+        tx.commit().unwrap();
+        assert_eq!(read_sync(&db), 1);
+
+        // Panic unwind (even with an unclosed raw SQL transaction) rolls back and restores NORMAL.
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = with_durable_synchronous_mut::<()>(&mut db, |conn| {
+                assert_eq!(read_sync(conn), 2);
+                conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+                panic!("synthetic panic inside durable barrier");
+            });
+        }));
+        assert!(panicked.is_err());
+        assert!(db.is_autocommit());
+        assert_eq!(
+            read_sync(&db),
+            1,
+            "expected NORMAL (1) restored after panic unwind"
+        );
+    }
+
+    #[test]
+    fn external_barriers_restore_synchronous_normal_after_completion() {
+        let directory = TempDir::new().unwrap();
+        let mut storage = crate::storage::Storage::open(directory.path()).unwrap();
+        let read_sync = |conn: &Connection| -> i64 {
+            conn.pragma_query_value(None, "synchronous", |row| row.get(0))
+                .unwrap()
+        };
+        assert_eq!(read_sync(&storage.db), 1);
+
+        assert_eq!(
+            storage
+                .mark_data_started("missing-outbox", chrono::Utc::now())
+                .unwrap_err()
+                .code,
+            ErrorCode::Conflict
+        );
+        assert_eq!(read_sync(&storage.db), 1);
+
+        assert_eq!(
+            storage
+                .remove_account(&crate::accounts::types::RemoveAccountRequest {
+                    account_id: "00000000-0000-4000-8000-000000000001".into(),
+                    expected_revision: 1,
+                    confirm_authoritative_destroy: false,
+                })
+                .unwrap_err()
+                .code,
+            ErrorCode::NotFound
+        );
+        assert_eq!(read_sync(&storage.db), 1);
     }
 }

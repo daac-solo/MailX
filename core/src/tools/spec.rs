@@ -169,6 +169,9 @@ impl ToolSpec {
 /// `Option<T>` as `"type": ["string", "null"]`, which not every MCP client
 /// accepts. Optional fields are not `required` and carry a single type; an
 /// output field whose absence means "none" must skip serialization when empty.
+/// Parameterless objects also keep an explicit `"properties": {}`: strict
+/// OpenAI-compatible servers (such as LM Studio) reject `"type": "object"`
+/// tool schemas whose `properties` key is omitted.
 fn schema_of<T: JsonSchema>() -> Value {
     let generator = SchemaSettings::draft2020_12()
         .with_transform(DropNull)
@@ -177,7 +180,8 @@ fn schema_of<T: JsonSchema>() -> Value {
 }
 
 /// Removes the `null` alternative that schemars adds for `Option<T>`, whether
-/// it is a `type` array, an `anyOf`/`oneOf` branch, or an `enum` value.
+/// it is a `type` array, an `anyOf`/`oneOf` branch, or an `enum` value, and
+/// ensures empty `"type": "object"` schemas carry `"properties": {}`.
 #[derive(Clone)]
 struct DropNull;
 
@@ -212,6 +216,15 @@ impl Transform for DropNull {
                 }
             }
         }
+        if object.get("type").and_then(Value::as_str) == Some("object")
+            && !object.contains_key("properties")
+            && !object
+                .get("additionalProperties")
+                .is_some_and(Value::is_object)
+            && !object.contains_key("patternProperties")
+        {
+            object.insert("properties".into(), Value::Object(Default::default()));
+        }
     }
 }
 
@@ -245,15 +258,16 @@ pub struct ToolCall<'a> {
     attachment_export_dir: Option<&'a Path>,
     resources: RefCell<Vec<String>>,
     trusted: RefCell<TrustedOutput>,
-    catalog: Vec<CatalogTool>,
+    catalog: Vec<CatalogTool<'a>>,
 }
 
 /// One tool as `mail_help` lists it: what this caller may use, in listed order.
 #[derive(Clone, Debug)]
-pub struct CatalogTool {
+pub struct CatalogTool<'a> {
     pub id: &'static str,
     pub title: &'static str,
     pub summary: String,
+    pub input_schema: &'a Value,
 }
 
 impl ToolCall<'_> {
@@ -278,7 +292,7 @@ impl ToolCall<'_> {
     }
 
     /// The tools this caller may use, for `mail_help`.
-    pub fn catalog(&self) -> &[CatalogTool] {
+    pub fn catalog(&self) -> &[CatalogTool<'_>] {
         &self.catalog
     }
 
@@ -314,6 +328,11 @@ impl ToolCall<'_> {
     /// Keeps a message's flags from before the call, for the host UI's undo.
     pub(super) fn keep_previous_flags(&self, flags: PreviousFlags) {
         self.trusted.borrow_mut().previous_flags.push(flags);
+    }
+
+    /// Keeps inverse tag edits for the host UI's undo.
+    pub(super) fn keep_tag_restores(&self, restores: Vec<super::trusted::PreviousEmailTags>) {
+        self.trusted.borrow_mut().tag_restores = restores;
     }
 
     /// Records an account or email id for the call log.
@@ -592,6 +611,7 @@ impl Tools {
                 id: e.spec.id,
                 title: e.spec.title,
                 summary: e.spec.summary(),
+                input_schema: &e.spec.input_schema,
             })
             .collect();
         // Hosts may send null for a tool without arguments.

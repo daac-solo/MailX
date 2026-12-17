@@ -35,9 +35,9 @@ pub(crate) struct SourceMessage<'a> {
 /// What `create_draft_from` needs from the store before it touches any file.
 pub(crate) enum DraftSource {
     /// The mutation id already created a draft for this very request.
-    Existing(Draft),
+    Existing(Box<Draft>),
     Fresh {
-        detail: EmailDetail,
+        detail: Box<EmailDetail>,
         account_address: String,
         message_id: Option<String>,
         raw: Option<(BlobStore, StoredBlob)>,
@@ -77,9 +77,9 @@ impl AccountService {
         }
     }
 
-    /// An explicit account, else `default_account_id` if it names an account,
-    /// else the account the user last sent from, else the first account in
-    /// `list` order (sending.md section 4).
+    /// An explicit account, else `default_account_id` if it names a sendable
+    /// account, else the sendable account the user last sent from, else the
+    /// first sendable account in `list` order (sending.md section 4).
     fn resolve_account(
         &self,
         requested: Option<&str>,
@@ -89,17 +89,24 @@ impl AccountService {
             self.check_account(id)?;
             return Ok(id.to_owned());
         }
+        let mut sendable = Vec::new();
+        for id in self.storage.account_ids()? {
+            if self.storage.account_capabilities(&id)?.supports_send {
+                sendable.push(id);
+            }
+        }
         let default_account_id = default_account_id.trim();
         if Uuid::parse_str(default_account_id).is_ok()
-            && self.storage.account_exists(default_account_id)?
+            && sendable.iter().any(|id| id == default_account_id)
         {
             return Ok(default_account_id.to_owned());
         }
-        if let Some(id) = self.storage.recent_sender_accounts()?.into_iter().next() {
-            return Ok(id);
+        for recent in self.storage.recent_sender_accounts()? {
+            if sendable.iter().any(|id| id == &recent) {
+                return Ok(recent);
+            }
         }
-        self.storage
-            .account_ids()?
+        sendable
             .into_iter()
             .next()
             .ok_or_else(|| AppError::new(ErrorCode::NotFound))
@@ -244,6 +251,19 @@ impl AccountService {
         )
     }
 
+    fn validate_quoted_text(request: &CreateDraftFromRequest) -> Result<(), AppError> {
+        let Some(raw) = request.quoted_text.as_deref() else {
+            return Ok(());
+        };
+        if !matches!(request.kind, DraftKind::Reply | DraftKind::ReplyAll)
+            || raw.trim().is_empty()
+            || raw.len() > 1_000_000
+        {
+            return Err(AppError::validation("quotedText"));
+        }
+        Ok(())
+    }
+
     fn from_canonical(request: &CreateDraftFromRequest) -> Result<String, AppError> {
         let mut value = serde_json::json!({
             "op": "createFrom", "emailId": request.email_id, "kind": request.kind.as_str(),
@@ -251,6 +271,9 @@ impl AccountService {
         });
         if let Some(sender) = &request.sender_address {
             value["senderAddress"] = serde_json::json!(canonical_address(sender));
+        }
+        if let Some(quoted) = &request.quoted_text {
+            value["quotedText"] = serde_json::json!(quoted);
         }
         canonical(value)
     }
@@ -298,10 +321,11 @@ impl AccountService {
         if request.kind == DraftKind::New {
             return Err(AppError::validation("kind"));
         }
+        Self::validate_quoted_text(request)?;
         if let Some(draft) =
             self.replay(&request.client_mutation_id, &Self::from_canonical(request)?)?
         {
-            return Ok(DraftSource::Existing(draft));
+            return Ok(DraftSource::Existing(Box::new(draft)));
         }
         // Visible messages only: a deleted, stale or unselectable one is NotFound.
         let detail = self.storage.get_email(&request.email_id)?;
@@ -317,7 +341,7 @@ impl AccountService {
         Ok(DraftSource::Fresh {
             message_id: self.storage.message_id_header(&request.email_id)?,
             account_address,
-            detail,
+            detail: Box::new(detail),
             raw,
         })
     }
@@ -353,7 +377,9 @@ impl AccountService {
             .iter()
             .filter_map(|file| file.content_id.clone())
             .collect();
-        let original = if request.kind == crate::DraftKind::Forward {
+        let original = if let Some(selected) = request.quoted_text.as_deref() {
+            crate::drafts::body::quote_selected_text(selected)
+        } else if request.kind == crate::DraftKind::Forward {
             crate::drafts::body::quote_cached_source_for_forward(
                 cached
                     .as_ref()
@@ -670,7 +696,7 @@ impl AccountService {
     }
 
     /// Whether the outbox holds the draft (queued or sending).
-    pub fn draft_locked(&mut self, id: &str) -> Result<bool, AppError> {
+    pub fn draft_locked(&self, id: &str) -> Result<bool, AppError> {
         validate_uuid(id, "draftId")?;
         self.storage.draft_locked(id)
     }
@@ -687,4 +713,111 @@ impl AccountService {
 /// The offset of the machine's local time zone right now.
 pub(crate) fn local_offset() -> FixedOffset {
     Local::now().offset().fix()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use serde_json::json;
+    use tempfile::TempDir;
+    use uuid::Uuid;
+
+    use super::*;
+    use crate::accounts::sync_plan::tests::config;
+    use crate::secrets::test_support::MemorySecrets;
+
+    fn service(dir: &TempDir) -> AccountService {
+        AccountService::open(dir.path(), Arc::new(MemorySecrets::default())).unwrap()
+    }
+
+    fn create_imap_account(service: &mut AccountService, email: &str) -> String {
+        let mut value = config(json!({"kind": "direct"}));
+        value["emailAddress"] = json!(email);
+        service
+            .create(
+                serde_json::from_value(json!({
+                    "requestId": Uuid::new_v4().to_string(),
+                    "config": value,
+                }))
+                .unwrap(),
+            )
+            .unwrap()
+            .id
+    }
+
+    fn create_receive_only_pop3_account(service: &mut AccountService, email: &str) -> String {
+        let value = json!({
+            "backend": "pop3",
+            "providerId": null,
+            "displayName": "Receive Only POP3",
+            "emailAddress": email,
+            "pop3": {
+                "host": "pop.example.com",
+                "port": 995,
+                "tls": "implicit",
+                "username": email,
+            },
+            "authentication": {
+                "kind": "password",
+                "mode": "pop3",
+                "password": {"action": "replace", "value": "mail-secret"},
+            },
+            "route": {"kind": "direct"},
+        });
+        service
+            .create(
+                serde_json::from_value(json!({
+                    "requestId": Uuid::new_v4().to_string(),
+                    "config": value,
+                }))
+                .unwrap(),
+            )
+            .unwrap()
+            .id
+    }
+
+    fn blank_request() -> CreateDraftRequest {
+        serde_json::from_value(json!({
+            "accountId": null,
+            "to": [{"name": null, "address": "bob@example.com"}],
+            "cc": [],
+            "bcc": [],
+            "subject": "Hello",
+            "bodyHtml": "<p>Hi</p>",
+            "clientMutationId": Uuid::new_v4().to_string(),
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn automatic_sender_resolution_skips_local_and_receive_only_accounts() {
+        let dir = TempDir::new().unwrap();
+        let mut service = service(&dir);
+        let local_id = service.ensure_local_account().unwrap();
+        let pop3_id = create_receive_only_pop3_account(&mut service, "pop@example.com");
+
+        // Only non-sendable accounts exist -> automatic resolution must fail with NotFound.
+        let err = service
+            .draft_create(blank_request(), &pop3_id, DraftOrigin::User)
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::NotFound);
+
+        let err = service
+            .draft_create(blank_request(), &local_id, DraftOrigin::User)
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::NotFound);
+
+        // Once a sendable account exists, both empty default and receive-only default fall back to it.
+        let sendable_id = create_imap_account(&mut service, "send@example.com");
+        let draft = service
+            .draft_create(blank_request(), &pop3_id, DraftOrigin::User)
+            .unwrap();
+        assert_eq!(draft.account_id, sendable_id);
+
+        let draft = service
+            .draft_create(blank_request(), "", DraftOrigin::User)
+            .unwrap();
+        assert_eq!(draft.account_id, sendable_id);
+    }
 }

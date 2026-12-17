@@ -218,15 +218,17 @@ pub(super) fn default_account<'a>(
     let permitted = |id: &str| {
         accounts
             .iter()
-            .find(|account| account.id == id && scope.permits(&account.id))
+            .find(|account| account.can_send && account.id == id && scope.permits(&account.id))
     };
     permitted(configured.trim())
         .or_else(|| recent_senders.iter().find_map(|id| permitted(id)))
         .or_else(|| match scope {
-            AccountScope::All => accounts.first(),
-            AccountScope::Only(ids) => ids
-                .iter()
-                .find_map(|id| accounts.iter().find(|account| &account.id == id)),
+            AccountScope::All => accounts.iter().find(|account| account.can_send),
+            AccountScope::Only(ids) => ids.iter().find_map(|id| {
+                accounts
+                    .iter()
+                    .find(|account| account.can_send && &account.id == id)
+            }),
         })
 }
 
@@ -287,6 +289,7 @@ mod tests {
             C::Timeout,
             C::Unsupported,
             C::Protocol,
+            C::FolderUnavailable,
             C::Storage,
         ] {
             assert_eq!(

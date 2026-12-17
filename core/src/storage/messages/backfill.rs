@@ -54,6 +54,7 @@ fn failure_code_to_db(code: SyncFailureCode) -> &'static str {
         SyncFailureCode::Timeout => "timeout",
         SyncFailureCode::Unsupported => "unsupported",
         SyncFailureCode::Protocol => "protocol",
+        SyncFailureCode::FolderUnavailable => "folderUnavailable",
         SyncFailureCode::FlagsIncomplete => "flagsIncomplete",
         SyncFailureCode::Storage => "storage",
     }
@@ -72,6 +73,7 @@ fn failure_code_from_db(value: &str) -> SyncFailureCode {
         "certificate" => SyncFailureCode::Certificate,
         "timeout" => SyncFailureCode::Timeout,
         "unsupported" => SyncFailureCode::Unsupported,
+        "folderUnavailable" => SyncFailureCode::FolderUnavailable,
         "flagsIncomplete" => SyncFailureCode::FlagsIncomplete,
         "storage" => SyncFailureCode::Storage,
         _ => SyncFailureCode::Protocol,
@@ -146,14 +148,16 @@ impl Storage {
             existing_target: Option<String>,
             state: String,
         }
-        let mut stmt = tx.prepare(
+        let mut stmt = tx.prepare(&format!(
             "SELECT f.id, c.window_start, c.history_covered_since, c.history_target_date, c.history_state
              FROM folders f
              JOIN folder_sync_cursors c ON c.folder_id = f.id
              WHERE f.account_id = ?1 AND f.mailbox_source_id = ?2 AND f.selectable = 1
                AND f.origin = 'remote'
-               AND f.role NOT IN ('junk', 'trash')",
-        )?;
+               AND f.role NOT IN ('junk', 'trash')
+               AND NOT {}",
+            crate::storage::folders::on_demand_sync_folder_sql!("f")
+        ))?;
         let rows: Vec<ScheduledRow> = stmt
             .query_map(params![account_id, source], |row| {
                 Ok(ScheduledRow {

@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import type { ConversationPage, EmailDetail, EmailPage, EmailSummary, Folder } from '@/generated/accounts'
-import { exampleAccount, exampleFolderSyncState, exampleSyncState, testClient } from '@/features/accounts/test-fixtures'
+import { exampleAccount, exampleEwsAccount, exampleFolderSyncState, exampleSyncState, testClient } from '@/features/accounts/test-fixtures'
 import { MailxClientError } from '@/lib/mailx-client'
 import { Toaster } from '@/components/ui/toast'
 import { withTitleBar } from '@/test/title-bar'
@@ -105,6 +105,26 @@ const threeMessages = () => [
 ]
 
 describe('conversation reader', () => {
+  it('does not archive an inbox sibling opened inside a server archive thread', async () => {
+    const thread = [email('m1', 9), email('m2', 10, { folderId: 'archive' })]
+    const client = setup(thread, thread[1])
+    client.listAccounts.mockResolvedValue([exampleEwsAccount(account)])
+    client.listFolders.mockResolvedValue([inbox, { ...inbox, id: 'archive', name: 'Stored', role: 'archive' }])
+    client.listEmails.mockImplementation(async (query) => page(query.folderRole === 'archive' ? [thread[1]] : []))
+    render(withTitleBar(<Workbench client={client} />))
+    await userEvent.click(await screen.findByRole('button', { name: '更多' }))
+    await userEvent.click(screen.getByRole('button', { name: '归档' }))
+    await userEvent.click(await screen.findByRole('tab', { name: '服务器' }))
+    await userEvent.click(within(await screen.findByRole('list', { name: '邮件列表' })).getByRole('listitem'))
+    await screen.findByText('正文 m2')
+    const sibling = await screen.findByText('正文 m1')
+    await userEvent.click(sibling)
+    expect(sibling.closest('article')).toHaveAttribute('data-active', 'true')
+    await userEvent.keyboard('e')
+    expect(client.archiveEmails).not.toHaveBeenCalled()
+    expect(client.unarchiveEmails).not.toHaveBeenCalled()
+  })
+
   it('shows the thread header once, count, and expands all messages by default for short threads', async () => {
     const thread = threeMessages()
     await open(setup(thread, thread[2]))
@@ -613,5 +633,104 @@ describe('conversation reader', () => {
     // Conversation migrates focus to surviving m2 instead of closing the reader.
     await waitFor(() => expect(screen.getByText('正文 m2').closest('article')).toHaveAttribute('data-active', 'true'))
     expect(screen.getByRole('tablist', { name: '阅读方式' })).toBeInTheDocument()
+  })
+
+  it('keeps ReaderToolbar mounted as the same DOM node and shows fallback subject when switching conversations', async () => {
+    const threadA = [
+      email('a1', 8, { subject: '项目方案评审' }),
+      email('a2', 9, { subject: 'Re: 项目方案评审' }),
+    ]
+    const threadBHead = email('b1', 10, { subject: '下周排期确认' })
+    const threadB = [
+      threadBHead,
+      email('b2', 11, { subject: 'Re: 下周排期确认' }),
+    ]
+
+    let resolveConvB: ((value: ConversationPage) => void) | null = null
+    let resolveDetailB: ((value: EmailDetail) => void) | null = null
+    const client = testClient([account])
+    client.listFolders.mockResolvedValue([inbox])
+    client.listSyncStates.mockResolvedValue([exampleSyncState({ folders: [exampleFolderSyncState('inbox')] })])
+    client.listEmails.mockResolvedValue(page([threadA[1], threadB[1]]))
+    client.getConversation.mockImplementation(async (id) => {
+      if (id === 'b2') {
+        return new Promise<ConversationPage>((resolve) => { resolveConvB = resolve })
+      }
+      return { messages: threadA, possiblyIncomplete: false }
+    })
+    client.getEmail.mockImplementation(async (id) => {
+      if (id === 'b2') {
+        return new Promise<EmailDetail>((resolve) => { resolveDetailB = resolve })
+      }
+      const found = [...threadA, ...threadB].find((item) => item.id === id) ?? threadA[1]
+      return detail(found)
+    })
+
+    render(<>{withTitleBar(<Workbench client={client} />)}<Toaster /></>)
+    const list = await screen.findByRole('list', { name: '邮件列表' })
+    const rows = within(list).getAllByRole('listitem')
+
+    await userEvent.click(rows[0])
+    expect(await screen.findByText('正文 a2')).toBeInTheDocument()
+    const toolbarBefore = screen.getByRole('toolbar', { name: '邮件操作' })
+
+    // Switch to the second conversation while both getConversation and getEmail are still pending.
+    await userEvent.click(rows[1])
+    expect(screen.getByRole('toolbar', { name: '邮件操作' })).toBe(toolbarBefore)
+    await waitFor(() => expect(resolveConvB).not.toBeNull())
+    expect(screen.getByRole('toolbar', { name: '邮件操作' })).toBe(toolbarBefore)
+    // Tabs remain pinned and single-message EmailView does not transiently mount while thread resolves.
+    expect(screen.getByRole('tablist', { name: '阅读方式' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Re: 下周排期确认' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '展开收件人详情' })).not.toBeInTheDocument()
+
+    // Resolve conversation & detail for thread B and verify toolbar identity never remounted.
+    act(() => {
+      resolveConvB?.({ messages: threadB, possiblyIncomplete: false })
+      resolveDetailB?.(detail(threadB[1]))
+    })
+    expect(await screen.findByText('正文 b2')).toBeInTheDocument()
+    expect(screen.getByRole('toolbar', { name: '邮件操作' })).toBe(toolbarBefore)
+  })
+
+  it('expands only unread messages when threadExpand is unreadAndLatest, and only the newest/entry message when all are read', async () => {
+    const unreadThread = [
+      email('m1', 8, { isRead: true }),
+      email('m2', 9, { from: mine, subject: 'Re: 团建地点', isRead: false }),
+      email('m3', 10, { isRead: false }),
+    ]
+    const unreadClient = setup(unreadThread, unreadThread[2])
+    const snapshot = await unreadClient.getSettings()
+    await unreadClient.updateSettings({
+      appearance: { ...snapshot.settings.appearance, threadExpand: 'unreadAndLatest' },
+    })
+
+    const { unmount } = render(<>{withTitleBar(<Workbench client={unreadClient} />)}<Toaster /></>)
+    const list = await screen.findByRole('list', { name: '邮件列表' })
+    await userEvent.click(within(list).getAllByRole('listitem')[0])
+
+    expect(await screen.findByText('正文 m3')).toBeInTheDocument()
+    expect(await screen.findByText('正文 m2')).toBeInTheDocument()
+    expect(screen.queryByText('正文 m1')).not.toBeInTheDocument()
+    expect(collapsedRows('m1')).toHaveLength(1)
+
+    unmount()
+
+    const allReadThread = [email('m1', 8), email('m2', 9), email('m3', 10)]
+    const readClient = setup(allReadThread, allReadThread[2])
+    const readSnapshot = await readClient.getSettings()
+    await readClient.updateSettings({
+      appearance: { ...readSnapshot.settings.appearance, threadExpand: 'unreadAndLatest' },
+    })
+
+    render(<>{withTitleBar(<Workbench client={readClient} />)}<Toaster /></>)
+    const readList = await screen.findByRole('list', { name: '邮件列表' })
+    await userEvent.click(within(readList).getAllByRole('listitem')[0])
+
+    expect(await screen.findByText('正文 m3')).toBeInTheDocument()
+    expect(screen.queryByText('正文 m1')).not.toBeInTheDocument()
+    expect(screen.queryByText('正文 m2')).not.toBeInTheDocument()
+    expect(collapsedRows('m1')).toHaveLength(1)
+    expect(collapsedRows('m2')).toHaveLength(1)
   })
 })

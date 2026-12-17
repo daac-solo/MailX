@@ -11,6 +11,7 @@ When you open an email in another language, click the **Translate** button in th
 2. The original stays readable while the translation runs, and you can cancel anytime.
 3. Click **Translate** again to switch back to the original immediately; both versions remember where you scrolled.
 4. Click the small arrow beside the button to pick another target language, translate again or open translation settings.
+5. With the translation visible, choose **Compare with original** to read the original and translation side by side per paragraph by default. From the arrow menu beside the Translate button or under **Settings → Translation**, you can switch between bilingual inline and stacked layouts and pick a comparison translation style (applied only while comparing) without translating again.
 
 ## Language hints and automatic translation
 
@@ -26,7 +27,7 @@ Pick your preferred service and default target language under **Settings → Tra
 
 - **Works out of the box (default)**: **Microsoft Translate** and **Google Translate** need no sign-up or key. They use the same channel as browser translation, which has no official uptime guarantee and can occasionally slow down or stop working.
 - **Use your own key**: for steadier service and clear privacy terms, choose **DeepL**, **Microsoft Translator** or **Google Cloud Translation** and paste your own key. Once saved, the key is never shown again; use **Test** to verify it works.
-- **Use an AI model**: if you have connected an AI provider, you can choose **AI model** for translations that pay closer attention to tone and context.
+- **Use an AI model**: if you have connected an AI provider, you can choose **AI model** for translations that pay closer attention to tone and context, and pick the translation model and reasoning level right below.
 
 ## Privacy and notes
 

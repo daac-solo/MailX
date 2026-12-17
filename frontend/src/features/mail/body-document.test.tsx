@@ -1,6 +1,6 @@
 import { DEFAULT_MAIL_SETTINGS } from '@/features/mail/mail-defaults'
 import { toast } from '@/components/ui/toast'
-import { act, fireEvent, render, screen, waitFor } from '@/test/render'
+import { act, fireEvent, render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { testClient } from '@/features/accounts/test-fixtures'
@@ -60,18 +60,64 @@ describe('reader image failure severity', () => {
     statuses.push({ ...group(6, false), group: 0 })
     expect(summarizeImageFailures(statuses)).toMatchObject({ failed: 2, severe: false })
   })
+
+  it('treats all failed content images in a textless HTML email as severe even with 1-2 dimension-less images', () => {
+    const oneFailed = [group(0, true)]
+    const twoFailed = [group(0, true), group(1, true)]
+    const oneOfTwoFailed = [group(0, true), group(1, false)]
+    expect(summarizeImageFailures(oneFailed)).toMatchObject({ failed: 1, severe: false })
+    expect(summarizeImageFailures(oneFailed, { sparseText: true })).toMatchObject({ failed: 1, severe: true })
+    expect(summarizeImageFailures(twoFailed, { sparseText: true })).toMatchObject({ failed: 2, severe: true })
+    expect(summarizeImageFailures(oneOfTwoFailed, { sparseText: true })).toMatchObject({ failed: 1, severe: false })
+  })
 })
 
 describe('isolated body, inline links and image policy', () => {
-  it('lets the reader retry a failed document and replaces the notice with its body', async () => {
+  it('silently retries a transient prepareBody failure once without showing an error notice', async () => {
     const { client } = setup()
-    client.prepareBody.mockRejectedValueOnce(new Error('prepare failed'))
+    client.prepareBody.mockRejectedValueOnce(new Error('notFound'))
     render(<BodyDocument client={client} emailId="one" />)
-    expect(await screen.findByRole('alert')).toHaveTextContent('暂时无法显示邮件正文。')
-    await userEvent.click(screen.getByRole('button', { name: '重试' }))
     await frame()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     expect(client.prepareBody).toHaveBeenCalledTimes(2)
+    expect(screen.getByTitle('邮件 HTML 正文')).toHaveAttribute('src', 'mailx-body://localhost/document/one?token=token-1')
+  })
+
+  it('cancels a scheduled prepareBody auto-retry when unmounted before the delay elapses', async () => {
+    const { client } = setup()
+    client.prepareBody.mockRejectedValueOnce(new Error('notFound'))
+    const { unmount } = render(<BodyDocument client={client} emailId="one" />)
+    await waitFor(() => expect(client.prepareBody).toHaveBeenCalledTimes(1))
+    unmount()
+    await new Promise((resolve) => setTimeout(resolve, 180))
+    expect(client.prepareBody).toHaveBeenCalledTimes(1)
+  })
+
+  it('reports translated prepareBody failure immediately without waiting for auto-retry', async () => {
+    const { client } = setup()
+    const onFailed = vi.fn()
+    client.prepareBody.mockImplementation(async (_id, _images, language) => {
+      if (language) throw new Error('translation missing')
+      return { documentToken: 'original-token' }
+    })
+    render(<BodyDocument client={client} emailId="one" translated={{ target: 'zh-Hans', version: 1, showing: true, onFailed }} />)
+    await waitFor(() => expect(onFailed).toHaveBeenCalledTimes(1))
+    await new Promise((resolve) => setTimeout(resolve, 180))
+    expect(client.prepareBody.mock.calls.filter(([, , language]) => language === 'zh-Hans')).toHaveLength(1)
+  })
+
+  it('lets the reader retry a failed document after automatic retry is exhausted and replaces the notice with its body', async () => {
+    const { client } = setup()
+    client.prepareBody
+      .mockRejectedValueOnce(new Error('prepare failed'))
+      .mockRejectedValueOnce(new Error('prepare failed again'))
+    render(<BodyDocument client={client} emailId="one" />)
+    expect(await screen.findByRole('alert')).toHaveTextContent('暂时无法显示邮件正文。')
+    expect(client.prepareBody).toHaveBeenCalledTimes(2)
+    await userEvent.click(screen.getByRole('button', { name: '重试' }))
+    await frame()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(client.prepareBody).toHaveBeenCalledTimes(3)
   })
 
   it('replaces a frame that never received its document, retrying once before showing a notice', async () => {
@@ -95,15 +141,15 @@ describe('isolated body, inline links and image policy', () => {
 
   it('keeps the document readable after a link fails and clears the notice when a link opens', async () => {
     const { client, emit } = setup()
-    let resolveFirst!: () => void
-    client.openLink.mockReturnValueOnce(new Promise<void>((resolve) => { resolveFirst = resolve }))
+    let resolveFirst!: (outcome: { mailto: string | null }) => void
+    client.openLink.mockReturnValueOnce(new Promise<{ mailto: string | null }>((resolve) => { resolveFirst = resolve }))
     client.openLink.mockRejectedValueOnce(new Error('open failed'))
     render(<BodyDocument client={client} emailId="one" />)
     const body = await frame()
     emit('token-1', 'slow-request')
     emit('token-1')
     expect(await screen.findByRole('alert')).toHaveTextContent('无法打开此链接。')
-    await act(async () => resolveFirst())
+    await act(async () => resolveFirst({ mailto: null }))
     expect(screen.getByRole('alert')).toHaveTextContent('无法打开此链接。')
     expect(screen.getByTitle('邮件 HTML 正文')).toBe(body)
     emit('token-1', 'next-request')
@@ -230,7 +276,7 @@ describe('isolated body, inline links and image policy', () => {
       render(<BodyDocument client={client} emailId="one" />)
       expect(await frame()).toHaveAttribute('src', 'mailx-body://localhost/document/one?token=token-1&scheme=dark')
       vi.mocked(client.getSettings).mockResolvedValue({
-        settings: { general: { language: 'zh-CN', autoUpdate: true, closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: false, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox', downloadDirectory: null, askDownloadLocation: true }, mail: DEFAULT_MAIL_SETTINGS, appearance: { ...DEFAULT_APPEARANCE, mailTheme: 'light' }, security: { remoteImages: 'ask', senderAvatars: false }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window' }, mcp: { enabled: false, allowTrash: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: null, microsoftRegion: '', route: { kind: 'direct' }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, consentedProvider: null, consentedAi: null } },
+        settings: { profiles: { profiles: [], activeProfileId: null, shortcutSlots: [] }, general: { language: 'zh-CN', autoUpdate: true, updateSource: 'github', closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: false, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox', downloadDirectory: null, askDownloadLocation: true }, network: { route: { kind: 'system' } }, mail: DEFAULT_MAIL_SETTINGS, appearance: { ...DEFAULT_APPEARANCE, mailTheme: 'light' }, security: { remoteImages: 'ask', senderAvatars: false }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window' }, mcp: { enabled: false, allowTrash: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: null, microsoftRegion: '', route: { kind: 'direct' }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, comparisonLayout: 'inline', comparisonStyle: 'quote', consentedProvider: null, consentedAi: null } },
         effectiveLocale: 'zh-CN', revision: 0, stored: true, recovered: false,
       })
     } finally {
@@ -337,37 +383,169 @@ describe('isolated body, inline links and image policy', () => {
     expect(screen.getByLabelText('远程图片提示')).toBeInTheDocument()
   })
 
-  it('checking alone and closing never fetch or save; reopening asks again', async () => {
+  it('loads once on primary click without saving settings, and reopening asks again', async () => {
     const { client } = setup()
-    const { rerender } = render(<BodyDocument client={client} emailId="one" hasRemoteImages />)
+    const { rerender } = render(<BodyDocument client={client} emailId="one" senderAddress="alice@example.com" hasRemoteImages />)
     await frame()
-    await userEvent.click(screen.getByRole('checkbox', { name: '不再提示' }))
-    expect(client.updateSettings).not.toHaveBeenCalled()
+    expect(screen.queryByRole('checkbox', { name: '不再提示' })).not.toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: '关闭远程图片提示' }))
     expect(screen.queryByLabelText('远程图片提示')).not.toBeInTheDocument()
     expect(client.prepareBody).toHaveBeenCalledTimes(1)
-    rerender(<BodyDocument client={client} emailId="two" />)
+    rerender(<BodyDocument client={client} emailId="two" senderAddress="bob@example.com" />)
     await frame()
-    rerender(<BodyDocument client={client} emailId="one" hasRemoteImages />)
+    rerender(<BodyDocument client={client} emailId="one" senderAddress="alice@example.com" hasRemoteImages />)
     await frame()
     expect(await screen.findByLabelText('远程图片提示')).toBeInTheDocument()
     expect(client.updateSettings).not.toHaveBeenCalled()
   })
 
-  it('persists automatic loading only after a successful checked load', async () => {
+  it('persists sender and domain trust from the split button only after a successful save', async () => {
     const { client } = setup()
-    render(<BodyDocument client={client} emailId="one" hasRemoteImages />)
+    render(<BodyDocument client={client} emailId="one" senderAddress="Alice@News.Example.com" hasRemoteImages />)
     await frame()
     client.updateSettings.mockRejectedValueOnce(new Error('disk error'))
-    await userEvent.click(screen.getByRole('checkbox', { name: '不再提示' }))
-    await userEvent.click(screen.getByRole('button', { name: '加载图片' }))
+    await userEvent.click(screen.getByRole('button', { name: '更多图片加载选项' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: '始终信任 alice@news.example.com' }))
     expect(await screen.findByText('设置保存失败')).toBeInTheDocument()
     expect(client.prepareBody).toHaveBeenCalledTimes(1)
-    await userEvent.click(screen.getByRole('button', { name: '加载图片' }))
+
+    await userEvent.click(screen.getByRole('button', { name: '更多图片加载选项' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: '始终信任 @news.example.com' }))
     await waitFor(() => expect(client.prepareBody).toHaveBeenLastCalledWith('one', true))
     expect(client.releaseBody).toHaveBeenCalledWith('one', 'token-1')
-    expect(client.updateSettings).toHaveBeenLastCalledWith({ security: { remoteImages: 'automatic', senderAvatars: false } })
+    expect(client.updateSettings).toHaveBeenLastCalledWith({
+      security: {
+        remoteImages: 'ask',
+        senderAvatars: false,
+        trustedImageSenders: [],
+        trustedImageDomains: ['news.example.com'],
+      },
+    })
     expect(screen.queryByLabelText('远程图片提示')).not.toBeInTheDocument()
+  })
+
+  it('automatically loads images for trusted senders and domains in ask mode, but still respects blocked senders and never policy', async () => {
+    const { client } = setup()
+    const initial = await client.getSettings()
+    client.getSettings.mockResolvedValue({
+      ...initial,
+      settings: {
+        ...initial.settings,
+        security: {
+          remoteImages: 'ask',
+          senderAvatars: false,
+          trustedImageSenders: ['vip@one.example'],
+          trustedImageDomains: ['trusted.example'],
+        },
+      },
+    })
+
+    const { rerender } = render(<BodyDocument client={client} emailId="one" senderAddress="VIP@one.example" hasRemoteImages />)
+    await frame()
+    expect(client.prepareBody).toHaveBeenLastCalledWith('one', true)
+    expect(screen.queryByLabelText('远程图片提示')).not.toBeInTheDocument()
+
+    rerender(<BodyDocument client={client} emailId="two" senderAddress="news@trusted.example" hasRemoteImages />)
+    await frame()
+    expect(client.prepareBody).toHaveBeenLastCalledWith('two', true)
+    expect(screen.queryByLabelText('远程图片提示')).not.toBeInTheDocument()
+
+    // Locally blocked sender always overrides trusted whitelist.
+    rerender(<BodyDocument client={client} emailId="three" senderAddress="news@trusted.example" hasRemoteImages forceBlockRemoteImages />)
+    await frame()
+    expect(client.prepareBody).toHaveBeenLastCalledWith('three', false)
+    expect(screen.queryByLabelText('远程图片提示')).not.toBeInTheDocument()
+
+    // Never policy overrides trusted whitelist too.
+    client.getSettings.mockResolvedValue({
+      ...initial,
+      revision: initial.revision + 1,
+      settings: {
+        ...initial.settings,
+        security: {
+          remoteImages: 'never',
+          senderAvatars: false,
+          trustedImageSenders: ['vip@one.example'],
+          trustedImageDomains: ['trusted.example'],
+        },
+      },
+    })
+    const { client: neverClient } = setup()
+    neverClient.getSettings.mockResolvedValue({
+      ...initial,
+      settings: {
+        ...initial.settings,
+        security: {
+          remoteImages: 'never',
+          senderAvatars: false,
+          trustedImageSenders: ['vip@one.example'],
+          trustedImageDomains: ['trusted.example'],
+        },
+      },
+    })
+    render(<BodyDocument client={neverClient} emailId="four" senderAddress="vip@one.example" hasRemoteImages />)
+    await waitFor(() => expect(neverClient.prepareBody).toHaveBeenCalledWith('four', false))
+  })
+
+  it('persists automatic policy when choosing allow-all from the split button only after a successful save', async () => {
+    const { client } = setup()
+    const initial = await client.getSettings()
+    client.getSettings.mockResolvedValue({
+      ...initial,
+      settings: {
+        ...initial.settings,
+        security: {
+          remoteImages: 'ask',
+          senderAvatars: false,
+          trustedImageSenders: ['vip@keep.example'],
+          trustedImageDomains: ['keep.example'],
+        },
+      },
+    })
+    render(<BodyDocument client={client} emailId="one" senderAddress="alice@news.example.com" hasRemoteImages />)
+    await frame()
+    client.updateSettings.mockRejectedValueOnce(new Error('disk error'))
+    await userEvent.click(screen.getByRole('button', { name: '更多图片加载选项' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: '始终信任所有来源' }))
+    expect(await screen.findByText('设置保存失败')).toBeInTheDocument()
+    expect(client.prepareBody).toHaveBeenCalledTimes(1)
+
+    await userEvent.click(screen.getByRole('button', { name: '更多图片加载选项' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: '始终信任所有来源' }))
+    await waitFor(() => expect(client.prepareBody).toHaveBeenLastCalledWith('one', true))
+    expect(client.releaseBody).toHaveBeenCalledWith('one', 'token-1')
+    expect(client.updateSettings).toHaveBeenLastCalledWith({
+      security: {
+        remoteImages: 'automatic',
+        senderAvatars: false,
+        trustedImageSenders: ['vip@keep.example'],
+        trustedImageDomains: ['keep.example'],
+      },
+    })
+    expect(screen.queryByLabelText('远程图片提示')).not.toBeInTheDocument()
+  })
+
+  it('offers only global allow-all in dropdown when senderAddress is missing or malformed', async () => {
+    const { client } = setup()
+    render(<BodyDocument client={client} emailId="one" senderAddress="malformed-address" hasRemoteImages />)
+    await frame()
+    expect(screen.getByRole('button', { name: '加载图片' })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '更多图片加载选项' }))
+    expect(await screen.findByRole('menuitem', { name: '始终信任所有来源' })).toBeInTheDocument()
+    expect(screen.getAllByRole('menuitem')).toHaveLength(1)
+    await userEvent.keyboard('{Escape}')
+    await userEvent.click(screen.getByRole('button', { name: '加载图片' }))
+    await waitFor(() => expect(client.prepareBody).toHaveBeenLastCalledWith('one', true))
+    expect(client.updateSettings).not.toHaveBeenCalled()
+  })
+
+  it('hides persistent trust dropdown when settings failed to load so saved preferences cannot be overwritten', async () => {
+    const { client } = setup()
+    client.getSettings.mockRejectedValue(new Error('settings unreadable'))
+    render(<BodyDocument client={client} emailId="one" senderAddress="alice@example.com" hasRemoteImages />)
+    await frame()
+    expect(screen.getByRole('button', { name: '加载图片' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '更多图片加载选项' })).not.toBeInTheDocument()
   })
 
   it.each(['automatic', 'never'] as const)('obeys %s without a prompt', async (policy) => {
@@ -469,7 +647,9 @@ describe('auto-height body document and feedback guard', () => {
     expect(iframe).toHaveAttribute('sandbox', 'allow-scripts')
     expect(iframe).toHaveAttribute('scrolling', 'no')
     expect(iframe).toHaveAttribute('src', 'mailx-body://localhost/document/one?token=token-1&autosize=1')
-    expect(iframe.className).toContain('opacity-0')
+    expect(iframe.className).not.toContain('opacity-0')
+    expect(iframe.className).not.toContain('transition-opacity')
+    expect(screen.getByTestId('body-autosize-mask')).toBeInTheDocument()
 
     // Wrong origin or wrong source is ignored (and receives no ACK or focus).
     act(() => {
@@ -513,6 +693,7 @@ describe('auto-height body document and feedback guard', () => {
     })
     expect(iframe.style.height).toBe('343px')
     expect(iframe.className).not.toContain('opacity-0')
+    expect(screen.queryByTestId('body-autosize-mask')).not.toBeInTheDocument()
     expect(iframe).toHaveAttribute('scrolling', 'no')
     expect(onHeightChange).toHaveBeenLastCalledWith(343)
     expect(postSpy).toHaveBeenCalledWith({ type: 'mailx:body-height-ack', overflow: 'hidden' }, '*')
@@ -536,9 +717,12 @@ describe('auto-height body document and feedback guard', () => {
     const iframe = await screen.findByTitle('邮件 HTML 正文') as HTMLIFrameElement
     vi.useFakeTimers()
     fireEvent.load(iframe)
-    expect(iframe.className).toContain('opacity-0')
+    expect(iframe.className).not.toContain('opacity-0')
+    expect(iframe.className).not.toContain('transition-opacity')
+    expect(screen.getByTestId('body-autosize-mask')).toBeInTheDocument()
     act(() => { vi.advanceTimersByTime(AUTOSIZE_TIMEOUT_MS + 10) })
     expect(iframe.className).not.toContain('opacity-0')
+    expect(screen.queryByTestId('body-autosize-mask')).not.toBeInTheDocument()
     expect(iframe.style.height).toBe(`${FALLBACK_AUTO_HEIGHT}px`)
     act(() => {
       window.dispatchEvent(new MessageEvent('message', {
@@ -583,7 +767,7 @@ describe('auto-height body document and feedback guard', () => {
         data: { type: 'mailx:body-link-menu', kind: 'link', index: -1, x: 40, y: 20, selection: '' },
       }))
     })
-    expect(screen.queryByRole('menu', { name: '链接菜单' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('menu', { name: '正文菜单' })).not.toBeInTheDocument()
 
     // Valid opaque-sandbox message opens the menu with Open link and Copy link.
     act(() => {
@@ -603,7 +787,7 @@ describe('auto-height body document and feedback guard', () => {
       index: 2,
       documentToken: 'token-1',
     }))
-    await waitFor(() => expect(screen.queryByRole('menu', { name: '链接菜单' })).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByRole('menu', { name: '正文菜单' })).not.toBeInTheDocument())
 
     // Opening from the menu invokes openContextLink with the active document token.
     act(() => {
@@ -620,9 +804,9 @@ describe('auto-height body document and feedback guard', () => {
       index: 1,
       documentToken: 'token-1',
     }))
-    await waitFor(() => expect(screen.queryByRole('menu', { name: '链接菜单' })).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByRole('menu', { name: '正文菜单' })).not.toBeInTheDocument())
 
-    // Detected action links never offer Copy link or Open link; empty selection stays closed.
+    // Detected action links never offer Copy link or Open link; empty selection still offers Select all.
     act(() => {
       window.dispatchEvent(new MessageEvent('message', {
         origin: 'null',
@@ -630,7 +814,9 @@ describe('auto-height body document and feedback guard', () => {
         data: { type: 'mailx:body-link-menu', kind: 'action', index: 0, x: 10, y: 10, selection: '' },
       }))
     })
-    expect(screen.queryByRole('menu', { name: '链接菜单' })).not.toBeInTheDocument()
+    expect(await screen.findByRole('menuitem', { name: '全选' })).toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: '复制链接' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: '打开链接' })).not.toBeInTheDocument()
 
     // Detected action links with selection only offer Copy, and iframe dismiss closes it.
     act(() => {
@@ -651,7 +837,72 @@ describe('auto-height body document and feedback guard', () => {
         data: { type: 'mailx:body-dismiss-menu' },
       }))
     })
-    await waitFor(() => expect(screen.queryByRole('menu', { name: '链接菜单' })).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByRole('menu', { name: '正文菜单' })).not.toBeInTheDocument())
+  })
+
+  it('routes confirmed mailto body links to onMailto instead of leaving the app', async () => {
+    const client = testClient()
+    let serial = 0
+    client.prepareBody.mockImplementation(async () => ({ documentToken: `token-${++serial}` }))
+    const listeners = new Set<(event: BodyLinkRequest) => void>()
+    client.onLinkRequest.mockImplementation((listener) => { listeners.add(listener); return () => { listeners.delete(listener) } })
+    client.openLink.mockResolvedValue({ mailto: 'mailto:alice@example.com?subject=Hi' })
+    const onMailto = vi.fn()
+
+    render(<BodyDocument client={client} emailId="one" onMailto={onMailto} />)
+    await frame()
+
+    act(() => {
+      listeners.forEach((listener) => listener({
+        emailId: 'one', documentToken: 'token-1', requestId: 'req-mailto', index: 3, url: 'mailto:alice@example.com?subject=Hi',
+      }))
+    })
+
+    await waitFor(() => expect(onMailto).toHaveBeenCalledExactlyOnceWith('mailto:alice@example.com?subject=Hi'))
+  })
+
+  it('shows compose and copy email address in context menu for mailto links', async () => {
+    const { client } = setup()
+    const successToast = vi.spyOn(toast, 'success').mockImplementation(() => '')
+    const onMailto = vi.fn()
+    client.linkKind.mockResolvedValue({ kind: 'mailto' })
+    client.copyLink.mockResolvedValue({ kind: 'mailto' })
+    client.openContextLink.mockResolvedValue({ mailto: 'mailto:alice@example.com' })
+
+    render(<BodyDocument client={client} emailId="one" onMailto={onMailto} />)
+    const iframe = await screen.findByTitle('邮件 HTML 正文') as HTMLIFrameElement
+
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'null',
+        source: iframe.contentWindow,
+        data: { type: 'mailx:body-link-menu', kind: 'link', index: 4, x: 24, y: 32, selection: '' },
+      }))
+    })
+
+    expect(await screen.findByRole('menuitem', { name: '撰写邮件' })).toBeInTheDocument()
+    const copyEmailItem = await screen.findByRole('menuitem', { name: '复制邮箱地址' })
+    expect(screen.queryByRole('menuitem', { name: '打开链接' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: '复制链接' })).not.toBeInTheDocument()
+
+    fireEvent.click(copyEmailItem)
+    await waitFor(() => expect(client.copyLink).toHaveBeenCalledWith({
+      emailId: 'one', index: 4, documentToken: 'token-1',
+    }))
+    await waitFor(() => expect(successToast).toHaveBeenCalledWith('已复制邮箱地址'))
+
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'null',
+        source: iframe.contentWindow,
+        data: { type: 'mailx:body-link-menu', kind: 'link', index: 4, x: 24, y: 32, selection: '' },
+      }))
+    })
+    fireEvent.click(await screen.findByRole('menuitem', { name: '撰写邮件' }))
+    await waitFor(() => expect(client.openContextLink).toHaveBeenCalledWith({
+      emailId: 'one', index: 4, documentToken: 'token-1',
+    }))
+    await waitFor(() => expect(onMailto).toHaveBeenCalledWith('mailto:alice@example.com'))
   })
 
   it('opens the link menu before iframe load finishes, reports copy/open failures, and copies selection text', async () => {
@@ -709,6 +960,18 @@ describe('auto-height body document and feedback guard', () => {
       })
       fireEvent.click(await screen.findByRole('menuitem', { name: '打开链接' }))
       expect(await screen.findByText('无法打开此链接。')).toBeInTheDocument()
+
+      // Window scroll immediately after the menu commits dismisses it without waiting on passive effects.
+      act(() => {
+        window.dispatchEvent(new MessageEvent('message', {
+          origin: 'null',
+          source: iframe.contentWindow,
+          data: { type: 'mailx:body-link-menu', kind: 'link', index: 0, x: 20, y: 20, selection: '' },
+        }))
+      })
+      await screen.findByRole('menuitem', { name: '复制链接' })
+      act(() => { window.dispatchEvent(new Event('scroll')) })
+      await waitFor(() => expect(screen.queryByRole('menu', { name: '正文菜单' })).not.toBeInTheDocument())
     } finally {
       if (originalClipboard) Object.defineProperty(navigator, 'clipboard', originalClipboard)
       else Reflect.deleteProperty(navigator, 'clipboard')
@@ -748,7 +1011,7 @@ describe('auto-height body document and feedback guard', () => {
         data: { type: 'mailx:body-dismiss-menu' },
       }))
     })
-    await waitFor(() => expect(screen.queryByRole('menu', { name: '链接菜单' })).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByRole('menu', { name: '正文菜单' })).not.toBeInTheDocument())
 
     // Reopen in first iframe, toggle showing false -> true: menu must NOT resurrect.
     act(() => {
@@ -770,7 +1033,7 @@ describe('auto-height body document and feedback guard', () => {
         <BodyDocument client={client} emailId="two" />
       </>,
     )
-    await waitFor(() => expect(screen.queryByRole('menu', { name: '链接菜单' })).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByRole('menu', { name: '正文菜单' })).not.toBeInTheDocument())
 
     rerender(
       <>
@@ -782,7 +1045,40 @@ describe('auto-height body document and feedback guard', () => {
         <BodyDocument client={client} emailId="two" />
       </>,
     )
-    expect(screen.queryByRole('menu', { name: '链接菜单' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('menu', { name: '正文菜单' })).not.toBeInTheDocument()
+  })
+
+  it('reports the combined comparison height, then restores single-document measurements', async () => {
+    const { client } = setup()
+    const onHeightChange = vi.fn()
+    const reader = (comparing: boolean) => (
+      <BodyDocument client={client} emailId="one" autoHeight onHeightChange={onHeightChange}
+        translated={{ target: 'zh-CN', version: 1, showing: true, comparing, comparisonLayout: 'stacked', onFailed: vi.fn() }} />
+    )
+    const { rerender } = render(reader(false))
+    await screen.findByTitle('邮件 HTML 正文（译文）')
+    const disconnect = vi.fn()
+    let resize = () => {}
+    let height = 650
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: () => void) { resize = callback }
+      observe(stack: HTMLElement) { Object.defineProperty(stack, 'offsetHeight', { get: () => height }) }
+      disconnect = disconnect
+    })
+    try {
+      rerender(reader(true))
+      act(() => resize())
+      expect(onHeightChange).toHaveBeenLastCalledWith(650)
+      height = 780
+      act(() => resize())
+      expect(onHeightChange).toHaveBeenLastCalledWith(780)
+      height = 310
+      rerender(reader(false))
+      expect(disconnect).toHaveBeenCalledOnce()
+      expect(onHeightChange).toHaveBeenLastCalledWith(310)
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('keeps hidden translation out of flow in auto-height mode so it never stretches the card', async () => {
@@ -809,5 +1105,226 @@ describe('auto-height body document and feedback guard', () => {
     )
     expect(original.closest('div.absolute')).toBeNull()
     expect(translated.closest('div.absolute')).not.toBeNull()
+  })
+
+  it('portals only one image-status button into ImageDetailsSlot while comparing translation and original', async () => {
+    const { client } = setup()
+    const initial = await client.getSettings()
+    client.getSettings.mockResolvedValue({
+      ...initial,
+      settings: { ...initial.settings, security: { remoteImages: 'automatic', senderAvatars: false } },
+    })
+    client.prepareBody.mockImplementation(async (_id, _allowImages, language) => ({
+      documentToken: language ? 'translated' : 'original',
+    }))
+    const failed: RemoteImageStatus = { index: 0, group: 0, role: 'decorative', error: 'tls', loading: false }
+    client.imageStatus.mockResolvedValue([failed])
+    const slot = document.createElement('span')
+    document.body.appendChild(slot)
+    try {
+      render(
+        <ImageDetailsSlot.Provider value={slot}>
+          <BodyDocument
+            client={client}
+            emailId="one"
+            autoHeight
+            hasRemoteImages
+            translated={{ target: 'zh-CN', version: 1, showing: true, comparing: true, comparisonLayout: 'stacked', onFailed: vi.fn() }}
+          />
+        </ImageDetailsSlot.Provider>,
+      )
+      await screen.findByTitle('邮件 HTML 正文')
+      await screen.findByTitle('邮件 HTML 正文（译文）')
+      await waitFor(() => expect(within(slot).getAllByRole('button', { name: '图片加载状态' })).toHaveLength(1))
+      await waitFor(() => expect(client.imageStatus).toHaveBeenCalledWith('one', 'original'))
+      expect(within(slot).getAllByRole('button', { name: '图片加载状态' })).toHaveLength(1)
+    } finally {
+      slot.remove()
+    }
+  })
+
+  it('applies bilingual styles only during comparison and switches inline styles via URL without re-preparing', async () => {
+    const { client } = setup()
+    const { rerender } = render(
+      <BodyDocument
+        client={client}
+        emailId="one"
+        autoHeight
+        translated={{ target: 'zh-CN', version: 1, showing: true, comparing: false, comparisonLayout: 'inline', comparisonStyle: 'quote', onFailed: vi.fn() }}
+      />,
+    )
+    const translated = await screen.findByTitle('邮件 HTML 正文（译文）')
+    // Single-view translation never adds bilingual query or comparison rails.
+    expect(translated.getAttribute('src')).not.toContain('bilingual=')
+    expect(screen.queryByTestId('translation-compare-rail')).not.toBeInTheDocument()
+    const prepareCount = client.prepareBody.mock.calls.length
+
+    // Inline comparison adds bilingual=<style> on the existing prepared token.
+    rerender(
+      <BodyDocument
+        client={client}
+        emailId="one"
+        autoHeight
+        translated={{ target: 'zh-CN', version: 1, showing: true, comparing: true, comparisonLayout: 'inline', comparisonStyle: 'quote', onFailed: vi.fn() }}
+      />,
+    )
+    expect(translated.getAttribute('src')).toContain('bilingual=quote')
+    expect(screen.queryByTestId('translation-compare-rail')).not.toBeInTheDocument()
+    expect(client.prepareBody).toHaveBeenCalledTimes(prepareCount)
+
+    // Switching inline style updates only the query parameter.
+    rerender(
+      <BodyDocument
+        client={client}
+        emailId="one"
+        autoHeight
+        translated={{ target: 'zh-CN', version: 1, showing: true, comparing: true, comparisonLayout: 'inline', comparisonStyle: 'dashed', onFailed: vi.fn() }}
+      />,
+    )
+    expect(translated.getAttribute('src')).toContain('bilingual=dashed')
+    expect(client.prepareBody).toHaveBeenCalledTimes(prepareCount)
+
+    // Stacked comparison drops bilingual= and reflects the chosen style on the upper translated block.
+    rerender(
+      <BodyDocument
+        client={client}
+        emailId="one"
+        autoHeight
+        translated={{ target: 'zh-CN', version: 1, showing: true, comparing: true, comparisonLayout: 'stacked', comparisonStyle: 'dashed', onFailed: vi.fn() }}
+      />,
+    )
+    expect(translated.getAttribute('src')).not.toContain('bilingual=')
+    expect(screen.getByTestId('translation-compare-rail')).toHaveClass('border-dashed')
+
+    rerender(
+      <BodyDocument
+        client={client}
+        emailId="one"
+        autoHeight
+        translated={{ target: 'zh-CN', version: 1, showing: true, comparing: true, comparisonLayout: 'stacked', comparisonStyle: 'tint', onFailed: vi.fn() }}
+      />,
+    )
+    expect(screen.queryByTestId('translation-compare-rail')).not.toBeInTheDocument()
+    expect(translated.closest('[data-compare-style="tint"]')).toHaveClass('bg-primary/[0.05]')
+
+    rerender(
+      <BodyDocument
+        client={client}
+        emailId="one"
+        autoHeight
+        translated={{ target: 'zh-CN', version: 1, showing: true, comparing: true, comparisonLayout: 'stacked', comparisonStyle: 'plain', onFailed: vi.fn() }}
+      />,
+    )
+    expect(screen.queryByTestId('translation-compare-rail')).not.toBeInTheDocument()
+    expect(translated.closest('[data-compare-style="plain"]')).not.toHaveClass('bg-primary/[0.05]')
+  })
+
+  it('portals remote-image pill into ImageDetailsSlot when provided', async () => {
+    const { client } = setup()
+    const slot = document.createElement('span')
+    document.body.appendChild(slot)
+    try {
+      render(
+        <ImageDetailsSlot.Provider value={slot}>
+          <BodyDocument client={client} emailId="one" hasRemoteImages senderAddress="news@example.com" />
+        </ImageDetailsSlot.Provider>,
+      )
+      await frame()
+      const loadBtn = await screen.findByRole('button', { name: '加载图片' })
+      expect(slot.contains(loadBtn)).toBe(true)
+    } finally {
+      slot.remove()
+    }
+  })
+
+  it('toggles forceLight dark-mode override via URL without re-calling prepareBody', async () => {
+    document.documentElement.classList.add('dark')
+    try {
+      const { client } = setup()
+      const { rerender } = render(<BodyDocument client={client} emailId="one" forceLight={false} />)
+      const iframe = await frame()
+      expect(iframe.getAttribute('src')).toContain('scheme=dark')
+      expect(client.prepareBody).toHaveBeenCalledTimes(1)
+
+      rerender(<BodyDocument client={client} emailId="one" forceLight />)
+      await waitFor(() => expect(iframe.getAttribute('src')).not.toContain('scheme=dark'))
+      expect(client.prepareBody).toHaveBeenCalledTimes(1)
+    } finally {
+      document.documentElement.classList.remove('dark')
+    }
+  })
+
+  it('recalls cached auto-height immediately when remounting the same email with the same client', async () => {
+    const { client } = setup()
+    const first = render(<BodyDocument client={client} emailId="cached-mail" autoHeight />)
+    const iframe1 = await screen.findByTitle('邮件 HTML 正文') as HTMLIFrameElement
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'null',
+        source: iframe1.contentWindow,
+        data: { type: 'mailx:body-height', height: 612, clamped: false },
+      }))
+    })
+    await waitFor(() => expect(iframe1.style.height).toBe('612px'))
+    first.unmount()
+
+    render(<BodyDocument client={client} emailId="cached-mail" autoHeight />)
+    const iframe2 = await screen.findByTitle('邮件 HTML 正文') as HTMLIFrameElement
+    expect(iframe2.style.height).toBe('612px')
+    expect(screen.queryByTestId('body-autosize-mask')).not.toBeInTheDocument()
+  })
+
+  it('hands off seamlessly from a visible download skeleton to the opaque autosize mask without hiding the iframe', async () => {
+    const { client } = setup()
+    let resolvePrepare!: (prepared: { documentToken: string }) => void
+    client.prepareBody.mockReturnValueOnce(new Promise<{ documentToken: string }>((resolve) => { resolvePrepare = resolve }))
+    const missingEmail: EmailDetail = {
+      summary: {
+        id: 'fresh-mail', accountId: 'a', folderId: 'f', subject: 'Fresh', from: { name: null, address: 'a@example.com' },
+        receivedAt: '2026-12-10T00:43:00Z', preview: '', bodyState: 'missing', previewState: 'missing', offlineState: 'headersOnly',
+        isRead: false, isStarred: false, hasAttachment: false, pendingChanges: false, matchSnippet: null, senderGroup: null,
+        to: { addresses: [], total: 0 }, localOnly: false, archived: false,
+      },
+      to: [], cc: [], replyTo: [], receivedAs: null, bodyFailure: null,
+      body: null, attachments: [],
+    }
+    const readyEmail: EmailDetail = {
+      ...missingEmail,
+      summary: { ...missingEmail.summary, bodyState: 'ready', offlineState: 'offlineReady' },
+      body: { text: 'hello', hasHtml: true, truncated: false, remoteImagesBlocked: 0 },
+    }
+    vi.useFakeTimers()
+    const { rerender } = render(
+      <EmailView client={client} email={missingEmail} loading={false} error={null} downloading onDownload={() => undefined} onFlag={() => undefined} onClose={() => undefined} onRespond={() => undefined} />,
+    )
+    // Wait past the 150ms download skeleton delay so the download skeleton becomes visible.
+    await act(async () => { await vi.advanceTimersByTimeAsync(160) })
+    expect(screen.getByRole('status', { name: '正在加载正文' })).toBeInTheDocument()
+
+    // Download completes while prepareBody is still pending: skeleton stays visible immediately (no blank delay).
+    rerender(
+      <EmailView client={client} email={readyEmail} loading={false} error={null} downloading={false} onDownload={() => undefined} onFlag={() => undefined} onClose={() => undefined} onRespond={() => undefined} />,
+    )
+    await act(async () => { await Promise.resolve() })
+    expect(screen.getByRole('status', { name: '正在加载正文' })).toBeInTheDocument()
+
+    // prepareBody resolves: iframe mounts at opacity: 1 behind the opaque mask with immediate skeletons until height arrives.
+    await act(async () => { resolvePrepare({ documentToken: 'fresh-token' }) })
+    const iframe = screen.getByTitle('邮件 HTML 正文') as HTMLIFrameElement
+    expect(iframe.className).not.toContain('opacity-0')
+    expect(iframe.className).not.toContain('transition-opacity')
+    const mask = screen.getByTestId('body-autosize-mask')
+    expect(mask.querySelectorAll('[data-slot="skeleton"]')).toHaveLength(3)
+
+    // Once height arrives, the mask unmounts immediately and reveals the full-height iframe.
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'null',
+        source: iframe.contentWindow,
+        data: { type: 'mailx:body-height', height: 520, clamped: false },
+      }))
+    })
+    expect(iframe.style.height).toBe('520px')
+    expect(screen.queryByTestId('body-autosize-mask')).not.toBeInTheDocument()
   })
 })

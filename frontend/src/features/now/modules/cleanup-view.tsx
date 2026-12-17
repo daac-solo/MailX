@@ -9,13 +9,14 @@ import { SenderList } from './sender-rows'
 import type { NowRenderEnv } from './types'
 
 /** Rows of senders with piled-up unread mail, each with "mark all as read" and "view". */
-export function CleanupView({ client, senders, contactAccountId, onOpenContact }: {
+export function CleanupView({ client, accountIds, senders, contactAccountId, onOpenContact }: {
   client: MailxClient
+  accountIds?: string[] | null
   senders: OverviewSender[]
   contactAccountId: string
   onOpenContact: NowRenderEnv['actions']['onOpenContact']
 }) {
-  const { markRead, busy } = useMarkSenderRead(client)
+  const { markRead, busy } = useMarkSenderRead(client, accountIds)
   return (
     <SenderList>
       {senders.map((sender) => {
@@ -24,7 +25,7 @@ export function CleanupView({ client, senders, contactAccountId, onOpenContact }
           <li key={sender.address} className="flex items-center gap-3 rounded-lg px-3 py-1.5 text-sm hover:bg-foreground/5">
             <SenderAvatar sender={{ name: sender.name, address: sender.address }} accountId={contactAccountId} size="sm" />
             <span className="min-w-0 flex-1">
-              <span className="block truncate font-medium">{label}</span>
+              <span className="block truncate font-medium select-text">{label}</span>
               <span className="block text-xs text-muted-foreground">{t('now:cleanupUnread', { count: sender.count })}</span>
             </span>
             <span className="flex shrink-0 items-center gap-1">

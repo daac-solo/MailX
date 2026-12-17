@@ -21,12 +21,14 @@ use crate::{
 };
 
 mod ews;
+mod graph;
 mod moves;
 pub(crate) use moves::MoveQueue;
 
 enum WritePlan {
     Imap(crate::accounts::sync_plan::SyncPlan),
     Ews(crate::accounts::sync_plan::EwsPlan),
+    Graph(crate::accounts::sync_plan::GraphPlan),
 }
 
 /// Changes taken from the queue per round, matching the maximum UI batch
@@ -514,8 +516,24 @@ pub(crate) async fn run_round(service: &Arc<Mutex<AccountService>>, account_id: 
         // deletion queue here, before any server claim can abandon a
         // cursorless row.
         let now = Utc::now();
+        let backend = service.account_backend(&id)?;
         let capabilities = service.account_capabilities(&id)?;
         let local = service.execute_local_deletions(&id, now)?;
+        // POP3 owns its own serial round: its deletions are issued there, in
+        // the one session that can resolve a UIDL to a message number. It
+        // must never reach for an IMAP plan, claim a move a POP3 server cannot
+        // do, or hold a second connection beside the sync worker.
+        if backend == crate::accounts::backend::MailBackend::Pop3 {
+            return Ok::<_, AppError>((
+                Vec::new(),
+                false,
+                (Vec::new(), 0),
+                Vec::new(),
+                0,
+                local,
+                None,
+            ));
+        }
         let mut changes: Vec<PendingChange> = if capabilities.supports_flag_writeback {
             service.pending_flag_changes(&id, BATCH + 1)?
         } else {
@@ -535,9 +553,14 @@ pub(crate) async fn run_round(service: &Arc<Mutex<AccountService>>, account_id: 
         };
         let plan = (capabilities.supports_sync
             && (!changes.is_empty() || !deletions.is_empty() || !moves.is_empty()))
-        .then(|| match service.ews_plan(&id)? {
-            Some(plan) => Ok(WritePlan::Ews(plan)),
-            None => service.sync_plan(&id).map(WritePlan::Imap),
+        .then(|| {
+            if let Some(plan) = service.ews_plan(&id)? {
+                Ok(WritePlan::Ews(plan))
+            } else if let Some(plan) = service.graph_plan(&id)? {
+                Ok(WritePlan::Graph(plan))
+            } else {
+                service.sync_plan(&id).map(WritePlan::Imap)
+            }
         });
         Ok::<_, AppError>((
             changes,
@@ -581,20 +604,10 @@ pub(crate) async fn run_round(service: &Arc<Mutex<AccountService>>, account_id: 
     };
     let plan = match plan {
         WritePlan::Ews(plan) => {
-            // Exchange accounts cannot schedule moves; a row from before the
-            // account changed backend is given back.
-            if !moves.is_empty() {
-                let ids: Vec<String> = moves.iter().map(|m| m.message_id.clone()).collect();
-                let service_for_moves = service.clone();
-                if let Ok(Ok(count)) = tokio::task::spawn_blocking(move || {
-                    MoveQueue::impossible(service_for_moves.as_ref(), &ids)
-                })
-                .await
-                {
-                    report.moves_given_back += count as usize;
-                }
-            }
-            return ews::run(service, account_id, plan, changes, deletions, report).await;
+            return ews::run(service, account_id, plan, changes, moves, deletions, report).await;
+        }
+        WritePlan::Graph(plan) => {
+            return graph::run(service, account_id, plan, changes, moves, deletions, report).await;
         }
         WritePlan::Imap(plan) => plan,
     };

@@ -14,7 +14,7 @@ use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use axum::Router;
 use axum::body::Body;
@@ -22,107 +22,20 @@ use axum::extract::{Path as AxumPath, Query, State};
 use axum::response::Response;
 use axum::routing::get;
 use http::{StatusCode, header};
-use mailx_core::mail::action_detect;
-use mailx_core::mail::render::{self, InlineImage, ResourceBinding};
+use mailx_core::mail::render::{self, ResourceBinding};
+use mailx_core::mail::{
+    BODY_TOKEN_LIFETIME, BodySource, action_detect, body_dark_css, prune_body_tokens,
+};
 use mailx_core::{
-    AppError, BodyBinding, DetectedActionItem, DraftBodyBinding, ErrorCode, LOCAL_SENT_PREFIX,
-    MailxCore, RemoteImagePolicy, RemoteImageStatus, SupportedLocale, translate,
+    AppError, DetectedActionItem, ErrorCode, LOCAL_SENT_PREFIX, MailxCore, RemoteImagePolicy,
+    RemoteImageStatus, SupportedLocale, TranslationComparisonStyle, translate,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::tenant_manager::TenantManager;
 
-const TOKEN_LIFETIME: Duration = Duration::from_secs(30 * 60);
 const MAX_DOCUMENTS_PER_USER: usize = 128;
-const DARK_CSS: &str = "html{background:#e8e8e8;filter:invert(1) hue-rotate(180deg)}img{filter:invert(1) hue-rotate(180deg)}";
-
-#[derive(Clone)]
-enum BodySource {
-    Email(BodyBinding),
-    Draft(DraftBodyBinding),
-}
-
-impl From<BodyBinding> for BodySource {
-    fn from(binding: BodyBinding) -> Self {
-        Self::Email(binding)
-    }
-}
-
-impl BodySource {
-    fn email_id(&self) -> &str {
-        match self {
-            Self::Email(b) => b.email_id(),
-            Self::Draft(b) => b.draft_id(),
-        }
-    }
-
-    fn account_id(&self) -> &str {
-        match self {
-            Self::Email(b) => b.account_id(),
-            Self::Draft(b) => b.account_id(),
-        }
-    }
-
-    fn release_remote_images(&self) {
-        if let Self::Email(b) = self {
-            b.release_remote_images();
-        }
-    }
-
-    fn email(&self) -> Result<BodyBinding, AppError> {
-        match self {
-            Self::Email(b) => Ok(b.clone()),
-            Self::Draft(_) => Err(missing()),
-        }
-    }
-
-    async fn document(&self, core: &MailxCore) -> Result<String, AppError> {
-        match self {
-            Self::Email(b) => Ok(core.body_document_bound(b.clone()).await?.html),
-            Self::Draft(b) => core.draft_body_document(b.clone()).await,
-        }
-    }
-
-    async fn links(&self, core: &MailxCore) -> Result<Vec<String>, AppError> {
-        match self {
-            Self::Email(b) => Ok(core
-                .body_links(b.email_id().to_owned(), Some(b.clone()))
-                .await?
-                .links),
-            Self::Draft(b) => core.draft_body_links(b.clone()).await,
-        }
-    }
-
-    async fn link(&self, core: &MailxCore, index: usize) -> Result<String, AppError> {
-        match self {
-            Self::Email(b) => {
-                core.body_link(b.email_id().to_owned(), index, Some(b.clone()))
-                    .await
-            }
-            Self::Draft(_) => self
-                .links(core)
-                .await?
-                .get(index)
-                .cloned()
-                .ok_or_else(missing),
-        }
-    }
-
-    async fn part(&self, core: &MailxCore, cid: String) -> Result<InlineImage, AppError> {
-        match self {
-            Self::Email(b) => core.body_part(b.clone(), cid).await,
-            Self::Draft(b) => core.draft_body_part(b.clone(), cid).await,
-        }
-    }
-
-    async fn part_index(&self, core: &MailxCore, index: usize) -> Result<InlineImage, AppError> {
-        match self {
-            Self::Email(binding) => core.body_part_at(binding.clone(), index).await,
-            Self::Draft(_) => Err(missing()),
-        }
-    }
-}
 
 #[derive(Clone)]
 struct DocumentGrant {
@@ -203,6 +116,7 @@ pub struct ServeDocumentOptions<'a> {
     pub email_id: &'a str,
     pub token: &'a str,
     pub dark: bool,
+    pub bilingual: Option<TranslationComparisonStyle>,
     pub base_css: &'a str,
     pub locale: SupportedLocale,
     pub detect_action_items: bool,
@@ -231,23 +145,14 @@ impl BodyTokenStore {
         translation: Option<(String, bool)>,
     ) -> Result<String, AppError> {
         let mut docs = self.documents.lock().map_err(|_| missing())?;
-        docs.retain(|_, doc| {
-            if Instant::now() < doc.expires_at {
-                true
-            } else {
-                doc.binding.release_remote_images();
-                false
-            }
-        });
-        if docs.len() >= MAX_DOCUMENTS_PER_USER
-            && let Some(oldest) = docs
-                .iter()
-                .min_by_key(|(_, d)| d.expires_at)
-                .map(|(k, _)| k.clone())
-            && let Some(removed) = docs.remove(&oldest)
-        {
-            removed.binding.release_remote_images();
-        }
+        let now = Instant::now();
+        prune_body_tokens(
+            &mut docs,
+            MAX_DOCUMENTS_PER_USER,
+            now,
+            |doc| doc.expires_at,
+            |doc| doc.binding.release_remote_images(),
+        );
         let token = Uuid::new_v4().hyphenated().to_string();
         docs.insert(
             token.clone(),
@@ -255,7 +160,7 @@ impl BodyTokenStore {
                 user_id: self.user_id.clone(),
                 token: token.clone(),
                 binding,
-                expires_at: Instant::now() + TOKEN_LIFETIME,
+                expires_at: now + BODY_TOKEN_LIFETIME,
                 remote_images,
                 explicit_images,
                 translation,
@@ -274,6 +179,15 @@ impl BodyTokenStore {
         explicit_remote: bool,
         translation: Option<(String, bool)>,
     ) -> Result<PreparedBody, AppError> {
+        let sender_blocked = {
+            let core = core.clone();
+            let id_check = email_id.clone();
+            tokio::task::spawn_blocking(move || core.is_email_sender_blocked(&id_check))
+                .await
+                .map_err(|_| missing())??
+        };
+        let allow_remote = allow_remote && !sender_blocked;
+        let explicit_remote = explicit_remote && !sender_blocked;
         let links = core.body_links(email_id, None).await?;
         if let Some((target, include_quotes)) = &translation
             && core
@@ -302,6 +216,19 @@ impl BodyTokenStore {
     ) -> Result<PreparedBody, AppError> {
         let binding = core.prepare_draft_body(draft_id, expected_revision).await?;
         let token = self.issue(BodySource::Draft(binding), false, false, None)?;
+        Ok(PreparedBody {
+            document_token: token,
+        })
+    }
+
+    /// A decrypted OpenPGP message: no remote images, no translation.
+    pub async fn prepare_openpgp(
+        &self,
+        core: &MailxCore,
+        email_id: String,
+    ) -> Result<PreparedBody, AppError> {
+        let binding = core.prepare_openpgp_body(email_id).await?;
+        let token = self.issue(BodySource::OpenPgp(binding), false, false, None)?;
         Ok(PreparedBody {
             document_token: token,
         })
@@ -417,6 +344,16 @@ impl BodyTokenStore {
         {
             return Err(missing());
         }
+        let sender_blocked = {
+            let core = core.clone();
+            let id_check = email_id.to_owned();
+            tokio::task::spawn_blocking(move || core.is_email_sender_blocked(&id_check))
+                .await
+                .map_err(|_| missing())??
+        };
+        if sender_blocked {
+            return Err(missing());
+        }
         let statuses = core.body_image_status(doc.binding.email()?).await?;
         self.resolve(email_id, token)?;
         Ok(statuses)
@@ -450,7 +387,7 @@ impl BodyTokenStore {
                     user_id: self.user_id.clone(),
                     token: next.clone(),
                     binding: BodySource::Email(binding),
-                    expires_at: Instant::now() + TOKEN_LIFETIME,
+                    expires_at: Instant::now() + BODY_TOKEN_LIFETIME,
                     remote_images: true,
                     explicit_images: current.explicit_images,
                     translation: current.translation.clone(),
@@ -587,6 +524,7 @@ impl BodyTokenStore {
             email_id,
             token,
             dark,
+            bilingual,
             base_css,
             locale,
             detect_action_items,
@@ -611,9 +549,20 @@ impl BodyTokenStore {
                     .await?
                     .ok_or_else(missing)?;
                 self.resolve(email_id, token)?;
-                translate::apply(&html, *include_quotes, &translations).ok_or_else(missing)?
+                match bilingual {
+                    Some(style) => translate::apply_bilingual(
+                        &html,
+                        *include_quotes,
+                        &translations,
+                        style,
+                        Some(target.as_str()),
+                    )
+                    .ok_or_else(missing)?,
+                    None => translate::apply(&html, *include_quotes, &translations)
+                        .ok_or_else(missing)?,
+                }
             }
-            (Some(_), BodySource::Draft(_)) => return Err(missing()),
+            (Some(_), BodySource::Draft(_) | BodySource::OpenPgp(_)) => return Err(missing()),
             (None, _) => html,
         };
 
@@ -679,11 +628,11 @@ impl BodyTokenStore {
         };
 
         let html = render::bind_resources_with_prefix(&html, &prefix, resolve);
-        let lang = document
-            .translation
-            .as_ref()
-            .map_or_else(String::new, |(target, _)| format!(" lang=\"{target}\""));
-        let dark_css = if dark { DARK_CSS } else { "" };
+        let lang = match (&document.translation, bilingual) {
+            (Some((target, _)), None) => format!(" lang=\"{target}\""),
+            _ => String::new(),
+        };
+        let dark_css = body_dark_css(dark);
         let full_doc = format!(
             "<!doctype html><html{lang}><head><meta charset=\"utf-8\"><style>{base_css}{dark_css}</style></head><body><div class=\"mailx-page\">{html}</div></body></html>"
         );
@@ -839,6 +788,8 @@ pub fn sandbox_response(
 pub struct BodyDocumentQuery {
     #[serde(default)]
     pub scheme: Option<String>,
+    #[serde(default)]
+    pub bilingual: Option<String>,
 }
 
 pub fn router(tenants: Arc<TenantManager>) -> Router {
@@ -905,6 +856,20 @@ async fn handle_document(
             )
         });
     let dark = query.scheme.as_deref() == Some("dark");
+    let bilingual = match query.bilingual.as_deref() {
+        None => None,
+        Some(raw) => match TranslationComparisonStyle::from_query(raw) {
+            Some(style) => Some(style),
+            None => {
+                return sandbox_response(
+                    StatusCode::NOT_FOUND,
+                    "text/plain; charset=utf-8",
+                    Vec::new(),
+                    &public_origin,
+                );
+            }
+        },
+    };
     match runtime
         .body_store
         .serve_document(
@@ -913,6 +878,7 @@ async fn handle_document(
                 email_id: &email_id,
                 token: &token,
                 dark,
+                bilingual,
                 base_css: &base_css,
                 locale,
                 detect_action_items: detect_actions,
@@ -1131,6 +1097,7 @@ mod tests {
                         email_id,
                         token,
                         dark: false,
+                        bilingual: None,
                         base_css: "",
                         locale: SupportedLocale::default(),
                         detect_action_items: false,

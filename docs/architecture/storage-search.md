@@ -20,7 +20,7 @@ user-data-dir/
 
 密钥不在该 SQLite 中明文保存。桌面存系统凭据库，后续服务端计划用外部注入主密钥保护独立密钥库，详见[网络与安全](network-security.md)。正文和附件首版默认不做应用层整体加密，磁盘与备份的加密由部署者承担。
 
-WAL 允许并发读取但仍只有一个写入者，且依赖本机共享内存。当前为单连接加锁的短事务服务，宿主在阻塞线程调用；网络 I/O 不持存储锁，读取连接池需根据后续实际负载评估。[SQLite WAL 文档](https://www.sqlite.org/wal.html)。
+WAL 允许并发读取但仍只有一个写入者，且依赖本机共享内存。核心持有单个主写入 `AccountService`（串行化写事务与目录文件锁）及有界只读 WAL 快照连接池 `ReadServicePool`（默认 4 条 `PRAGMA query_only = ON` 连接，参见 [ADR 0007](../adr/0007-wal-read-snapshot-pool.md)），宿主在阻塞线程调用；网络 I/O 不持存储锁，列表、全文搜索、概览与常规邮件读取在后台同步 `BEGIN IMMEDIATE` 写事务期间直接命中一致快照而不排队。[SQLite WAL 文档](https://www.sqlite.org/wal.html)。
 
 ## 2. 当前表与后续邮件模型
 
@@ -34,10 +34,22 @@ WAL 允许并发读取但仍只有一个写入者，且依赖本机共享内存�
 | --- | --- | --- |
 | `folders`（v2） | id、account_id、mailbox_source_id、remote_name、parent_id、name、delimiter、role、selectable、attributes、unread_count、total_count、uid_next、uid_validity、synced_at | `UNIQUE(account_id, mailbox_source_id, remote_name)`；v3 增加 `folders_identity(id, account_id, mailbox_source_id)` 唯一索引 |
 | `folder_sync_cursors`（v3） | folder_id、uid_validity、window_start、window_capped、backfill_done、highest_uid、updated_at | folder_id 是主键，外键引用 folders 并级联删除；`highest_uid` 为 IMAP 专用水位，非 UID 协议改由 `folder_seq` 维护 |
-| `folder_seq`（v54） | folder_id、generation、highest_uid | folder_id 外键引用 folders 并级联删除；非 UID 协议（如 EWS）与本机文件夹的唯一单调本地铸号器，`highest_uid` 只增不减 |
+| `folder_seq`（v54） | folder_id、generation、highest_uid | folder_id 外键引用 folders 并级联删除；非 UID 协议（EWS、POP3）与本机文件夹的唯一单调本地铸号器，`highest_uid` 只增不减；POP3 预置的三个文件夹都以代理代际 `1` 建于此处 |
+| `pop3_connections`（v59，v60 加两列） | account_id、host、port、tls、username、auth_profile_id、trusted_certificate、supports_uidl、supports_top、leave_on_server_policy、leave_on_server_days、delete_on_server_when_deleted_locally、mark_history_read_on_first_sync、initial_sync_completed_at | account_id 为主键并随账号级联删除；复合外键指向同账号的 `auth_profiles`（可延迟）；`trusted_certificate` 为 64 位小写十六进制且仅 `tls <> 'none'` 可填；天数只在 `deleteAfterDays` 时存在（1–3650），其他策略必须为空；策略默认 `keepForever` 且不联动删信 |
+| `pop3_uidl_state`（v59） | id、account_id、mailbox_source_id、uidl、uidl_kind、size、message_id_header、message_id、state、first_seen_at、last_seen_at、fetched_at、deleted_locally_at、server_delete_after、delete_issued_at、server_deleted_at、last_error | `UNIQUE(account_id, mailbox_source_id, uidl)`；`message_id` 引用 `messages` 并 `ON DELETE SET NULL`；`state` 为 `seen` / `fetched` / `body_skipped` / `delete_pending` / `delete_issued` / `deleted` / `gone`；部分索引 `pop3_uidl_pending_delete` 与 `pop3_uidl_by_message` |
 | `messages`（v3，v24 增加已发送身份，v54 增加链接与留存维度） | id、account_id、mailbox_source_id、folder_id、uid_validity、uid、message_id_header、original_message_id、sent_identity_policy、subject、from_name、from_address、to_addresses、cc_addresses、reply_to_addresses、received_at、sent_at、size、is_read、is_flagged、flags、has_attachment、remote_state、sync_link_state、body_retention、updated_at | `UNIQUE(folder_id, uid_validity, uid)`；复合外键引用 folders 的 id / account_id / mailbox_source_id 并级联删除；`sync_link_state` 区分 `linked` / `detached` / `local_only`，`body_retention` 区分 `cache` / `pinned` / `authoritative` |
 
 `folders.origin`（v54）区分远端镜像目录（`remote`）与本机目录（`local`）；同步枚举、历史回填与 `replace_folders` 仅作用于 `origin = 'remote'` 目录。`folders.synced_at` 记录最后一次成功 STATUS 计数观测的时间；新发现且尚无计数的远端目录使用空串。LIST-only 更新保留旧计数和此时间，`Folder.countsKnown` 由可选目录且（`origin = 'local'` 或 `synced_at` 非空）派生，未知计数不能当成服务器真实零值。
+
+### POP3 账号的存储
+
+POP3 账号与 IMAP/EWS、本机容器共用 `folders` / `messages` / `folder_seq`，不建游标行：
+
+- 每个 POP3 账号预置三个文件夹：`origin = 'remote'`、`role = 'inbox'` 的收件箱（`remote_name = 'INBOX'`，同步的唯一目标），以及 `origin = 'local'` 的「已发送」「已删除」（`role = 'sent'` / `'trash'`，`remote_name = 'local:<folder_id>'`）。三者都在 `folder_seq` 中有一行，代际为代理代际 `1`；本地文件夹的 uid 由它单调分配，收件箱同样不使用 `folder_sync_cursors`。应用启动时按后端补齐缺失的容器，创建账号与迁移后都能修复。结构性本地文件夹不可删除；删除账号时级联清理邮件、`folder_seq` 与 POP3 侧表。
+- 拉取下来的邮件一律为 `sync_link_state = 'linked'`、`body_retention = 'authoritative'`：正文已完整落盘，本机是唯一可读副本，底层 blob 缺失或校验失败时标为 `corrupt` 而不触发联网重拉。`remote_state` 仍只表达本地行存活态（`present` / `deleted` / `stale`），**`remote_state = 'present'` 不代表服务器仍有副本**，判断远端存在性必须看 `sync_link_state`。
+- 服务器副本被删除（到期删服、本设备联动删除、或服务器侧被别处删除）后，本地邮件保持 `present`，`sync_link_state` 转为 `'detached'`；邮件继续可读、可搜索、可导出，不再参与任何服务器操作。移入账号本地文件夹（含本地「已删除」）时从目标 `folder_seq` 重铸 `uid`、保持 `messages.id`，同时置 `detached`。
+- `pop3_uidl_state.deleted_locally_at` 记录用户在本机删除（或移入本地文件夹）该服务器邮件身份的时间。它有两个作用：`keepForever` 下阻止下一轮把服务器上的同一封重新拉回收件箱；开启联动删信、服务器支持 `UIDL` 且正文已完整落盘时，把该身份推进为 `delete_pending`。它是服务器身份的时间戳，不随本地邮件行删除而消失；`message_id` 被置空后仍保留，直到服务器也确认删除并超过墓碑保留期。
+- 账本的 `fetched_at` 是该邮件首次完整拉取的时间，也是 `deleteAfterDays` 唯一的计时起点（不使用 `Date` 头）；`delete_issued_at` 与 `server_deleted_at` 分别记录发出 `DELE` 与下一轮确认消失的时间，`deleted` / `gone` 两种终态都保留 `last_seen_at` 以便清理。
 
 以上为 `STRICT` 表；布尔字段使用 0 / 1 CHECK，`remote_state` 限定为三种值：
 
@@ -54,7 +66,7 @@ WAL 允许并发读取但仍只有一个写入者，且依赖本机共享内存�
 ### 正文缓存（v4）
 
 `messages` 追加 body_state（missing / fetching / ready / failed）、body_failure 和 preview。
-`message_bodies` 以 message_id 为主键，保存 raw_sha256（v54 建索引）、raw_size、plain_text、sanitized_html、sanitizer_version、links、remote_images_blocked、truncated、fetched_at；`message_parts` 以 (message_id, part_index) 为主键，保存 content_id、filename、mime_type、size、is_inline，另有 CID 索引。两表随 messages 级联删除。`body_retention = 'authoritative'` 表示本地唯一真源副本：一旦落盘就绪后若底层 blob 缺失或校验失败，直接标记为永久失败 `body_failure = 'corrupt'`（`offline_state = 'bodyUnavailable'`）并记录诊断事件，绝不回退 `missing` 触发联网重拉。净化版本由 [SANITIZER_VERSION](../../core/src/mail/render.rs) 定义，版本落后的结果可从本地 blob 按需重建；重建同样验证当前身份，不触发网络下载。没有 text/plain 部分的邮件，plain_text 由净化后的 HTML 按块级元素分行生成（段落、`<br>`、表格行断行，列表项带 `- `，`<pre>` 保留换行，空行最多一个）；列表预览与 `partial_text` 仍折叠为单行。旧缓存按净化版本在读取时重建，不主动全量回填。
+`message_bodies` 以 message_id 为主键，保存 raw_sha256（v54 建索引）、raw_size、plain_text、sanitized_html、sanitizer_version、links、remote_images_blocked、truncated、fetched_at、is_partial（v69，1 表示按需局部正文缓存，0 表示完整 RFC 5322 MIME）以及 upgraded_from_sha256 / upgraded_from_size（局部透明升级后为在途阅读器保留的旧摘要）；`message_parts` 以 (message_id, part_index) 为主键，保存 content_id、filename、mime_type、size、is_inline，另有 CID 索引。两表随 messages 级联删除。`body_retention = 'authoritative'` 表示本地唯一真源副本：一旦落盘就绪后若底层 blob 缺失或校验失败，直接标记为永久失败 `body_failure = 'corrupt'`（`offline_state = 'bodyUnavailable'`）并记录诊断事件，绝不回退 `missing` 触发联网重拉。净化版本由 [SANITIZER_VERSION](../../core/src/mail/render.rs) 定义，版本落后的结果可从本地 blob 按需重建；重建同样验证当前身份，不触发网络下载。没有 text/plain 部分的邮件，plain_text 由净化后的 HTML 按块级元素分行生成（段落、`<br>`、表格行断行，列表项带 `- `，`<pre>` 保留换行，空行最多一个）；若 text/plain 部分实际是完整 HTML 文档（如模板把整封 HTML 误写入纯文本部分），该纯文本不作为可读正文，plain_text 同样由净化后的 HTML 生成。HTML 部分把整封 HTML 文档包在 `<pre>` 内（与上例同源的双份模板）时，净化前先去这一层 `<pre>` 外壳，避免整封邮件按预格式化文本排版；只包裹完整 HTML 文档（以 `<html` 或 `<!doctype html` 开头并以 `</html>` 结尾）的 `<pre>` 才会被去壳，普通代码块不受影响。部分模板把分隔线等空元素写成 XML 式自闭合标签（如 `<div style="height:3px"/>`）；HTML 解析会忽略非空元素上的 `/`，导致后续整封正文被嵌进这个固定高度的容器并在自适应阅读器中裁切，因此净化前会把这类自闭合标签改写为显式空元素（`<div ...></div>`）。列表预览与 `partial_text` 仍折叠为单行。旧缓存按净化版本在读取时重建，不主动全量回填。
 
 ### 邮件译文缓存
 
@@ -97,8 +109,8 @@ Web 在 M5 增加单管理员认证、Session 与 TOTP 恢复码表；不为未�
 
 邮件批次、flags、删除与既有游标推进事务核对账号当前来源、文件夹归属和 UIDVALIDITY。文件夹计数更新核对来源与归属，代际初始化事务负责建立或切换 UIDVALIDITY。批次邮件与最高已处理 UID 原子提交，数据库失败不推进游标；账号切换服务器、文件夹删除或代际切换后的迟到写入被拒绝。来源切换后读取立即排除旧来源，目录清理或删除文件夹时通过外键级联删除对应邮件和游标。
 
-- 当前连接设置外键校验和 `busy_timeout`，启用 WAL、`synchronous=FULL`，账号、草稿与发送状态共用该持久化边界。性能调整需基准与 ADR。
-- 网络、MIME 大文件解析和模型请求不能占用数据库事务；当前 `rusqlite` 调用隔离到宿主阻塞执行器，未来连接池与事务调度必须继续避免阻塞异步任务。
+- 当前连接设置外键校验和 `busy_timeout`，启用 WAL 与默认 `synchronous=NORMAL` 以降低高频同步、标记和索引更新的落盘写放大；待执行 schema 迁移及涉及不可逆外部副作用的持久屏障（SMTP `DATA` 发送前的 `outbox.data_started_at` 与 `250 OK` 后的 `accept` 提交、IMAP 已发送副本 `APPEND` 前的 `copy_attempts` 认领、POP3 `DELE`/`QUIT` 删信账本认领与标记、保存至本机文件夹权威副本、IMAP 首次移动锚点，以及跨 `SecretStore` 的 `credential_journal` / `secret_gc` / 别名发信 / OpenPGP 密钥 / 端到端同步凭据提交）均通过顶层 RAII 守卫临时提升至 `synchronous=FULL` 后恢复原级别（见 [ADR 0002](../adr/0002-stack-and-storage.md)）。
+- 网络、MIME 大文件解析和模型请求不能占用数据库事务；主写连接与只读快照连接池（`ReadServicePool`）的 `rusqlite` 调用均隔离到宿主阻塞执行器，避免阻塞异步任务。
 - 当前 blob 先写临时文件、同步并原子重命名，文件持久化后短事务写入正文、parts、preview 与 ready；已存在哈希复用。正常业务删除（移除账号、删除目录、本地永久删除、草稿/模板/签名与已发送快照释放）在同一事务内将待回收哈希记入 `blob_retirements`（v54）。启动持目录独占锁、后台任务开始前执行 `recover_bodies()`：清理 `.mailx-blob-*.tmp` 临时文件；对未引用且命中 `blob_retirements` 的哈希直接删除并清除退役票据（容忍文件已不存在，并同步结算仍被其他记录共享引用的退役票据）；对未登记退役记录的孤儿哈希文件不直接删除，而是原子移入 `blobs/orphans/<YYYYMMDD>/` 隔离区并记录诊断事件，满 30 天后再清理（若 `message_bodies` 与分片目录同时为空则跳过隔离区清理）；全程不跟随符号链接。运行期自动淘汰、配额与 LRU 仍保持关闭。
 - 正文提交与对应全文索引在同一事务更新；已有数据的索引由后台分批补建。索引是派生数据，可以重建。
 - 后续 GC 不删除被草稿、outbox 或备份引用的 blob；写信附件落地后，启动 GC 把 `draft_attachments` 与尚未释放的 outbox 快照算作存活引用（内嵌图片的记录同样算，包括暂未被正文引用、尚待清理的）。已发送快照在服务器对上后只清空引用，文件由下次启动 GC 回收。磁盘满时不清理用户未发送草稿来给邮件缓存腾空间。

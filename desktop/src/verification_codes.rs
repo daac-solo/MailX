@@ -9,13 +9,14 @@ use std::{
 
 use mailx_core::{
     ApiResult, AppError, ErrorCode, MailxCore, SupportedLocale, VerificationCodeCleanup,
-    VerificationCodeCopyOutcome, VerificationCodeStatus,
+    VerificationCodeCopyOutcome,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, EventTarget, Manager, State, WebviewWindow};
 
 use crate::{
     commands::{authorize, parse, respond},
+    rpc_bridge::desktop_rpc_commands,
     state::DesktopState,
     window_chrome::MAIN_WINDOW,
 };
@@ -96,6 +97,16 @@ pub(crate) fn write_clipboard(app: &AppHandle, code: &str) -> Result<(), AppErro
     state.write(code)
 }
 
+pub(crate) fn write_clipboard_image(
+    app: &AppHandle,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> Result<(), AppError> {
+    let state = app.state::<VerificationCodes>();
+    state.write_image(width, height, rgba)
+}
+
 impl VerificationCodes {
     fn write(&self, code: &str) -> Result<(), AppError> {
         let mut clipboard = self.clipboard.lock().map_err(|_| internal())?;
@@ -106,6 +117,22 @@ impl VerificationCodes {
             .as_mut()
             .ok_or_else(internal)?
             .set_text(code.to_owned())
+            .map_err(|_| internal())
+    }
+
+    fn write_image(&self, width: u32, height: u32, rgba: &[u8]) -> Result<(), AppError> {
+        let mut clipboard = self.clipboard.lock().map_err(|_| internal())?;
+        if clipboard.is_none() {
+            *clipboard = Some(arboard::Clipboard::new().map_err(|_| internal())?);
+        }
+        clipboard
+            .as_mut()
+            .ok_or_else(internal)?
+            .set_image(arboard::ImageData {
+                width: width as usize,
+                height: height as usize,
+                bytes: std::borrow::Cow::Borrowed(rgba),
+            })
             .map_err(|_| internal())
     }
 }
@@ -243,13 +270,6 @@ fn undo_entry(app: &AppHandle, core: &MailxCore, entry: &UndoEntry) -> Result<()
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct StatusArgs {
-    email_id: String,
-    allow_fetch: bool,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CopyArgs {
     email_id: String,
     recognition_id: String,
@@ -261,24 +281,7 @@ struct UndoArgs {
     batch_id: String,
 }
 
-#[tauri::command]
-pub(crate) async fn emails_verification_code_status(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<VerificationCodeStatus>, ()> {
-    let args = authorize(&window, "emails_verification_code_status")
-        .and_then(|_| parse::<StatusArgs>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => match state.core() {
-            Ok(core) => {
-                Box::pin(core.verification_code_status(args.email_id, args.allow_fetch)).await
-            }
-            Err(error) => Err(error),
-        },
-        Err(error) => Err(error),
-    }))
-}
+desktop_rpc_commands!(emails_verification_code_status);
 
 #[tauri::command]
 pub(crate) async fn emails_copy_verification_code(
